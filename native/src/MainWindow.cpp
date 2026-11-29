@@ -19,6 +19,7 @@
 #include "core/AgentBridge.h"
 #include "core/AgentCursor.h"
 #include "core/DshSessions.h"
+#include "core/FileRefs.h"
 #include "core/LanWebServer.h"
 #include "core/PluginUpgrade.h"
 #include "core/AgentWindow.h"
@@ -5348,55 +5349,14 @@ QString MainWindow::lanInboxList(const QJsonObject &meta) {
 
 // 下载 inbox 里的一个文件。name 由客户端给、不可信：只认 basename，再用
 // canonical 前缀校验兜住符号链接——不许读 inbox 以外任何东西。
-// 手机能下载的文件扩展名白名单。工作区里有 .env / 私钥 / 源码，不能因为
-// 「能给 agent 写文件」就把整个目录放开。只放产物类：媒体、文档、压缩包、安装包。
-// HarmonyOS 的 hwt（主题包）/ hap（应用包）/ hsp（共享包）都是 zip 壳的产物，
-// 跟 apk 同级；缺了 hwt 会让「凝蓝_OS8.hwt」这类主题成品在产物面板里消失
-// （2026-11-19 用户实测）。这份表同时给正文路径提取用（同一份口径）。
-static const QSet<QString> kShareableExt = {
-    QStringLiteral("png"),  QStringLiteral("jpg"),  QStringLiteral("jpeg"),
-    QStringLiteral("gif"),  QStringLiteral("webp"), QStringLiteral("bmp"),
-    QStringLiteral("svg"),  QStringLiteral("ico"),  QStringLiteral("mp4"),
-    QStringLiteral("mov"),  QStringLiteral("webm"), QStringLiteral("mkv"),
-    QStringLiteral("mp3"),  QStringLiteral("wav"),  QStringLiteral("m4a"),
-    QStringLiteral("pdf"),  QStringLiteral("md"),   QStringLiteral("txt"),
-    QStringLiteral("doc"),  QStringLiteral("docx"), QStringLiteral("xls"),
-    QStringLiteral("xlsx"), QStringLiteral("ppt"),  QStringLiteral("pptx"),
-    QStringLiteral("zip"),  QStringLiteral("7z"),   QStringLiteral("rar"),
-    QStringLiteral("exe"),  QStringLiteral("msi"),  QStringLiteral("apk"),
-    QStringLiteral("hwt"),  QStringLiteral("hap"),  QStringLiteral("hsp")};
+// 手机能下载的文件扩展名白名单与「正文产物路径」识别都搬到 core/FileRefs
+// （可离线单测）：这条链路反复出过事，抽出来才能把写法矩阵锁死。
+bool shareableExt(const QString &path) { return FileRefs::shareableExt(path); }
 
-bool shareableExt(const QString &path) {
-    const QString ext = QFileInfo(path).suffix().toLower();
-    return !ext.isEmpty() && kShareableExt.contains(ext);
-}
-
-// 正文里提到的**项目外绝对路径**（agent 常把产物写到桌面/别处）：与手机页
-// msgFiles 同口径——盘符开头、白名单扩展名，中文句读与闭括号不当路径字符，
-// 避免把「封面（1920×1080，可上传）](C:/…/x.jpg」整句吞进路径里。
+// 正文里提到的**项目外绝对路径**（agent 常把产物写到桌面/别处）。
+// 具体写法矩阵（裸路径 / file:/// URI / percent 编码）见 core/FileRefs。
 QStringList mentionedAbsPaths(const QString &text) {
-    if (text.isEmpty()) {
-        return QStringList();
-    }
-    static const QString extList =
-        QStringList(kShareableExt.values()).join(QStringLiteral("|"));
-    static const QRegularExpression re(
-        QStringLiteral("(?:^|[\\s\"'`（(【\\[、，。：:])"
-                       "([A-Za-z]:[\\\\/][^\"'<>|`\\r\\n，。；：、！？)\\]}】》]"
-                       "{0,180})\\.(?:%1)(?![A-Za-z0-9])")
-            .arg(extList));
-    QStringList out;
-    QSet<QString> seen;
-    QRegularExpressionMatchIterator it = re.globalMatch(text);
-    while (it.hasNext()) {
-        QString p = it.next().captured(1);
-        p.replace(QLatin1Char('\\'), QLatin1Char('/'));
-        if (!seen.contains(p)) {
-            seen.insert(p);
-            out.append(p);
-        }
-    }
-    return out;
+    return FileRefs::mentionedAbsPaths(text);
 }
 
 // 提及的路径可能已被改名/移动（agent 常加后缀、改前缀）：先按原路径找，找不到

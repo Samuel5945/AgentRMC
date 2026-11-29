@@ -45,6 +45,8 @@ qt_add_executable(AgentRMCNative
     src/core/LanWebServer.h
     src/core/ChatText.cpp
     src/core/ChatText.h
+    src/core/FileRefs.cpp
+    src/core/FileRefs.h
     src/core/WorkItems.cpp
     src/core/WorkItems.h
     src/core/DshSessions.cpp
@@ -448,6 +450,17 @@ add_executable(AgentRMCChatTextTest
 target_include_directories(AgentRMCChatTextTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(AgentRMCChatTextTest PRIVATE Qt6::Core)
 target_compile_options(AgentRMCChatTextTest PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+
+# 正文产物路径识别（裸路径 / file:/// URI / percent 编码）的离线矩阵。
+# 「手机上没有下载卡片」这类问题每次都靠人肉看手机页面才发现，必须离线可测。
+add_executable(AgentRMCFileRefsTest
+    tests/file_refs_test.cpp
+    src/core/FileRefs.cpp
+    src/core/FileRefs.h
+)
+target_include_directories(AgentRMCFileRefsTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(AgentRMCFileRefsTest PRIVATE Qt6::Core)
+target_compile_options(AgentRMCFileRefsTest PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
 
 add_executable(AgentRMCSpeechTest
     tests/speech_text_test.cpp

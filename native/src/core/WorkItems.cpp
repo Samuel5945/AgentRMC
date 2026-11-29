@@ -118,6 +118,39 @@ bool WorkItemStore::load(QString *error) {
             items_.append(fromJson(value.toObject()));
         }
     }
+    // 历史脏数据收敛（修「WorkBuddy 待办堆到 56 条」那次）：旧版对「无 session
+    // 的重复 stop」每来一次就新建一张卡，升级后这些卡还躺在文件里，只靠新逻辑
+    // 收不掉（它们已经存在，不会再走 upsert 的合并分支）。
+    // 判据是 dedupe key 完全相同——那本来就是「同一件事」的定义，同一 key 下
+    // 只留最近更新的一条，其余标成已结案。老数据没有 key 的跳过（无从判断）。
+    QHash<QString, int> latestByKey;
+    bool collapsed = false;
+    for (int i = 0; i < items_.size(); ++i) {
+        const WorkItem &item = items_.at(i);
+        if (item.done || item.dedupeKey.isEmpty()) {
+            continue;
+        }
+        auto it = latestByKey.find(item.dedupeKey);
+        if (it == latestByKey.end()) {
+            latestByKey.insert(item.dedupeKey, i);
+            continue;
+        }
+        // 保留 updatedAt 更新的那条。
+        const int kept = it.value();
+        if (items_.at(kept).updatedAt < item.updatedAt) {
+            items_[kept].done = true;
+            items_[kept].stage = QStringLiteral("done");
+            it.value() = i;
+        } else {
+            items_[i].done = true;
+            items_[i].stage = QStringLiteral("done");
+        }
+        collapsed = true;
+    }
+    // 收敛过就立刻落盘：不然每次启动都要重算一遍，而且面板会先闪一下旧数量。
+    if (collapsed) {
+        save();
+    }
     return true;
 }
 
@@ -203,7 +236,14 @@ WorkItem WorkItemStore::upsert(const QString &source, const QString &agentExe,
     if (kind == QStringLiteral("permission") ||
         kind == QStringLiteral("question") || kind == QStringLiteral("stop") ||
         kind == QStringLiteral("progress")) {
-        const int windowSecs = sessionId.isEmpty() ? 300 : 1800;
+        // 合并窗口：带 session 的走 30 分钟（一轮对话的合理跨度）；不带
+        // session 的只有 5 分钟——但 stop 例外：它是「这一轮完了」的终态，
+        // 没有 session 时只能靠它把同宿主上一张 review 收口，窗口太短就会
+        // 每完成一次多长一张卡（修「WorkBuddy 待办堆到 56 条」那次）。
+        const int windowSecs =
+            (kind == QStringLiteral("stop") && sessionId.isEmpty())
+                ? 7 * 24 * 3600
+                : (sessionId.isEmpty() ? 300 : 1800);
         const QDateTime cutoff = now.addSecs(-windowSecs);
         WorkItem *target = nullptr;
         // 认领优先级：同 session 的卡 > 待绑定的派活回执 > 未关联的卡 >
@@ -221,8 +261,19 @@ WorkItem WorkItemStore::upsert(const QString &source, const QString &agentExe,
             if (echoOnly && item.stage != QStringLiteral("working")) {
                 continue;
             }
+            // review（待验收）本来是「这轮已经结束、等人看」的终态，不再接受
+            // 新活动合并——否则下一轮 stop 会把上一轮的验收结论顶掉。
+            // 但有一个例外（修「WorkBuddy 待办堆到 56 条」那次）：
+            // 不带 session 的重复 stop 没有别的收口手段（closeOtherStates 按
+            // sessionId 走，空 session 永远收不了），只能靠这里认领同宿主
+            // 最近那张 review，否则每完成一次就多长一张卡，一路堆下去。
+            const bool reviewOfSameStop =
+                item.stage == QStringLiteral("review") &&
+                kind == QStringLiteral("stop") && sessionId.isEmpty() &&
+                !agentExe.isEmpty() &&
+                item.agentExe.compare(agentExe, Qt::CaseInsensitive) == 0;
             if (item.stage != QStringLiteral("working") &&
-                item.stage != QStringLiteral("needs-me")) {
+                item.stage != QStringLiteral("needs-me") && !reviewOfSameStop) {
                 continue;
             }
             const bool sameAgent =

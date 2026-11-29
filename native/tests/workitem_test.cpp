@@ -170,6 +170,32 @@ int main(int argc, char *argv[]) {
     check("turn-start archives the session's review",
           reviews.resolveReviews("s12") && reviews.attentionCount() == 0);
 
+    // 无 session 的重复 stop 不许每次多长一张卡（真机「WorkBuddy 待办堆到 56 条」那次：
+    // 待办堆到 56 条，全是「做完了，等你回来看」的「未关联会话」）。
+    // 这类卡没有 sessionId，closeOtherStates 收不了口，只能靠 upsert 认领
+    // 同宿主最近那张 review。时间上也要放宽：截图里的卡是几小时前堆的。
+    WorkItemStore noSession(dir.path() + "/no-session.json");
+    const WorkItem ns1 = noSession.upsert(
+        "hook", "WorkBuddy.exe", "", "D:/repo", "stop", "WorkBuddy",
+        "WorkBuddy 做完了，等你回来看", "WorkBuddy.exe", "");
+    const WorkItem ns2 = noSession.upsert(
+        "hook", "WorkBuddy.exe", "", "D:/repo", "stop", "WorkBuddy",
+        "WorkBuddy 做完了，等你回来看", "WorkBuddy.exe", "");
+    const WorkItem ns3 = noSession.upsert(
+        "hook", "WorkBuddy.exe", "", "D:/repo", "stop", "WorkBuddy",
+        "WorkBuddy 做完了，等你回来看", "WorkBuddy.exe", "");
+    check("session-less repeated stop keeps ONE card",
+          ns1.id == ns2.id && ns2.id == ns3.id && noSession.items().size() == 1);
+
+    check("session-less repeated stop keeps review + attention",
+          ns3.stage == "review" && noSession.attentionCount() == 1);
+    // 别的宿主不受影响：同一次无 session stop 不许认领别人的 review。
+    const WorkItem nsOther = noSession.upsert(
+        "hook", "ZCode.exe", "", "D:/repo", "stop", "ZCode",
+        "ZCode 做完了", "ZCode.exe", "");
+    check("a different agent still gets its own review",
+          nsOther.id != ns3.id && noSession.items().size() == 2);
+
     // MCP 的 pet_work_update：stage 映射到既有 kind，走同一条合并逻辑。
     WorkItemStore reported(dir.path() + "/reported.json");
     const WorkItem rProgress = reported.report(
@@ -305,6 +331,49 @@ int main(int argc, char *argv[]) {
                                     "Qoder", "没带项目的进度");
     check("a report without a project keeps the card's project",
           k2.id == k1.id && k2.project == "D:/repo" && keep.items().size() == 1);
+
+    // 历史脏数据收敛（「WorkBuddy 待办堆到 56 条」那次）：旧版把无 session 的
+    // 重复 stop 每条都建成新卡，升级后这些卡还在文件里，靠 load() 按 dedupe
+    // key 收敛——同一 key 只留最新一条未结案，其余归档。
+    const QString legacyPath = dir.path() + "/legacy-dupes.json";
+    {
+        QJsonArray dupes;
+        const QString sameKey = "WorkBuddy.exe:stop:abc";
+        for (int i = 0; i < 5; ++i) {
+            QJsonObject o{
+                {"id", QString("dup-%1").arg(i)},
+                {"source", "hook"},
+                {"agent_exe", "WorkBuddy.exe"},
+                {"session_id", ""},
+                {"project", "D:/repo"},
+                {"kind", "stop"},
+                {"stage", "review"},
+                {"title", "WorkBuddy"},
+                {"message", "WorkBuddy 做完了，等你回来看"},
+                {"raise", "WorkBuddy.exe"},
+                {"dedupe_key", sameKey},
+                {"created_at", QString("2026-11-29T02:0%1:00.000Z").arg(i)},
+                {"updated_at", QString("2026-11-29T02:0%1:00.000Z").arg(i)},
+                {"attention_since", QString("2026-11-29T02:0%1:00.000Z").arg(i)},
+                {"done", false},
+            };
+            dupes.append(o);
+        }
+        QJsonObject root{{"version", 1}, {"items", dupes}};
+        QFile f(legacyPath);
+        f.open(QIODevice::WriteOnly);
+        f.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
+        f.close();
+    }
+    WorkItemStore legacy(legacyPath);
+    legacy.load();
+    check("legacy duplicate reviews collapse to one open card",
+          legacy.attentionCount() == 1 && legacy.openCount() == 1);
+    check("collapse keeps the most recently updated duplicate",
+          legacy.items().size() == 5 &&
+              legacy.displayOrder().first().updatedAt ==
+                  QDateTime::fromString("2026-11-29T02:04:00.000Z",
+                                        Qt::ISODateWithMs));
 
     // 列表顺序与「等了多久」：一条新进度不该把等人的老账挤下去。
     {

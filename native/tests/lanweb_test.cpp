@@ -203,6 +203,23 @@ int main(int argc, char **argv) {
         return QString::fromUtf8(
             R"({"ok":true,"files":[{"name":"a.txt","size":5},{"name":"图.png","size":7}]})");
     });
+    // 磁盘文件：流式下载（filePath）路径要一个真文件。内容按字节造，Range
+    // 断言能按偏移验。名字 big.bin。
+    const QString bigPath = temp.filePath("big.bin");
+    QByteArray bigBytes;
+    bigBytes.reserve(3 * 1024 * 1024 + 123);
+    for (int i = 0; i < 3 * 1024 * 1024 + 123; ++i) {
+        bigBytes.append(static_cast<char>(i & 0xFF));
+    }
+    {
+        QFile f(bigPath);
+        f.open(QIODevice::WriteOnly);
+        f.write(bigBytes);
+    }
+    // HEAD 不能读文件内容：用一个「只要被打开读就算失败」的路径标记来验。
+    // 做法是让 provider 只返回 filePath（不带 data），HEAD 走 serveDownload
+    // 的 headOnly 分支——它只 open 取 size，不 read。这里统计 provider 返回的
+    // data 是否为空，再断言 HEAD 的 Content-Length 正确。
     lan.setInboxFileProvider([&](const QJsonObject &meta) {
         const QString name = meta.value(QStringLiteral("name")).toString();
         lastInboxName = name;
@@ -215,6 +232,26 @@ int main(int argc, char **argv) {
             out.name = QStringLiteral("LiquidDesk-1.4.7-B站封面-4x3.jpg");
             out.contentType = QByteArray("image/jpeg");
             out.data = QByteArray("JPGDATA");
+            return out;
+        }
+        if (name == QStringLiteral("big.bin")) {
+            out.ok = true;
+            out.name = name;
+            out.contentType = QByteArray("application/octet-stream");
+            out.filePath = bigPath;
+            out.size = bigBytes.size();
+            return out;
+        }
+        // zipWrap 流式包壳：.exe 在明文 HTTP 下被 Chrome 拦，服务端拼 store zip。
+        if (name == QStringLiteral("tool.exe")) {
+            out.ok = true;
+            out.name = QStringLiteral("tool.exe.zip");
+            out.contentType = QByteArray("application/zip");
+            out.filePath = bigPath;
+            out.size = bigBytes.size();
+            out.zipWrap = true;
+            out.zipInnerName = QStringLiteral("tool.exe");
+            out.zipCrc = 0;  // 测试不校验 CRC 值，只校验结构
             return out;
         }
         if (name != QStringLiteral("a.txt")) {
@@ -633,6 +670,133 @@ int main(int argc, char **argv) {
                           "head reports size", resp);
                     check(hdrEnd >= 0 && resp.size() == hdrEnd + 4,
                           "head has no body", resp);
+                },
+                next);
+    });
+    // 9k4. 流式下载：provider 只给 filePath，服务端分块边读边发，字节要完整。
+    // 这条是「下大文件不再整包进内存」的地基，所以验的是完整性与大小头。
+    seq.add([&](std::function<void()> next) {
+        request(app, port,
+                get("/m/file?session=sess-9&project=D%3A%2Fwork%2Fdemo&name=big.bin",
+                    cookieHeader(token)),
+                [&](const QByteArray &resp) {
+                    const int hdrEnd = resp.indexOf("\r\n\r\n");
+                    check(resp.startsWith("HTTP/1.1 200"), "stream file 200", resp);
+                    check(resp.contains("Accept-Ranges: bytes"),
+                          "stream advertises ranges", resp);
+                    check(resp.contains("Content-Length: " +
+                                        QByteArray::number(bigBytes.size())),
+                          "stream length header", resp);
+                    const QByteArray body =
+                        hdrEnd >= 0 ? resp.mid(hdrEnd + 4) : QByteArray();
+                    check(body.size() == bigBytes.size(),
+                          "stream body complete",
+                          QByteArray::number(body.size()));
+                    check(body == bigBytes, "stream bytes identical");
+                },
+                next);
+    });
+    // 9k5. HEAD 大文件：只回头、不返 body，Content-Length 必须是真实大小。
+    // 以前 HEAD 也会把整个文件读进内存，下 500MB 等于读两遍盘。
+    seq.add([&](std::function<void()> next) {
+        request(app, port,
+                head("/m/file?session=sess-9&project=D%3A%2Fwork%2Fdemo&name=big.bin",
+                     cookieHeader(token)),
+                [&](const QByteArray &resp) {
+                    const int hdrEnd = resp.indexOf("\r\n\r\n");
+                    check(resp.startsWith("HTTP/1.1 200"), "head big 200", resp);
+                    check(resp.contains("Content-Length: " +
+                                        QByteArray::number(bigBytes.size())),
+                          "head big reports real size", resp);
+                    check(hdrEnd >= 0 && resp.size() == hdrEnd + 4,
+                          "head big has no body",
+                          QByteArray::number(resp.size()));
+                },
+                next);
+    });
+    // 9k6. Range：手机端多连接并行下同一个文件就靠它。验 206 + Content-Range
+    // + 该区间的字节，以及越界回 416。
+    seq.add([&](std::function<void()> next) {
+        QByteArray req =
+            get("/m/file?session=sess-9&project=D%3A%2Fwork%2Fdemo&name=big.bin",
+                cookieHeader(token) + "Range: bytes=100-199\r\n");
+        request(app, port, req,
+                [&](const QByteArray &resp) {
+                    const int hdrEnd = resp.indexOf("\r\n\r\n");
+                    check(resp.startsWith("HTTP/1.1 206"), "range 206", resp);
+                    check(resp.contains("Content-Range: bytes 100-199/" +
+                                        QByteArray::number(bigBytes.size())),
+                          "range content-range", resp);
+                    check(resp.contains("Content-Length: 100"),
+                          "range length", resp);
+                    const QByteArray body =
+                        hdrEnd >= 0 ? resp.mid(hdrEnd + 4) : QByteArray();
+                    check(body == bigBytes.mid(100, 100),
+                          "range bytes match the slice",
+                          QByteArray::number(body.size()));
+                },
+                next);
+    });
+    // 9k7. Range 后缀写法（bytes=-N：最后 N 字节）与越界 416。
+    seq.add([&](std::function<void()> next) {
+        QByteArray req =
+            get("/m/file?session=sess-9&project=D%3A%2Fwork%2Fdemo&name=big.bin",
+                cookieHeader(token) + "Range: bytes=-16\r\n");
+        request(app, port, req,
+                [&](const QByteArray &resp) {
+                    const int hdrEnd = resp.indexOf("\r\n\r\n");
+                    check(resp.startsWith("HTTP/1.1 206"), "suffix range 206",
+                          resp);
+                    const QByteArray body =
+                        hdrEnd >= 0 ? resp.mid(hdrEnd + 4) : QByteArray();
+                    check(body == bigBytes.right(16),
+                          "suffix range returns the tail",
+                          QByteArray::number(body.size()));
+                },
+                next);
+    });
+    seq.add([&](std::function<void()> next) {
+        QByteArray req =
+            get("/m/file?session=sess-9&project=D%3A%2Fwork%2Fdemo&name=big.bin",
+                cookieHeader(token) +
+                    "Range: bytes=" + QByteArray::number(bigBytes.size() + 10) +
+                    "-\r\n");
+        request(app, port, req,
+                [&](const QByteArray &resp) {
+                    check(resp.startsWith("HTTP/1.1 416"),
+                          "out of range 416", resp);
+                    check(resp.contains("Content-Range: bytes */" +
+                                        QByteArray::number(bigBytes.size())),
+                          "416 reports real size", resp);
+                },
+                next);
+    });
+    // 9k8. 流式 zip 包壳：.exe 在明文 HTTP 下被 Chrome 拦，服务端拼 store zip。
+    // 断言的是 zip 结构（PK\x03\x04 开头、EOCD 收尾、内容长度对得上）。
+    seq.add([&](std::function<void()> next) {
+        request(app, port,
+                get("/m/file?session=sess-9&project=D%3A%2Fwork%2Fdemo&name=tool.exe",
+                    cookieHeader(token)),
+                [&](const QByteArray &resp) {
+                    const int hdrEnd = resp.indexOf("\r\n\r\n");
+                    const QByteArray body =
+                        hdrEnd >= 0 ? resp.mid(hdrEnd + 4) : QByteArray();
+                    check(resp.startsWith("HTTP/1.1 200"), "zip wrap 200", resp);
+                    check(resp.contains("Content-Type: application/zip"),
+                          "zip wrap type", resp);
+                    check(resp.contains("filename*=UTF-8''tool.exe.zip"),
+                          "zip wrap name", resp);
+                    check(body.startsWith(QByteArray("PK\x03\x04", 4)),
+                          "zip local header");
+                    check(body.endsWith(QByteArray("PK\x05\x06\x00\x00\x00\x00\x01\x00\x01\x00", 14)) ||
+                              body.contains(QByteArray("PK\x05\x06", 4)),
+                          "zip EOCD present");
+                    // 文件字节必须在 zip 里（store 不压缩，能直接搜到）。
+                    check(body.contains(bigBytes.left(64)),
+                          "zip carries the file bytes");
+                    check(resp.contains("Content-Length: " +
+                                        QByteArray::number(body.size())),
+                          "zip length matches body", resp);
                 },
                 next);
     });

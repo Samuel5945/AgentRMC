@@ -10,6 +10,7 @@
 
 #include <memory>
 
+#include "core/ChunkUpload.h"
 #include "core/LanWebServer.h"
 #include "core/Profiles.h"
 #include "core/SystemControl.h"
@@ -17,6 +18,7 @@
 
 class QCloseEvent;
 class QAction;
+class QFileInfo;
 class SessionDispatch;
 class SessionDeleteQueue;
 class QComboBox;
@@ -163,19 +165,9 @@ private:
     QString lanUploadTarget(const QJsonObject &meta, const QString &filename);
     QJsonObject lanUploadCommit(const QJsonObject &meta, const QString &tmpPath,
                                 const QString &filename);
-    // 分片上传（并发 + 续传）：分片落 <inbox>/.parts/<uploadId>/<index>，
-    // done 时按序合并。会话表放进程内，一小时没动静的残局会被顺手清掉。
-    struct ChunkSession {
-        QString dir;
-        QString finalPath;
-        QString name;
-        qint64 total = 0;
-        int chunkSize = 0;
-        int chunks = 0;
-        QSet<int> got;
-        qint64 lastAt = 0;
-    };
-    QHash<QString, ChunkSession> chunkSessions_;
+    // 分片上传（并发 + 续传）：落盘内核在 core/ChunkUpload（按偏移直写 +
+    // done 校验改名，可离线单测）。这里只做「定位目录 + 起名 + 写事件」。
+    ChunkUpload chunks_;
     LanWebServer::ChunkInit lanChunkInit(const QJsonObject &meta,
                                          const QString &filename, qint64 size);
     QJsonObject lanChunkWrite(const QString &uploadId, int index,
@@ -190,6 +182,8 @@ private:
     LanWebServer::Download lanInboxFile(const QJsonObject &meta);
     // 失效链接兜底：正文给的路径被改名/移动时，在同目录找真实文件再下。
     LanWebServer::Download lanResolveFile(const QJsonObject &meta);
+    // 磁盘文件 → Download（大文件只给路径，服务端流式发；.exe/.msi/.apk 包 zip）。
+    LanWebServer::Download downloadFromDisk(const QFileInfo &fi);
     // 会话正文里提到的项目外产物（桌面/别处），按磁盘上的真实文件给。
     QJsonArray lanSessionMentionedArtifacts(const QString &exe,
                                             const QString &session);

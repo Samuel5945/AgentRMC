@@ -43,6 +43,8 @@ qt_add_executable(AgentRMCNative
     src/core/AgentCursor.h
     src/core/LanWebServer.cpp
     src/core/LanWebServer.h
+    src/core/ChunkUpload.cpp
+    src/core/ChunkUpload.h
     src/core/ChatText.cpp
     src/core/ChatText.h
     src/core/FileRefs.cpp
@@ -367,6 +369,29 @@ add_executable(AgentRMCLanWebTest
 target_include_directories(AgentRMCLanWebTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(AgentRMCLanWebTest PRIVATE Qt6::Core Qt6::Network)
 target_compile_options(AgentRMCLanWebTest PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+
+# 分片上传落盘内核：乱序写 / 重复写 / 缺片 / 大小不符 / 超时残局 / 改名。
+# 这段逻辑原来长在 MainWindow 里（不进任何测试目标），只能靠手机真机手测。
+add_executable(AgentRMCChunkUploadTest
+    tests/chunk_upload_test.cpp
+    src/core/ChunkUpload.cpp
+    src/core/ChunkUpload.h
+)
+target_include_directories(AgentRMCChunkUploadTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(AgentRMCChunkUploadTest PRIVATE Qt6::Core)
+target_compile_options(AgentRMCChunkUploadTest PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+
+# 局域网传输速度基线（回环）：改前/改后用同一台机器同一个文件大小对比。
+# 它不是断言型测试（不会因机器快慢变红），所以不进 CI 名单，手动跑。
+add_executable(AgentRMCLanSpeedTest
+    tests/lan_speed_test.cpp
+    src/core/LanWebServer.cpp
+    src/core/LanWebServer.h
+    resources/app.qrc
+)
+target_include_directories(AgentRMCLanSpeedTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(AgentRMCLanSpeedTest PRIVATE Qt6::Core Qt6::Network)
+target_compile_options(AgentRMCLanSpeedTest PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
 
 # 聊天页记录读取器：jsonl 两记法 / 分页游标 / SQLite 两表 / 缓存失效。
 # 全部用临时库，不碰真实宿主会话库。

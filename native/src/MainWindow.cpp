@@ -437,6 +437,45 @@ quint32 crc32Of(const QByteArray &data) {
     return crc ^ 0xFFFFFFFFu;
 }
 
+// 文件版 CRC32（流式包壳用）：边读边算，不把文件读进内存。读失败回 0 并置
+// ok=false——调用方据此决定还能不能包 zip。
+quint32 crc32OfFile(const QString &path, bool *ok) {
+    static quint32 table[256];
+    static bool ready = false;
+    if (!ready) {
+        for (quint32 i = 0; i < 256; ++i) {
+            quint32 c = i;
+            for (int k = 0; k < 8; ++k) {
+                c = (c & 1) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+            }
+            table[i] = c;
+        }
+        ready = true;
+    }
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        if (ok != nullptr) {
+            *ok = false;
+        }
+        return 0;
+    }
+    quint32 crc = 0xFFFFFFFFu;
+    while (!f.atEnd()) {
+        const QByteArray block = f.read(1024 * 1024);
+        if (block.isEmpty()) {
+            break;
+        }
+        const auto *p = reinterpret_cast<const uchar *>(block.constData());
+        for (int i = 0; i < block.size(); ++i) {
+            crc = table[(crc ^ p[i]) & 0xFF] ^ (crc >> 8);
+        }
+    }
+    if (ok != nullptr) {
+        *ok = true;
+    }
+    return crc ^ 0xFFFFFFFFu;
+}
+
 void put16(QByteArray &b, quint16 v) {
     b.append(static_cast<char>(v & 0xFF));
     b.append(static_cast<char>((v >> 8) & 0xFF));
@@ -5069,8 +5108,8 @@ QJsonObject MainWindow::lanUploadCommit(const QJsonObject &meta,
     return out;
 }
 
-// 分片上传①：建会话。分片落 <inbox>/.parts/<uploadId>/<index>，done 时按序
-// 合并成正式文件。顺带清掉一小时没动静的残局（手机半路退出的遗留）。
+// 分片上传①：定位目录 + 起名，落盘交给 core/ChunkUpload（按偏移直写 +
+// 预分配；done 只校验再改名，不再整盘读一遍合并）。
 LanWebServer::ChunkInit MainWindow::lanChunkInit(const QJsonObject &meta,
                                                  const QString &filename,
                                                  qint64 size) {
@@ -5080,129 +5119,50 @@ LanWebServer::ChunkInit MainWindow::lanChunkInit(const QJsonObject &meta,
         out.error = QStringLiteral("定位不到会话目录");
         return out;
     }
-    if (size <= 0) {
-        out.error = QStringLiteral("文件是空的");
-        return out;
-    }
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    for (auto it = chunkSessions_.begin(); it != chunkSessions_.end();) {
-        if (now - it->lastAt > 60LL * 60 * 1000) {
-            QDir(it->dir).removeRecursively();
-            it = chunkSessions_.erase(it);
-        } else {
-            ++it;
-        }
-    }
-    QDir().mkpath(dir);
-    const QString uploadId = QUuid::createUuid().toString(QUuid::Id128);
-    const QString partsDir =
-        dir + QStringLiteral("/.parts/") + uploadId;
-    if (!QDir().mkpath(partsDir)) {
-        out.error = QStringLiteral("建分片目录失败");
-        return out;
-    }
+    chunks_.sweep(QDateTime::currentMSecsSinceEpoch(), 60LL * 60 * 1000);
     const QString stamp =
         QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss-zzz"));
-    ChunkSession s;
-    s.dir = partsDir;
-    s.name = stamp + QLatin1Char('-') + sanitizeUploadName(filename);
-    s.finalPath = dir + QLatin1Char('/') + s.name;
-    s.total = size;
-    s.chunkSize = 8 * 1024 * 1024;  // 8MB/片：重试便宜，也不至于请求太碎
-    s.chunks = static_cast<int>((size + s.chunkSize - 1) / s.chunkSize);
-    s.lastAt = now;
-    chunkSessions_.insert(uploadId, s);
-    out.ok = true;
-    out.uploadId = uploadId;
-    out.chunkSize = s.chunkSize;
-    out.chunks = s.chunks;
+    const ChunkUpload::Init init =
+        chunks_.init(dir, stamp + QLatin1Char('-') + sanitizeUploadName(filename),
+                     size);
+    out.ok = init.ok;
+    out.uploadId = init.uploadId;
+    out.chunkSize = init.chunkSize;
+    out.chunks = init.chunks;
+    out.received = init.received;
+    out.error = init.error;
     return out;
 }
 
-// 分片上传②：写一片。重复写同一片是幂等的（直接覆盖），断点续传靠这个。
+// 分片上传②：按偏移写一片（幂等，乱序/并发都行）。
 QJsonObject MainWindow::lanChunkWrite(const QString &uploadId, int index,
                                       const QByteArray &data) {
-    auto it = chunkSessions_.find(uploadId);
-    if (it == chunkSessions_.end()) {
+    QString error;
+    if (!chunks_.write(uploadId, index, data, &error)) {
         return QJsonObject{{QStringLiteral("ok"), false},
-                           {QStringLiteral("error"),
-                            QStringLiteral("上传会话不存在（可能已超时）")}};
+                           {QStringLiteral("error"), error}};
     }
-    ChunkSession &s = *it;
-    if (index < 0 || index >= s.chunks) {
-        return QJsonObject{{QStringLiteral("ok"), false},
-                           {QStringLiteral("error"), QStringLiteral("分片序号越界")}};
-    }
-    const QString path = s.dir + QLatin1Char('/') + QString::number(index);
-    QFile f(path);
-    if (!f.open(QIODevice::WriteOnly) || f.write(data) != data.size()) {
-        return QJsonObject{{QStringLiteral("ok"), false},
-                           {QStringLiteral("error"), QStringLiteral("写分片失败")}};
-    }
-    f.close();
-    s.got.insert(index);
-    s.lastAt = QDateTime::currentMSecsSinceEpoch();
-    return QJsonObject{{QStringLiteral("ok"), true},
-                       {QStringLiteral("received"), s.got.size()},
-                       {QStringLiteral("chunks"), s.chunks}};
+    return QJsonObject{{QStringLiteral("ok"), true}};
 }
 
-// 分片上传③：按序合并。缺片时回 missing，前端只补那几片（真续传）。
+// 分片上传③：校验 + 改名。缺片时回 missing，前端只补那几片（真续传）。
 QJsonObject MainWindow::lanChunkDone(const QString &uploadId) {
-    auto it = chunkSessions_.find(uploadId);
-    if (it == chunkSessions_.end()) {
-        return QJsonObject{{QStringLiteral("ok"), false},
-                           {QStringLiteral("error"),
-                            QStringLiteral("上传会话不存在（可能已超时）")}};
-    }
-    const ChunkSession s = *it;
-    if (s.got.size() != s.chunks) {
-        QJsonArray missing;
-        for (int i = 0; i < s.chunks; ++i) {
-            if (!s.got.contains(i) && missing.size() < 64) {
-                missing.append(i);
-            }
+    const ChunkUpload::Done done = chunks_.done(uploadId);
+    if (!done.ok) {
+        QJsonObject out{{QStringLiteral("ok"), false},
+                        {QStringLiteral("error"), done.error}};
+        if (!done.missing.isEmpty()) {
+            out.insert(QStringLiteral("missing"), done.missing);
         }
-        return QJsonObject{{QStringLiteral("ok"), false},
-                           {QStringLiteral("error"), QStringLiteral("分片不全")},
-                           {QStringLiteral("missing"), missing}};
+        return out;
     }
-    QFile out(s.finalPath);
-    if (!out.open(QIODevice::WriteOnly)) {
-        return QJsonObject{{QStringLiteral("ok"), false},
-                           {QStringLiteral("error"),
-                            QStringLiteral("建目标文件失败")}};
-    }
-    bool bad = false;
-    for (int i = 0; i < s.chunks && !bad; ++i) {
-        QFile part(s.dir + QLatin1Char('/') + QString::number(i));
-        if (!part.open(QIODevice::ReadOnly)) {
-            bad = true;
-            break;
-        }
-        while (!part.atEnd()) {
-            const QByteArray block = part.read(256 * 1024);
-            if (out.write(block) != block.size()) {
-                bad = true;
-                break;
-            }
-        }
-    }
-    out.close();
-    if (bad || out.size() != s.total) {
-        QFile::remove(s.finalPath);  // 合并出问题不留残文件
-        return QJsonObject{{QStringLiteral("ok"), false},
-                           {QStringLiteral("error"), QStringLiteral("合并失败")}};
-    }
-    QDir(s.dir).removeRecursively();
-    chunkSessions_.erase(it);
     appendEvent(QStringLiteral("status"), QString(), QString(),
-                QStringLiteral("上传文件：%1").arg(s.name), 0);
+                QStringLiteral("上传文件：%1").arg(done.name), 0);
     QJsonObject result{{QStringLiteral("ok"), true},
-                       {QStringLiteral("path"), s.finalPath},
-                       {QStringLiteral("name"), s.name},
-                       {QStringLiteral("size"), static_cast<double>(s.total)}};
-    const QString inlined = inlineTextOf(s.finalPath, s.total);
+                       {QStringLiteral("path"), done.path},
+                       {QStringLiteral("name"), done.name},
+                       {QStringLiteral("size"), static_cast<double>(done.size)}};
+    const QString inlined = inlineTextOf(done.path, done.size);
     if (!inlined.isEmpty()) {
         result.insert(QStringLiteral("text"), inlined);
     }
@@ -5210,12 +5170,7 @@ QJsonObject MainWindow::lanChunkDone(const QString &uploadId) {
 }
 
 void MainWindow::lanChunkAbort(const QString &uploadId) {
-    auto it = chunkSessions_.find(uploadId);
-    if (it == chunkSessions_.end()) {
-        return;
-    }
-    QDir(it->dir).removeRecursively();
-    chunkSessions_.erase(it);
+    chunks_.abort(uploadId);
 }
 
 // 手机「电脑文件」：列会话 inbox。空目录也回合法空列表——前端据此显示
@@ -5429,27 +5384,11 @@ LanWebServer::Download MainWindow::lanInboxFile(const QJsonObject &meta) {
             !shareableExt(abs) || !absPathAllowed(abs)) {
             return fail();
         }
-        QFile f(abs);
-        if (!f.open(QIODevice::ReadOnly) || f.size() > 512LL * 1024 * 1024) {
-            f.close();
+        const QFileInfo fi(abs);
+        if (!fi.isFile()) {
             return fail();
         }
-        LanWebServer::Download out;
-        out.ok = true;
-        out.name = QFileInfo(abs).fileName();
-        out.data = f.readAll();
-        f.close();
-        out.contentType =
-            QMimeDatabase()
-                .mimeTypeForFile(abs, QMimeDatabase::MatchExtension)
-                .name()
-                .toUtf8();
-        // Chrome 明文 HTTP 下拦 .exe/.msi/.apk：与 project 分支同样包一层 zip。
-        if (riskyDownloadExt(QFileInfo(abs).suffix())) {
-            out.data = zipSingleStore(QFileInfo(abs).fileName(), out.data);
-            out.contentType = QByteArray("application/zip");
-        }
-        return out;
+        return downloadFromDisk(fi);
     }
     QString dir;
     if (projectScope) {
@@ -5488,32 +5427,46 @@ LanWebServer::Download MainWindow::lanInboxFile(const QJsonObject &meta) {
         || !canonFile.startsWith(canonDir + QLatin1Char('/'), Qt::CaseInsensitive)) {
         return fail();
     }
-    QFile f(canonFile);
-    if (!f.open(QIODevice::ReadOnly) || f.size() > 512LL * 1024 * 1024) {
-        f.close();
+    const QFileInfo fi(canonFile);
+    if (!fi.isFile()) {
+        return fail();
+    }
+    return downloadFromDisk(fi);
+}
+
+// 磁盘文件 → Download。大文件不再 readAll()：只给路径与大小，由服务端按块
+// 流式发送（内存恒定，也不再把整包 write 进 Qt 写缓冲堵住界面线程）。
+// Chrome 明文 HTTP 下拦 .exe/.msi/.apk，这类走 zipWrap，包壳也在服务端流式拼。
+LanWebServer::Download MainWindow::downloadFromDisk(const QFileInfo &fi) {
+    const auto fail = [] { return LanWebServer::Download{}; };
+    if (!fi.isFile() || fi.size() > 512LL * 1024 * 1024) {
         return fail();
     }
     LanWebServer::Download out;
-    const QByteArray data = f.readAll();
-    f.close();
-    const QString mime =
-        QMimeDatabase()
-            .mimeTypeForFile(canonFile, QMimeDatabase::MatchExtension)
-            .name();
     out.ok = true;
     // 只给 basename：projectScope 的 name 是「产物/OS8成品/凝蓝_OS8.hwt」这种
     // 相对路径，原样塞进 Content-Disposition 会让浏览器把斜杠当路径处理，
     // 下载下来可能变成 file.txt。
-    out.name = QFileInfo(name).fileName();
-    out.data = data;
+    out.name = fi.fileName();
+    out.filePath = fi.absoluteFilePath();
+    out.size = fi.size();
+    const QString mime =
+        QMimeDatabase()
+            .mimeTypeForFile(out.filePath, QMimeDatabase::MatchExtension)
+            .name();
     out.contentType =
         mime.isEmpty() ? QByteArray("application/octet-stream") : mime.toUtf8();
-    // Chrome 在 HTTP 明文下拦 .exe/.msi/.apk：包层 zip 才能顺滑下载。
-    if (riskyDownloadExt(QFileInfo(name).suffix())) {
-        const QString inner = QFileInfo(name).fileName();
-        out.data = zipSingleStore(inner, data);
-        out.name = inner + QStringLiteral(".zip");
-        out.contentType = QByteArray("application/zip");
+    if (riskyDownloadExt(fi.suffix())) {
+        // CRC 边读边算（不把文件读进内存）；算不出来就不包壳，宁可让 Chrome
+        // 拦一次，也不给一个 CRC 错的 zip。
+        bool crcOk = false;
+        out.zipCrc = crc32OfFile(out.filePath, &crcOk);
+        if (crcOk) {
+            out.zipWrap = true;
+            out.zipInnerName = fi.fileName();
+            out.name = fi.fileName() + QStringLiteral(".zip");
+            out.contentType = QByteArray("application/zip");
+        }
     }
     return out;
 }
@@ -5530,30 +5483,10 @@ LanWebServer::Download MainWindow::lanResolveFile(const QJsonObject &meta) {
         return fail();
     }
     const QFileInfo hit = resolveMentionedPath(abs);
-    if (!hit.exists() || !hit.isFile() ||
-        hit.size() > 512LL * 1024 * 1024) {
+    if (!hit.exists() || !hit.isFile()) {
         return fail();
     }
-    QFile f(hit.absoluteFilePath());
-    if (!f.open(QIODevice::ReadOnly)) {
-        return fail();
-    }
-    LanWebServer::Download out;
-    out.ok = true;
-    out.name = hit.fileName();
-    out.data = f.readAll();
-    f.close();
-    out.contentType =
-        QMimeDatabase()
-            .mimeTypeForFile(hit.absoluteFilePath(), QMimeDatabase::MatchExtension)
-            .name()
-            .toUtf8();
-    if (riskyDownloadExt(hit.suffix())) {
-        out.data = zipSingleStore(hit.fileName(), out.data);
-        out.name = hit.fileName() + QStringLiteral(".zip");
-        out.contentType = QByteArray("application/zip");
-    }
-    return out;
+    return downloadFromDisk(hit);
 }
 
 // 会话正文里提到的项目外产物（桌面/别处）：按磁盘上的真实文件给，手机端「产物」

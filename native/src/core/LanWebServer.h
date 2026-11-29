@@ -95,14 +95,25 @@ public:
         std::function<void(const QString &uploadId)> abortFn);
     // GET /m/files 的应答来源（JSON 字符串）：列会话 inbox，meta 同 /m/upload。
     void setInboxListProvider(std::function<QString(const QJsonObject &meta)> provider);
-    // GET /m/file 的下载体。**直接给字节**，不要再走 base64 + JSON：那样
-    // 100MB 的文件会先变 133MB base64、再变 266MB UTF-16 的 QString，
-    // 中间还有一次 JSON 序列化拷贝，主窗内存直接爆。
+    // GET /m/file 的下载体。两种形态，二选一：
+    //   data     —— 内存体（主题素材 / JSON / 很小的文件）；
+    //   filePath —— 磁盘文件，**服务端按 256KB 分块边读边发**，内存恒定。
+    // 以前只有 data 一条路，provider 得 readAll() 整个文件，服务端再拼一份
+    // 「头+body」的完整响应：下 500MB 峰值内存约 1GB，而且是整包一次性
+    // write 进 Qt 写缓冲，主窗界面跟着卡。现在大文件一律走 filePath。
     struct Download {
         bool ok = false;
         QString name;
         QByteArray contentType;
-        QByteArray data;
+        QByteArray data;   // filePath 为空时用它
+        QString filePath;  // 非空 → 从磁盘流式发送
+        qint64 size = 0;   // 实体字节数（filePath 时是文件大小）
+        // Chrome 在明文 HTTP 下拦 .exe/.msi/.apk：包一层 store 模式 zip。
+        // 流式发送时由服务端拼 [local header][文件字节][central dir][EOCD]，
+        // 全程不进内存（CRC 由 provider 边读边算好传进来）。
+        bool zipWrap = false;
+        QString zipInnerName;
+        quint32 zipCrc = 0;
     };
     void setInboxFileProvider(std::function<Download(const QJsonObject &meta)> provider);
     // GET /m/file/resolve：链接失效（文件被改名/移动）时的兜底下载。同一 meta，
@@ -162,9 +173,15 @@ private:
                 const QByteArray &extraHeaders = QByteArray(),
                 const char *cacheControl = "no-store");
     // 下载响应的唯一出口：文件名（ASCII 兜底 + RFC 5987 中文）、Content-Type、
-    // 长度、attachment 全在这里拼。headOnly=true 只回头不回字节——页面点下载前
-    // 先用 HEAD 探活，免得把 404 存成 file.txt。
-    void serveDownload(QTcpSocket *socket, const Download &file, bool headOnly);
+    // 长度、attachment、Range 全在这里拼。headOnly=true 只回头不回字节——页面
+    // 点下载前先用 HEAD 探活，免得把 404 存成 file.txt。
+    // 大文件（filePath 非空）按块边读边发，并按 bytesToWrite 背压；支持单段
+    // Range（手机端多连接并行下同一个文件就靠它）。
+    void serveDownload(QTcpSocket *socket, const Download &file, bool headOnly,
+                       const QByteArray &rangeHeader = QByteArray());
+    // 流式发送的续写：socket 写缓冲降到水位以下就再喂一块，直到发完。
+    struct StreamSend;
+    void pumpDownload(QTcpSocket *socket);
     void dropSocket(QTcpSocket *socket);
     QString mobileHtml() const;
 
@@ -209,6 +226,18 @@ private:
     std::function<QString(const QJsonObject &)> inboxListProvider_;
     std::function<Download(const QJsonObject &)> inboxFileProvider_;
     std::function<Download(const QJsonObject &)> inboxFileResolveProvider_;
+    // 正在流式发送的下载：socket → 读文件游标。写缓冲积压到高水位就停，
+    // 降到低水位继续，内存只有一块 256KB。
+    struct SendState {
+        QFile *file = nullptr;
+        qint64 offset = 0;
+        qint64 remaining = 0;   // 还要发多少实体字节（Range 时小于文件大小）
+        bool zipWrap = false;
+        QByteArray zipHead;     // 已拼好的 local header（很小）
+        QByteArray zipTail;     // 已拼好的 central dir + EOCD（很小）
+        bool tailSent = true;   // 非 zip 时恒为 true
+    };
+    QHash<QTcpSocket *, SendState> sends_;
     std::function<QJsonObject(const QJsonObject &)> actionHandler_;
     QString themeRoot_;
     QJsonArray devices_;  // {id,name,tokenHash,pairedAt,lastSeen}

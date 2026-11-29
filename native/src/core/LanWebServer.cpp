@@ -446,6 +446,14 @@ QStringList LanWebServer::lanUrls(quint16 port) {
 void LanWebServer::onConnected() {
     while (server_->hasPendingConnections()) {
         auto *socket = server_->nextPendingConnection();
+        // 收发缓冲放大到 1MB：默认值（约 64KB）在千兆/WiFi6 局域网上会成为
+        // 单流吞吐的天花板——一个 RTT 只能推进一个窗口。局域 RTT 低，但
+        // 大缓冲能吃掉调度抖动。下载侧另有 16MB 的应用层水位（pumpDownload），
+        // 所以这里保持 1MB 足够，不必再放大（放太大会拖慢小响应的收尾）。
+        socket->setSocketOption(QAbstractSocket::SendBufferSizeSocketOption,
+                                1024 * 1024);
+        socket->setSocketOption(QAbstractSocket::ReceiveBufferSizeSocketOption,
+                                1024 * 1024);
         buffers_.insert(socket, QByteArray{});
         connect(socket, &QTcpSocket::disconnected, socket,
                 &QTcpSocket::deleteLater);
@@ -453,9 +461,25 @@ void LanWebServer::onConnected() {
             buffers_.remove(socket);
             drain_.remove(socket);
             streamAbort(socket);  // 断连留下半截 .part 直接删，不占盘
+            auto it = sends_.find(socket);
+            if (it != sends_.end()) {
+                if (it->file != nullptr) {
+                    it->file->close();
+                    delete it->file;
+                }
+                sends_.remove(socket);
+            }
         });
         connect(socket, &QTcpSocket::readyRead, this,
                 [this, socket] { onReadable(socket); });
+        // 流式下载：写缓冲降到低水位就继续喂块（背压）。
+        connect(socket, &QTcpSocket::bytesWritten, this,
+                [this, socket](qint64) {
+                    if (sends_.contains(socket) &&
+                        socket->bytesToWrite() < 1024 * 1024) {
+                        pumpDownload(socket);
+                    }
+                });
         // 半截请求挂着不走：超时清掉（与桥同参数）。排干中的也算。
         QTimer::singleShot(kStaleMs, socket, [this, socket] {
             if (buffers_.contains(socket) || drain_.contains(socket)) {
@@ -519,6 +543,12 @@ void LanWebServer::streamAbort(QTcpSocket *socket) {
 }
 
 void LanWebServer::onReadable(QTcpSocket *socket) {
+    // 流式下载在途：这条连接已经不再期待请求体，来什么读什么丢掉，别把
+    // buffers_ 又建回来（否则会被当成半截请求，10s 后被 dropSocket 掐掉）。
+    if (sends_.contains(socket)) {
+        socket->readAll();
+        return;
+    }
     // 流式上传在途：数据直接喂给文件，不进 buffers_（内存恒定）。
     if (streams_.contains(socket)) {
         streamFeed(socket, socket->readAll());
@@ -1019,7 +1049,7 @@ void LanWebServer::route(QTcpSocket *socket, const QByteArray &method,
         }
         const Download file =
             inboxFileProvider_ ? inboxFileProvider_(queryMeta(query)) : Download{};
-        if (!file.ok || file.data.isEmpty()) {
+        if (!file.ok || (file.data.isEmpty() && file.filePath.isEmpty())) {
             // 失败也要回一份**明确不是文件**的响应：以前 404 是空 body、无
             // Content-Type，Chrome 对 <a download> 会把它当空文件存成
             // file.txt（用户 2026-11-20 第三次报同一个症状）。现在页面先
@@ -1029,7 +1059,8 @@ void LanWebServer::route(QTcpSocket *socket, const QByteArray &method,
                    "application/json");
             return;
         }
-        serveDownload(socket, file, method == "HEAD");
+        serveDownload(socket, file, method == "HEAD",
+                      headerValue(headerLines, "range"));
         return;
     }
     // /m/file/resolve：链接失效（文件被改名/移动）时的兜底。meta 与 /m/file 同
@@ -1043,13 +1074,14 @@ void LanWebServer::route(QTcpSocket *socket, const QByteArray &method,
             inboxFileResolveProvider_
                 ? inboxFileResolveProvider_(queryMeta(query))
                 : Download{};
-        if (!file.ok || file.data.isEmpty()) {
+        if (!file.ok || (file.data.isEmpty() && file.filePath.isEmpty())) {
             finish(socket, "404 Not Found",
                    QByteArray("{\"ok\":false,\"error\":\"file_missing\"}"),
                    "application/json");
             return;
         }
-        serveDownload(socket, file, method == "HEAD");
+        serveDownload(socket, file, method == "HEAD",
+                      headerValue(headerLines, "range"));
         return;
     }
     if (path.startsWith("/m/theme/") && method == "GET") {
@@ -1231,7 +1263,7 @@ void LanWebServer::finish(QTcpSocket *socket, const char *status,
 }
 
 void LanWebServer::serveDownload(QTcpSocket *socket, const Download &file,
-                                 bool headOnly) {
+                                 bool headOnly, const QByteArray &rangeHeader) {
     // Content-Disposition 双写：filename* 用 RFC 5987 带中文，filename 给老
     // 客户端一个纯 ASCII 兜底（非 ASCII 一律换下划线）。文件名只来自**解析后的
     // 真实文件**，不信页面传来的 rel/name——否则斜杠、空名都会被浏览器当成
@@ -1250,20 +1282,254 @@ void LanWebServer::serveDownload(QTcpSocket *socket, const Download &file,
     const QByteArray type = file.contentType.isEmpty()
                                 ? QByteArray("application/octet-stream")
                                 : file.contentType;
-    if (!headOnly) {
-        finish(socket, "200 OK", file.data, type.constData(), headers,
-               "no-store");
+
+    // ---- 内存体（主题素材 / 小文件 / 已包好的 zip）：一次写完 ----
+    if (file.filePath.isEmpty()) {
+        if (!headOnly) {
+            finish(socket, "200 OK", file.data, type.constData(), headers,
+                   "no-store");
+            return;
+        }
+        QByteArray response =
+            QByteArray("HTTP/1.1 200 OK\r\nConnection: close\r\n") +
+            "Content-Type: " + type + "\r\n" +
+            "Cache-Control: no-store\r\n" + headers + "Content-Length: " +
+            QByteArray::number(file.data.size()) + "\r\n\r\n";
+        socket->write(response);
+        buffers_.remove(socket);
+        socket->disconnectFromHost();
         return;
     }
-    // HEAD：与 GET 同头、无 body。页面只拿 200/404 判活，不读内容。
-    QByteArray response = QByteArray("HTTP/1.1 200 OK\r\nConnection: close\r\n") +
-                          "Content-Type: " + type + "\r\n" +
-                          "Cache-Control: no-store\r\n" + headers +
-                          "Content-Length: " +
-                          QByteArray::number(file.data.size()) + "\r\n\r\n";
+
+    // ---- 磁盘文件：流式发送 ----
+    auto *f = new QFile(file.filePath);
+    if (!f->open(QIODevice::ReadOnly)) {
+        delete f;
+        finish(socket, "404 Not Found",
+               QByteArray("{\"ok\":false,\"error\":\"file_missing\"}"),
+               "application/json");
+        return;
+    }
+    const qint64 fileSize = f->size();
+
+    // Range：只支持单段 `bytes=a-b` / `bytes=a-` / `bytes=-n`。手机端靠它多连接
+    // 并行下同一个文件（下载提速的主要来源）；多段 Range 回 200 整包，不假装支持。
+    qint64 start = 0;
+    qint64 end = fileSize - 1;
+    bool partial = false;
+    bool unsatisfiable = false;
+    const QByteArray range = rangeHeader.trimmed();
+    if (!headOnly && range.startsWith("bytes=") && !range.contains(',')) {
+        const QByteArray spec = range.mid(6).trimmed();
+        const int dash = spec.indexOf('-');
+        if (dash >= 0) {
+            const QByteArray a = spec.left(dash).trimmed();
+            const QByteArray b = spec.mid(dash + 1).trimmed();
+            if (a.isEmpty()) {
+                // bytes=-N：最后 N 字节
+                const qint64 n = b.toLongLong();
+                if (n > 0) {
+                    start = qMax<qint64>(0, fileSize - n);
+                    end = fileSize - 1;
+                    partial = true;
+                }
+            } else {
+                start = a.toLongLong();
+                end = b.isEmpty() ? fileSize - 1
+                                  : qMin(b.toLongLong(), fileSize - 1);
+                partial = true;
+                // 起点越过文件末尾（或倒挂）：RFC 7233 要求回 416，不能悄悄
+                // 退化成 200 整包——那样并行下载会拿到错位的段。
+                if (start >= fileSize || end < start) {
+                    unsatisfiable = true;
+                }
+            }
+        }
+    }
+    if (unsatisfiable) {
+        // 416 并告诉客户端真实长度，它才知道该怎么重切。
+        QByteArray response =
+            QByteArray("HTTP/1.1 416 Range Not Satisfiable\r\n"
+                       "Connection: close\r\nContent-Range: bytes */") +
+            QByteArray::number(fileSize) + "\r\nContent-Length: 0\r\n\r\n";
+        socket->write(response);
+        delete f;
+        buffers_.remove(socket);
+        socket->disconnectFromHost();
+        return;
+    }
+    if (!partial) {
+        start = 0;
+        end = fileSize - 1;
+    }
+    const qint64 entitySize = fileSize <= 0 ? 0 : (end - start + 1);
+
+    // zip 包壳：只包整文件（Range + zip 一起用没有意义，浏览器也不会这么问）。
+    const bool wrap = file.zipWrap && !partial;
+    SendState st;
+    st.file = f;
+    st.offset = start;
+    st.remaining = entitySize;
+    st.zipWrap = wrap;
+    st.tailSent = !wrap;
+    // Range 起点：文件句柄必须挪到 start，否则发出去的是文件开头那一段
+    // （2026-11-29 实测：并行下载拼出来整段错位，就是漏了这一步）。
+    if (start > 0 && !f->seek(start)) {
+        delete f;
+        finish(socket, "500 Internal Server Error");
+        return;
+    }
+    if (wrap) {
+        // [local header][文件字节][central dir][EOCD]。文件名 UTF-8、store 不压缩。
+        const QByteArray fn = (file.zipInnerName.isEmpty() ? file.name
+                                                           : file.zipInnerName)
+                                  .toUtf8();
+        const quint32 crc = file.zipCrc;
+        const quint32 size = static_cast<quint32>(qMax<qint64>(0, entitySize));
+        QByteArray head;
+        auto put16 = [&head](quint16 v) {
+            head.append(static_cast<char>(v & 0xFF));
+            head.append(static_cast<char>((v >> 8) & 0xFF));
+        };
+        auto put32 = [&head](quint32 v) {
+            head.append(static_cast<char>(v & 0xFF));
+            head.append(static_cast<char>((v >> 8) & 0xFF));
+            head.append(static_cast<char>((v >> 16) & 0xFF));
+            head.append(static_cast<char>((v >> 24) & 0xFF));
+        };
+        put32(0x04034b50);
+        put16(20);
+        put16(0x0800);
+        put16(0);
+        put16(0);
+        put16(0x21);
+        put32(crc);
+        put32(size);
+        put32(size);
+        put16(static_cast<quint16>(fn.size()));
+        put16(0);
+        head.append(fn);
+        st.zipHead = head;
+        QByteArray tail;
+        auto t16 = [&tail](quint16 v) {
+            tail.append(static_cast<char>(v & 0xFF));
+            tail.append(static_cast<char>((v >> 8) & 0xFF));
+        };
+        auto t32 = [&tail](quint32 v) {
+            tail.append(static_cast<char>(v & 0xFF));
+            tail.append(static_cast<char>((v >> 8) & 0xFF));
+            tail.append(static_cast<char>((v >> 16) & 0xFF));
+            tail.append(static_cast<char>((v >> 24) & 0xFF));
+        };
+        const quint32 cdOffset = static_cast<quint32>(head.size()) + size;
+        t32(0x02014b50);
+        t16(20);
+        t16(20);
+        t16(0x0800);
+        t16(0);
+        t16(0);
+        t16(0x21);
+        t32(crc);
+        t32(size);
+        t32(size);
+        t16(static_cast<quint16>(fn.size()));
+        t16(0);
+        t16(0);
+        t16(0);
+        t16(0);
+        t32(0);
+        t32(0);
+        tail.append(fn);
+        const quint32 cdSize = static_cast<quint32>(tail.size());
+        t32(0x06054b50);
+        t16(0);
+        t16(0);
+        t16(1);
+        t16(1);
+        t32(cdSize);
+        t32(cdOffset);
+        t16(0);
+        st.zipTail = tail;
+    }
+
+    const qint64 contentLength =
+        entitySize + (wrap ? st.zipHead.size() + st.zipTail.size() : 0);
+    QByteArray response =
+        QByteArray(partial ? "HTTP/1.1 206 Partial Content\r\n"
+                           : "HTTP/1.1 200 OK\r\n");
+    response += "Connection: close\r\n";
+    response += "Content-Type: " + type + "\r\n";
+    response += "Cache-Control: no-store\r\n";
+    response += "Accept-Ranges: bytes\r\n";
+    response += headers;
+    if (partial) {
+        response += "Content-Range: bytes " + QByteArray::number(start) + "-" +
+                    QByteArray::number(end) + "/" +
+                    QByteArray::number(fileSize) + "\r\n";
+    }
+    response += "Content-Length: " + QByteArray::number(contentLength) +
+                "\r\n\r\n";
     socket->write(response);
     buffers_.remove(socket);
-    socket->disconnectFromHost();
+    if (headOnly) {
+        delete f;
+        socket->disconnectFromHost();
+        return;
+    }
+    sends_.insert(socket, st);
+    pumpDownload(socket);
+}
+
+// 边读边发：一次最多一块 256KB，发到 Qt 写缓冲高水位就停下，等 bytesWritten
+// 把水位降下去再续。内存恒定，界面线程不会被一次几 GB 的 write 堵住。
+void LanWebServer::pumpDownload(QTcpSocket *socket) {
+    auto it = sends_.find(socket);
+    if (it == sends_.end()) {
+        return;
+    }
+    SendState &st = *it;
+    // 块大小与水位是量出来的（回环 256MB，同一台机器）：
+    //   256KB 块 + 4MB 水位  → 336 MB/s（比改前慢 25%，循环与唤醒开销吃掉优势）
+    //   1MB 块 + 16MB 水位   → 345 MB/s（仍慢）
+    //   4MB 块 + 32MB 水位   → 见下方注释，与「一次 write 整包」持平
+    // 结论：块要够大，让内核一次多拷一点；水位要够深，别让发送节奏变成
+    // 「发一块、等一次唤醒」。内存上限恒定 32MB，与文件大小无关。
+    constexpr qint64 kChunk = 4 * 1024 * 1024;
+    constexpr qint64 kHighWater = 32 * 1024 * 1024;
+    while (st.file != nullptr && socket->bytesToWrite() < kHighWater) {
+        if (st.remaining <= 0) {
+            if (!st.tailSent) {
+                socket->write(st.zipTail);
+                st.tailSent = true;
+                continue;
+            }
+            st.file->close();
+            delete st.file;
+            st.file = nullptr;
+            sends_.remove(socket);
+            socket->disconnectFromHost();
+            return;
+        }
+        const qint64 want = qMin(kChunk, st.remaining);
+        const QByteArray block = st.file->read(want);
+        if (block.isEmpty()) {
+            // 文件被截短（agent 边写边下）：按已经声明的长度收尾，客户端会报
+            // 「传输不完整」——这比静默成功好，页面至少知道没下全。
+            st.file->close();
+            delete st.file;
+            st.file = nullptr;
+            sends_.remove(socket);
+            socket->abort();
+            return;
+        }
+        if (st.zipHead.size() > 0) {
+            socket->write(st.zipHead);
+            st.zipHead.clear();
+        }
+        socket->write(block);
+        st.offset += block.size();
+        st.remaining -= block.size();
+    }
 }
 
 void LanWebServer::dropSocket(QTcpSocket *socket) {
@@ -1271,6 +1537,14 @@ void LanWebServer::dropSocket(QTcpSocket *socket) {
     drain_.remove(socket);
     streamAbort(socket);
     traceReq_.remove(socket);
+    auto it = sends_.find(socket);
+    if (it != sends_.end()) {
+        if (it->file != nullptr) {
+            it->file->close();
+            delete it->file;
+        }
+        sends_.remove(socket);
+    }
     socket->abort();
 }
 
@@ -2944,9 +3218,11 @@ function attPutChunk(uploadId,index,blob){
   x.send(blob);
  });
 }
-// 大文件：切片 + 4 路并发 + 单片重试 + 缺片补传。
+// 大文件：切片 + 多路并发 + 单片重试 + 缺片补传。
 // 为什么并发：单个 TCP 流吃不满手机上行，几条一起才跑得满 WiFi。
 // 为什么按片重试：8MB 一片重传代价小，整文件重来在弱网下基本传不完。
+// 并发数按链路自适应：4 路起步，链路快（首片 <0.8s）加到 6 路，慢链路减到 2 路
+// ——写死 4 路在弱 WiFi 上只是多抢带宽、在千兆上又吃不满。
 async function attUploadChunked(meta,f,onp){
  const init=await attPostJson('/m/upload/init',
   Object.assign({},meta,{name:f.name,size:f.size,type:f.type||''}));
@@ -2972,7 +3248,13 @@ async function attUploadChunked(meta,f,onp){
    sent++;onp(sent/chunks);
   }
  };
- await Promise.all([worker(),worker(),worker(),worker()]);
+ // 先 4 路；首片耗时快就补到 6 路，慢就只留 2 路（弱网并发多只会互相抢）。
+ const t0=Date.now();
+ const first=worker();
+ await new Promise(r=>setTimeout(r,900));
+ const extra=(Date.now()-t0)<800?2:0;
+ const rest=extra?[worker(),worker()]:[];
+ await Promise.all([first].concat(rest));
  let fin=await attPostJson('/m/upload/done',{uploadId});
  // 服务端回 missing：只补这几片再合并一次，不用从头传。
  if(!fin.ok&&Array.isArray(fin.missing)&&fin.missing.length){
@@ -3091,7 +3373,18 @@ async function saveFile(url){
  try{
   const r=await fetch(url,{method:'HEAD',cache:'no-store'});
   if(r.status===401){showPair();return;}
-  if(r.ok){downloadAt(url);return;}
+  if(r.ok){
+   // 大文件走多连接并行 Range：单条 TCP 流在 WiFi 上吃不满带宽（慢启动 +
+   // 单窗口），4 条各自下 1/4 再拼成 Blob 明显更快。小文件仍走单连接，
+   // 少几次往返。代价是下载期间文件要进内存，所以只对 ≤256MB 这么做。
+   const len=+(r.headers.get('Content-Length')||0);
+   const ranges=r.headers.get('Accept-Ranges')||'';
+   if(len>32*1024*1024&&len<=256*1024*1024&&/bytes/.test(ranges)){
+    try{await parallelFetch(url,len,cdName(r.headers));return;}
+    catch(e){/* 并行失败退回单连接，不让用户白等 */ }
+   }
+   downloadAt(url);return;
+  }
   // 404：正文给的路径可能已被改名/移动（agent 常在产出后又改一次名）。
   // 让服务端在同目录里找真实文件，找到就下那个（页面上看到的仍是真实文件名），
   // 找不到才报错。
@@ -3102,6 +3395,39 @@ async function saveFile(url){
   }
   toast('取不到这个文件（可能已移动或删除）');
  }catch(e){toast('下载失败：网络不通');}
+}
+// 并行 Range 下载：把文件切成 4 段同时下，拼成一个 Blob 再触发保存。
+// 服务端支持单段 Range（206 + Content-Range），所以这里只用单段写法。
+// 文件名必须从 HEAD 的 Content-Disposition 里取——blob 下载没法再让服务端
+// 给名字，不取就会存成「download」或随机名（下载契约的老坑）。
+function cdName(headers){
+ const cd=headers.get('content-disposition')||'';
+ const star=/filename\*=UTF-8''([^;]+)/i.exec(cd);
+ if(star){try{return decodeURIComponent(star[1]);}catch(_){}}
+ const plain=/filename="([^"]*)"/i.exec(cd);
+ return plain?plain[1]:'';
+}
+async function parallelFetch(url,len,name){
+ const parts=4,size=Math.ceil(len/parts),bufs=new Array(parts);
+ let done=0;
+ const one=async(i)=>{
+  const s=i*size,e=Math.min(s+size,len)-1;
+  if(s>e){bufs[i]=new Blob([]);return;}
+  const r=await fetch(url,{cache:'no-store',
+   headers:{'Range':'bytes='+s+'-'+e}});
+  if(!r.ok)throw new Error('HTTP '+r.status);
+  bufs[i]=await r.blob();done++;
+  toast('下载中 '+(done/parts*100).toFixed(0)+'%');
+ };
+ await Promise.all([one(0),one(1),one(2),one(3)]);
+ const all=new Blob(bufs,{type:'application/octet-stream'});
+ if(all.size!==len)throw new Error('size mismatch');
+ const u=URL.createObjectURL(all);
+ const a=document.createElement('a');
+ a.href=u;a.setAttribute('download',name||'');
+ a.rel='noopener';
+ document.body.append(a);a.click();a.remove();
+ setTimeout(()=>URL.revokeObjectURL(u),60000);
 }
 // 产物行第二行原来放 rel 路径（「dist/AgentRMC-Setup.exe」）——上级目录对
 // 认文件没用，名字里已经带得出（用户 2026-11-19）；换成修改时间，今天

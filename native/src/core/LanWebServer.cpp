@@ -241,22 +241,37 @@ void LanWebServer::stop() {
         return;
     }
     server_->close();
-    // abort 会同步触发 disconnected → buffers_.remove，先拷贝键再遍历。
-    const QList<QTcpSocket *> sockets = buffers_.keys();
+    // 用存活登记表遍历：buffers_/sends_ 里可能残留已回收连接的地址，照 keys()
+    // 去 abort 会踩野指针。abort 同步发 disconnected，清理走各自的 lambda。
+    const QList<QTcpSocket *> sockets = live_.values();
     for (QTcpSocket *socket : sockets) {
         socket->abort();
     }
+    // disconnected 之后还剩个别情况（对端早断、信号没走完），这里统一兜底：
+    // sends_ 以前压根没在 stop 里清过，socket 被 server_ 连带删掉后 SendState
+    // 和它那个 QFile 一起漏了。
+    for (auto it = sends_.begin(); it != sends_.end(); ++it) {
+        if (it->file != nullptr) {
+            it->file->close();
+            delete it->file;
+        }
+    }
+    sends_.clear();
     buffers_.clear();
-    const QList<QTcpSocket *> streaming = streams_.keys();
-    for (QTcpSocket *socket : streaming) {
-        streamAbort(socket);
-        socket->abort();
-    }
-    const QList<QTcpSocket *> draining = drain_.keys();
-    for (QTcpSocket *socket : draining) {
-        socket->abort();
-    }
     drain_.clear();
+    traceReq_.clear();
+    for (auto it = streams_.begin(); it != streams_.end(); ++it) {
+        if (it->file != nullptr) {
+            it->file->close();
+            delete it->file;
+        }
+        QFile::remove(it->tmpPath);
+    }
+    streams_.clear();
+    live_.clear();
+    // 没来得及回收的连接会跟着 server_ 一起析构（它们是它的子对象），
+    // retired_ 里留着的只能是野指针。
+    retired_.clear();
     server_->deleteLater();
     server_ = nullptr;
 }
@@ -454,21 +469,18 @@ void LanWebServer::onConnected() {
                                 1024 * 1024);
         socket->setSocketOption(QAbstractSocket::ReceiveBufferSizeSocketOption,
                                 1024 * 1024);
+        live_.insert(socket);
         buffers_.insert(socket, QByteArray{});
-        connect(socket, &QTcpSocket::disconnected, socket,
-                &QTcpSocket::deleteLater);
+        // 兜底：disconnected 不是唯一的回收路径——server_->deleteLater()（stop）
+        // 会连带删掉所有子 socket，那条路不发 disconnected，容器里的裸指针和
+        // SendState/StreamUpload 里的 QFile 就都漏了。destroyed 一定发。
+        connect(socket, &QObject::destroyed, this,
+                [this, socket] { forgetSocket(socket); });
+        // 断连清理与 destroyed 兜底合并到 forgetSocket（幂等）；回收时机交给
+        // retireSocket（不直接 deleteLater，原因见 handling_）。
         connect(socket, &QTcpSocket::disconnected, this, [this, socket] {
-            buffers_.remove(socket);
-            drain_.remove(socket);
-            streamAbort(socket);  // 断连留下半截 .part 直接删，不占盘
-            auto it = sends_.find(socket);
-            if (it != sends_.end()) {
-                if (it->file != nullptr) {
-                    it->file->close();
-                    delete it->file;
-                }
-                sends_.remove(socket);
-            }
+            forgetSocket(socket);
+            retireSocket(socket);
         });
         connect(socket, &QTcpSocket::readyRead, this,
                 [this, socket] { onReadable(socket); });
@@ -543,6 +555,20 @@ void LanWebServer::streamAbort(QTcpSocket *socket) {
 }
 
 void LanWebServer::onReadable(QTcpSocket *socket) {
+    if (!live_.contains(socket)) {
+        return;
+    }
+    // 这条处理链（route → provider，provider 里可能有嵌套事件循环）在途期间
+    // 断开的连接一律延后回收，见 handling_。RAII：下面的 early return 很多。
+    ++handling_;
+    struct Release {
+        LanWebServer *self;
+        ~Release() {
+            if (--self->handling_ == 0) {
+                self->flushRetired();
+            }
+        }
+    } release{this};
     // 流式下载在途：这条连接已经不再期待请求体，来什么读什么丢掉，别把
     // buffers_ 又建回来（否则会被当成半截请求，10s 后被 dropSocket 掐掉）。
     if (sends_.contains(socket)) {
@@ -1042,6 +1068,20 @@ void LanWebServer::route(QTcpSocket *socket, const QByteArray &method,
         finish(socket, "200 OK", body.toUtf8(), "application/json");
         return;
     }
+    // 下载失败的 404（/m/file 与 /m/file/resolve 共用）。JSON body 给 GET 的调用方；
+    // 页面的 HEAD 探活拿不到 body，所以原因再放进 X-AgentRMC-Error 应答头。
+    // 「文件不在」与「文件在但不许下」必须分得开——以前一律 file_missing，页面
+    // 只能说「可能已移动或删除」（2026-12-12 用户实测：无后缀的图标包）。
+    const auto noFile = [this, socket](const Download &file) {
+        const QByteArray reason =
+            file.error == QLatin1String("file_refused")
+                ? QByteArrayLiteral("file_refused")
+                : QByteArrayLiteral("file_missing");
+        finish(socket, "404 Not Found",
+               QByteArrayLiteral("{\"ok\":false,\"error\":\"") + reason + "\"}",
+               "application/json",
+               QByteArrayLiteral("X-AgentRMC-Error: ") + reason + "\r\n");
+    };
     if (path == "/m/file" && (method == "GET" || method == "HEAD")) {
         if (authDevice(headerLines) < 0) {
             finish(socket, "401 Unauthorized");
@@ -1054,9 +1094,7 @@ void LanWebServer::route(QTcpSocket *socket, const QByteArray &method,
             // Content-Type，Chrome 对 <a download> 会把它当空文件存成
             // file.txt（用户 2026-11-20 第三次报同一个症状）。现在页面先
             // HEAD 探活，看到这份 JSON 就在页面上报「文件不在了」。
-            finish(socket, "404 Not Found",
-                   QByteArray("{\"ok\":false,\"error\":\"file_missing\"}"),
-                   "application/json");
+            noFile(file);
             return;
         }
         serveDownload(socket, file, method == "HEAD",
@@ -1075,9 +1113,7 @@ void LanWebServer::route(QTcpSocket *socket, const QByteArray &method,
                 ? inboxFileResolveProvider_(queryMeta(query))
                 : Download{};
         if (!file.ok || (file.data.isEmpty() && file.filePath.isEmpty())) {
-            finish(socket, "404 Not Found",
-                   QByteArray("{\"ok\":false,\"error\":\"file_missing\"}"),
-                   "application/json");
+            noFile(file);
             return;
         }
         serveDownload(socket, file, method == "HEAD",
@@ -1240,6 +1276,11 @@ void LanWebServer::finish(QTcpSocket *socket, const char *status,
                           const QByteArray &body, const char *contentType,
                           const QByteArray &extraHeaders,
                           const char *cacheControl) {
+    // 走到这里时 socket 可能已经不在了：调用链上的 provider（主窗派发、
+    // 上传收尾）会跑嵌套事件循环，客户端在那期间断开就会被回收。
+    if (!live_.contains(socket)) {
+        return;
+    }
     QByteArray response =
         QByteArray("HTTP/1.1 ") + status + "\r\nConnection: close\r\n";
     if (contentType != nullptr) {
@@ -1264,6 +1305,9 @@ void LanWebServer::finish(QTcpSocket *socket, const char *status,
 
 void LanWebServer::serveDownload(QTcpSocket *socket, const Download &file,
                                  bool headOnly, const QByteArray &rangeHeader) {
+    if (!live_.contains(socket)) {
+        return;
+    }
     // Content-Disposition 双写：filename* 用 RFC 5987 带中文，filename 给老
     // 客户端一个纯 ASCII 兜底（非 ASCII 一律换下划线）。文件名只来自**解析后的
     // 真实文件**，不信页面传来的 rel/name——否则斜杠、空名都会被浏览器当成
@@ -1483,6 +1527,10 @@ void LanWebServer::serveDownload(QTcpSocket *socket, const Download &file,
 // 边读边发：一次最多一块 256KB，发到 Qt 写缓冲高水位就停下，等 bytesWritten
 // 把水位降下去再续。内存恒定，界面线程不会被一次几 GB 的 write 堵住。
 void LanWebServer::pumpDownload(QTcpSocket *socket) {
+    if (!live_.contains(socket)) {
+        forgetSocket(socket);  // 幂等：把残留的 SendState/QFile 收掉
+        return;
+    }
     auto it = sends_.find(socket);
     if (it == sends_.end()) {
         return;
@@ -1533,6 +1581,10 @@ void LanWebServer::pumpDownload(QTcpSocket *socket) {
 }
 
 void LanWebServer::dropSocket(QTcpSocket *socket) {
+    if (!live_.contains(socket)) {
+        forgetSocket(socket);
+        return;
+    }
     buffers_.remove(socket);
     drain_.remove(socket);
     streamAbort(socket);
@@ -1546,6 +1598,58 @@ void LanWebServer::dropSocket(QTcpSocket *socket) {
         sends_.remove(socket);
     }
     socket->abort();
+}
+
+// 连接被回收时的唯一清理点（disconnected 和 destroyed 都会走到，必须幂等）。
+// 注意：socket 此刻可能已经析构，只拿它的指针值当 key，绝不调用它的成员。
+void LanWebServer::forgetSocket(QTcpSocket *socket) {
+    live_.remove(socket);
+    buffers_.remove(socket);
+    drain_.remove(socket);
+    traceReq_.remove(socket);
+    auto send = sends_.find(socket);
+    if (send != sends_.end()) {
+        if (send->file != nullptr) {
+            send->file->close();
+            delete send->file;
+        }
+        sends_.remove(socket);
+    }
+    auto stream = streams_.find(socket);
+    if (stream != streams_.end()) {
+        if (stream->file != nullptr) {
+            stream->file->close();
+            delete stream->file;
+        }
+        QFile::remove(stream->tmpPath);
+        streams_.remove(socket);
+    }
+    // 还排在延后回收名单里就被别的路径析构了（目前只有 stop 连带删子对象）：
+    // 摘掉，别让 flushRetired 对野指针再发一次 deleteLater。
+    retired_.remove(socket);
+}
+
+// 断开的连接什么时候回收。以前 disconnected 直接 deleteLater——嵌套事件循环
+// 会把它就地执行掉，而 Qt 的 socket 读路径还在栈上（见 handling_）。处理链
+// 在途时只登记，归零后由 flushRetired 统一回收；平时（没有 provider 在跑）
+// 照旧立刻 deleteLater，不留已断开的连接占着。
+void LanWebServer::retireSocket(QTcpSocket *socket) {
+    if (handling_ == 0) {
+        socket->deleteLater();
+        return;
+    }
+    retired_.insert(socket);
+}
+
+// 最外层处理链退完（handling_ 归零）时调用。这里的 deleteLater 发生在
+// onReadable 自己的栈帧里：要等 onReadable 返回、Qt 的 readyRead 发射整条
+// 退回事件循环之后才会真的析构，那时谁都没有这条连接的指针了。
+void LanWebServer::flushRetired() {
+    const QList<QTcpSocket *> sockets = retired_.values();
+    retired_.clear();
+    for (QTcpSocket *socket : sockets) {
+        socket->deleteLater();
+    }
 }
 
 // 手机页：与桌面外壳同一份数据契约（/m/state = lanShellState 裁剪版），
@@ -2758,6 +2862,22 @@ function fileUriToPath(text){
  // 不支持 file://host/share（UNC）写法，但残留的 file:// 会让裸路径正则误判。
  return out.replace(/file:\/\//g,'');
 }
+// present_files 给的路径要不要出「下载到手机」卡——与服务端下载闸同一个口径
+// （native FileRefs::shareableFile，改一处就要改另一处）：
+//  - 扩展名在白名单里 → 出；
+//  - **没有扩展名** → 也出。WorkBuddy AI 交付的图标包是
+//    `icons-OS11边缘折射` 这种无后缀的 zip（本机库里 6 条 present_files 产物全是），
+//       能不能下由服务端按文件头判（FileRefs::sniffedExt），页面猜不出就不拦；
+//  - 有扩展名但不在白名单（.py / .csv / .html / .json）→ 不出。以前照样画成卡，
+//    点了只能报「可能已移动或删除」——文件明明在电脑上（2026-12-12 用户实测）。
+// 点文件（.env）按「有扩展名」算：它们是配置，本来就不该出现在下载卡里。
+function dlExtOk(p){
+ const base=String(p||'').replace(/\\/g,'/').split('/').pop();
+ const dot=base.lastIndexOf('.');
+ if(dot<0)return true;                       // 没有扩展名：交给服务端看文件头
+ if(dot===0)return false;                    // 点文件：配置，不出卡
+ return MSG_FILE_EXT.has(base.slice(dot+1).toLowerCase());
+}
 function msgFiles(text){
  if(!text||text.length<5)return [];
  const out=[],seen=new Set();
@@ -2867,6 +2987,7 @@ function bubble(m){
   // ② 正文里写出来的路径。
   const files=[],seen=new Set();
   (m.files||[]).forEach(p=>{
+   if(!dlExtOk(p))return;   // 下不了的（源码/配置）不画「下载到手机」卡
    const rel=toRelPath(p);
    if(rel){
     if(seen.has(rel))return;
@@ -3385,6 +3506,11 @@ async function saveFile(url){
    }
    downloadAt(url);return;
   }
+  // 文件在电脑上、但不是能下到手机的类型（扩展名不在白名单；无后缀的连文件头
+  // 也认不出）：服务端在 HEAD 应答头里说明（HEAD 没有 body）。说真话，别往下
+  // 走「可能已移动或删除」——那句话把 2026-12-12 的无后缀图标包整个带偏了。
+  if((r.headers.get('x-agentrmc-error')||'')==='file_refused'){
+   toast('这个文件在电脑上，但不是能下载到手机的类型');return;}
   // 404：正文给的路径可能已被改名/移动（agent 常在产出后又改一次名）。
   // 让服务端在同目录里找真实文件，找到就下那个（页面上看到的仍是真实文件名），
   // 找不到才报错。

@@ -5179,8 +5179,9 @@ void MainWindow::lanChunkAbort(const QString &uploadId) {
 bool shareableExt(const QString &path);
 
 // 工作区产物：agent 刚生成的文件（安装包 / 截图 / 文档），给手机端「产物」区。
-// 规则：project 下递归，跳过依赖与版本库等黑名单目录；只要白名单扩展名、
-// 最近 24h 内修改的；按修改时间倒序最多 30 个。扫描有 800ms 预算，超了就用
+// 规则：project 下递归，跳过依赖与版本库等黑名单目录；只要白名单扩展名（没有
+// 扩展名的要文件头认得出是产物，见 FileRefs::sniffedExt）、最近 24h 内修改的；
+// 按修改时间倒序最多 30 个。扫描有 800ms 预算，超了就用
 // 已收集的（大仓库不至于把主窗卡住）。
 QJsonArray lanProjectArtifacts(const QString &project) {
     QJsonArray arr;
@@ -5232,6 +5233,16 @@ QJsonArray lanProjectArtifacts(const QString &project) {
                 } else if (shareableExt(name)) {
                     const qint64 m = fi.lastModified().toMSecsSinceEpoch();
                     if (m >= cutoff) {
+                        items.append({prefix + name, fi.size(), m});
+                    }
+                } else if (!FileRefs::hasExt(name)) {
+                    // 没有扩展名的产物（WorkBuddy AI 的图标包 icons-OS11边缘折射
+                    // 是 zip）：文件头认得出就列进来，与下载闸同一个口径
+                    // （FileRefs::shareableFile），否则卡片点不动。先看时间再看
+                    // 文件头——只对最近改过的无后缀文件多读 12 字节。
+                    const qint64 m = fi.lastModified().toMSecsSinceEpoch();
+                    if (m >= cutoff && !FileRefs::sniffedExt(fi.absoluteFilePath())
+                                          .isEmpty()) {
                         items.append({prefix + name, fi.size(), m});
                     }
                 }
@@ -5319,7 +5330,9 @@ QStringList mentionedAbsPaths(const QString &text) {
 // 正那个。找不到返回空 QFileInfo。
 QFileInfo resolveMentionedPath(const QString &abs) {
     const QFileInfo exact(abs);
-    if (exact.exists() && exact.isFile() && shareableExt(exact.fileName())) {
+    // 无后缀的包（WorkBuddy AI 的图标包 icons-OS11边缘折射 是 zip）也认：
+    // 磁盘上的文件按「扩展名白名单 或 文件头」判，见 FileRefs::shareableFile。
+    if (exact.exists() && exact.isFile() && FileRefs::shareableFile(abs)) {
         return exact;
     }
     const QString dir = exact.absolutePath();
@@ -5368,6 +5381,12 @@ bool absPathAllowed(const QString &abs) {
 
 LanWebServer::Download MainWindow::lanInboxFile(const QJsonObject &meta) {
     const auto fail = [] { return LanWebServer::Download{}; };
+    // 文件在、但不是能下到手机的类型：与「找不到」分开报，页面才说得出真话。
+    const auto refuse = [] {
+        LanWebServer::Download out;
+        out.error = QStringLiteral("file_refused");
+        return out;
+    };
     // 两种作用域：
     //   （默认）inbox —— 手机传上来的、桌面粘进来的，只认 basename；
     //   project —— agent 在会话工作区里产出的文件（图/视频/安装包），允许子目录，
@@ -5376,17 +5395,20 @@ LanWebServer::Download MainWindow::lanInboxFile(const QJsonObject &meta) {
     const bool projectScope = scope == QLatin1String("project");
     const bool absScope = scope == QLatin1String("abs");
     // abs —— agent 在会话里提到的**项目外**绝对路径（如 D:/ld-bili-147/xxx.mp4）。
-    // 只放白名单扩展名、拒绝系统目录；手机端要配对令牌才能访问，属受信设备。
+    // 只放白名单扩展名（无后缀的按文件头认）、拒绝系统目录；手机端要配对令牌
+    // 才能访问，属受信设备。
     if (absScope) {
         QString abs = meta.value(QStringLiteral("abs")).toString().trimmed();
         abs.replace(QLatin1Char('\\'), QLatin1Char('/'));
-        if (abs.isEmpty() || !QFileInfo(abs).isAbsolute() ||
-            !shareableExt(abs) || !absPathAllowed(abs)) {
+        if (abs.isEmpty() || !QFileInfo(abs).isAbsolute() || !absPathAllowed(abs)) {
             return fail();
         }
         const QFileInfo fi(abs);
         if (!fi.isFile()) {
             return fail();
+        }
+        if (!FileRefs::shareableFile(abs)) {
+            return refuse();
         }
         return downloadFromDisk(fi);
     }
@@ -5417,9 +5439,6 @@ LanWebServer::Download MainWindow::lanInboxFile(const QJsonObject &meta) {
     if (name.isEmpty() || name == QLatin1String(".") || name == QLatin1String("..")) {
         return fail();
     }
-    if (projectScope && !shareableExt(name)) {
-        return fail();
-    }
     const QString canonDir = QFileInfo(dir).canonicalFilePath();
     const QString canonFile =
         QFileInfo(dir + QLatin1Char('/') + name).canonicalFilePath();
@@ -5430,6 +5449,11 @@ LanWebServer::Download MainWindow::lanInboxFile(const QJsonObject &meta) {
     const QFileInfo fi(canonFile);
     if (!fi.isFile()) {
         return fail();
+    }
+    // 类型闸挪到 canonical 之后：越界的路径先按「找不到」拒，不走文件头探测；
+    // 留在工作区里的真实文件才轮到问「是什么类型」。
+    if (projectScope && !FileRefs::shareableFile(canonFile)) {
+        return refuse();
     }
     return downloadFromDisk(fi);
 }
@@ -5447,12 +5471,20 @@ LanWebServer::Download MainWindow::downloadFromDisk(const QFileInfo &fi) {
     // 只给 basename：projectScope 的 name 是「产物/OS8成品/凝蓝_OS8.hwt」这种
     // 相对路径，原样塞进 Content-Disposition 会让浏览器把斜杠当路径处理，
     // 下载下来可能变成 file.txt。
-    out.name = fi.fileName();
+    // 无后缀的文件（WorkBuddy AI 的图标包 icons-OS11边缘折射 是 zip）按文件头
+    // 补上扩展名：存到手机上还是没后缀，系统不知道拿什么打开。
+    const QString sniffed = FileRefs::sniffedExt(fi.absoluteFilePath());
+    out.name = sniffed.isEmpty() ? fi.fileName()
+                                 : fi.fileName() + QLatin1Char('.') + sniffed;
     out.filePath = fi.absoluteFilePath();
     out.size = fi.size();
+    // MIME 也按补了扩展名的那个问：无后缀的路径按名字猜不出类型。
     const QString mime =
         QMimeDatabase()
-            .mimeTypeForFile(out.filePath, QMimeDatabase::MatchExtension)
+            .mimeTypeForFile(out.filePath + (sniffed.isEmpty()
+                                                 ? QString()
+                                                 : QLatin1Char('.') + sniffed),
+                             QMimeDatabase::MatchExtension)
             .name();
     out.contentType =
         mime.isEmpty() ? QByteArray("application/octet-stream") : mime.toUtf8();
@@ -5476,15 +5508,22 @@ LanWebServer::Download MainWindow::downloadFromDisk(const QFileInfo &fi) {
 // **磁盘上真正的那个**，手机端看到的仍是真实文件名。找不到返回空（页面照报）。
 LanWebServer::Download MainWindow::lanResolveFile(const QJsonObject &meta) {
     const auto fail = [] { return LanWebServer::Download{}; };
+    // 与 lanInboxFile 同口径：文件在、但不是能下到手机的类型。
+    const auto refuse = [] {
+        LanWebServer::Download out;
+        out.error = QStringLiteral("file_refused");
+        return out;
+    };
     QString abs = meta.value(QStringLiteral("abs")).toString().trimmed();
     abs.replace(QLatin1Char('\\'), QLatin1Char('/'));
-    if (abs.isEmpty() || !QFileInfo(abs).isAbsolute() ||
-        !shareableExt(abs) || !absPathAllowed(abs)) {
+    if (abs.isEmpty() || !QFileInfo(abs).isAbsolute() || !absPathAllowed(abs)) {
         return fail();
     }
     const QFileInfo hit = resolveMentionedPath(abs);
     if (!hit.exists() || !hit.isFile()) {
-        return fail();
+        // 原路径上确实是个文件、resolve 却没认它＝类型不许下（白名单与文件头
+        // 都没认出来）；这才不是「找不到」。
+        return QFileInfo(abs).isFile() ? refuse() : fail();
     }
     return downloadFromDisk(hit);
 }

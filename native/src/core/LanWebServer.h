@@ -6,6 +6,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QObject>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 
@@ -114,6 +115,11 @@ public:
         bool zipWrap = false;
         QString zipInnerName;
         quint32 zipCrc = 0;
+        // ok=false 时的原因，给页面区分提示用（HEAD 探活没有 body，靠应答头
+        // X-AgentRMC-Error 带回）：file_refused＝文件在、但类型不许下到手机；
+        // 留空＝找不到（file_missing）。以前一律当「找不到」，页面只能报
+        // 「可能已移动或删除」，而文件其实就在磁盘上（2026-12-12 用户实测）。
+        QString error;
     };
     void setInboxFileProvider(std::function<Download(const QJsonObject &meta)> provider);
     // GET /m/file/resolve：链接失效（文件被改名/移动）时的兜底下载。同一 meta，
@@ -183,9 +189,33 @@ private:
     struct StreamSend;
     void pumpDownload(QTcpSocket *socket);
     void dropSocket(QTcpSocket *socket);
+    // 连接被回收时的兜底清理（见 live_）。
+    void forgetSocket(QTcpSocket *socket);
+    // 连接断开后的回收时机（见 handling_）：不是总能在 disconnected 里直接
+    // deleteLater——这条连接自己的 readyRead 处理链可能还在栈上。
+    void retireSocket(QTcpSocket *socket);
+    void flushRetired();
     QString mobileHtml() const;
 
     QTcpServer *server_ = nullptr;
+    // 存活连接登记：onConnected 插入，QObject::destroyed 移除。响应路径上的
+    // 入口（finish/serveDownload/pumpDownload）先查这里——有些 provider 回调
+    // （主窗派发/上传收尾）内部会跑嵌套事件循环，期间客户端断开、连接被
+    // deleteLater 回收，回调返回后继续拿裸指针写 socket 就是访问违例
+    // （2026-12-05 22:10 装机版实测崩溃，0xc0000005 落在 QIODevice::write）。
+    // 只做指针值比较，不解引用，所以对已析构的地址也是安全的。
+    QSet<QTcpSocket *> live_;
+    // 请求处理链的在途层数：onReadable → route → provider 的整条调用栈算一层
+    // （嵌套循环里又进了别的连接就再加一层）。provider 里的嵌套事件循环会把
+    // disconnected → deleteLater **就地执行掉**，而此刻 Qt 自己的 socket 读路径
+    // 还在这条连接的 readyRead 发射里没退完——处理函数一返回，Qt 接着对已析构
+    // 的对象发下一个信号就崩（2026-12-12 lanweb_test 实测，约 1/5 概率：
+    // 访问违例落在 QMetaObject::activate，sender 的连接表是 -1）。live_ 挡得住
+    // 我们自己的 finish()/write，挡不住 Qt 栈上的那一帧。所以处理链在途时
+    // 断开的连接只登记进 retired_，等最外层处理链退完（handling_ 归零）再
+    // deleteLater——那时 Qt 的发射早已退栈。
+    int handling_ = 0;
+    QSet<QTcpSocket *> retired_;
     QHash<QTcpSocket *, QByteArray> buffers_;
     // 手机浏览器配对/访问排查用的追踪标签（每个连接当前那条请求）。
     // 追踪默认关：见 lanTracePath()（存在 lan-trace.on 或设 AGENTRMC_LAN_TRACE）。

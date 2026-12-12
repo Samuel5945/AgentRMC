@@ -5,16 +5,19 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
 #include <QHostAddress>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPointer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <cstdio>
 #include <functional>
+#include <memory>
 
 #include "core/AgentBridge.h"
 #include "core/LanWebServer.h"
@@ -254,6 +257,12 @@ int main(int argc, char **argv) {
             out.zipCrc = 0;  // 测试不校验 CRC 值，只校验结构
             return out;
         }
+        // 文件在、但类型不许下（主窗的 lanInboxFile 对这类回 error=file_refused）：
+        // 模拟无后缀的文本产物——扩展名白名单与文件头都认不出。
+        if (name == QStringLiteral("refused.bin")) {
+            out.error = QStringLiteral("file_refused");
+            return out;
+        }
         if (name != QStringLiteral("a.txt")) {
             return out;  // ok=false → 404
         }
@@ -261,6 +270,16 @@ int main(int argc, char **argv) {
         out.name = name;
         out.contentType = QByteArray("text/plain");
         out.data = QByteArray("HELLO");
+        return out;
+    });
+    // 失效链接兜底（/m/file/resolve）：只演示「文件在、但类型不许下」这一种
+    // 结果——原因码必须与 /m/file 同一套带回页面。
+    lan.setInboxFileResolveProvider([&](const QJsonObject &meta) {
+        LanWebServer::Download out;
+        if (meta.value(QStringLiteral("abs")).toString().endsWith(
+                QStringLiteral("refused.bin"))) {
+            out.error = QStringLiteral("file_refused");
+        }
         return out;
     });
     QJsonArray persisted;
@@ -669,7 +688,62 @@ int main(int argc, char **argv) {
                     check(resp.contains("Content-Length: 5"),
                           "head reports size", resp);
                     check(hdrEnd >= 0 && resp.size() == hdrEnd + 4,
-                          "head has no body", resp);
+                          "head has no body");
+                },
+                next);
+    });
+    // 9k9. 「文件在、但不许下」要与「找不到」分得开（2026-12-12 用户实测：无后缀
+    // 的图标包被白名单拒了，页面只能报「可能已移动或删除」）。provider 回
+    // error=file_refused → 仍是 404 + JSON，但原因码是 file_refused。
+    seq.add([&](std::function<void()> next) {
+        request(app, port,
+                get("/m/file?session=sess-9&project=D%3A%2Fwork%2Fdemo&name=refused.bin",
+                    cookieHeader(token)),
+                [&](const QByteArray &resp) {
+                    check(resp.startsWith("HTTP/1.1 404"), "refused file 404", resp);
+                    check(resp.contains("Content-Type: application/json"),
+                          "refused is json (not a fake file)", resp);
+                    check(resp.contains("\"error\":\"file_refused\""),
+                          "refused names the reason", resp);
+                    check(!resp.contains("file_missing"),
+                          "refused is not reported as missing", resp);
+                },
+                next);
+    });
+    // 9k10. HEAD 是页面探活用的，拿不到 body：原因必须出现在应答头里，
+    // GET 也带同一个头（两端一个口径）。找不到的仍是 file_missing。
+    seq.add([&](std::function<void()> next) {
+        request(app, port,
+                head("/m/file?session=sess-9&project=D%3A%2Fwork%2Fdemo&name=refused.bin",
+                     cookieHeader(token)),
+                [&](const QByteArray &resp) {
+                    check(resp.startsWith("HTTP/1.1 404"), "head refused 404", resp);
+                    check(resp.contains("X-AgentRMC-Error: file_refused\r\n"),
+                          "head carries refused reason header", resp);
+                },
+                next);
+    });
+    seq.add([&](std::function<void()> next) {
+        request(app, port,
+                head("/m/file?session=sess-9&project=D%3A%2Fwork%2Fdemo&name=nope.bin",
+                     cookieHeader(token)),
+                [&](const QByteArray &resp) {
+                    check(resp.contains("X-AgentRMC-Error: file_missing\r\n"),
+                          "missing file keeps missing reason header", resp);
+                },
+                next);
+    });
+    // 9k11. resolve 兜底路由同一套原因码。
+    seq.add([&](std::function<void()> next) {
+        request(app, port,
+                head("/m/file/resolve?scope=abs&abs=D%3A%2Fw%2Frefused.bin",
+                     cookieHeader(token)),
+                [&](const QByteArray &resp) {
+                    check(resp.startsWith("HTTP/1.1 404"), "resolve refused 404",
+                          resp);
+                    check(resp.contains("\"error\":\"file_refused\"") &&
+                              resp.contains("X-AgentRMC-Error: file_refused\r\n"),
+                          "resolve carries refused reason", resp);
                 },
                 next);
     });
@@ -1247,6 +1321,116 @@ int main(int argc, char **argv) {
                 },
                 next);
     });
+    // 回归（2026-12-05 22:10 装机版崩溃，0xc0000005 落在 QIODevice::write）：
+    // provider 内部套事件循环时（主窗 handleWebAction 里就有 processEvents 和
+    // 模态框），客户端断开会被回收；provider 返回后再写响应不能踩野指针。
+    // 必须排在吊销用例之前——那之后没有可用令牌。
+    //
+    // 2026-12-12 补强：光有 live_ 守卫不够，这个用例自己约 1/5 概率段错误。
+    // 嵌套循环把 disconnected → deleteLater 就地执行，连接在循环里就被析构；
+    // provider 返回后 Qt 自己的 socket 读路径还在 readyRead 发射里没退完，接着
+    // 对已析构的对象发下一个信号（channelReadyRead）就崩——那是 Qt 栈上的一帧，
+    // 我们这边的守卫够不着。释放后使用只在内存恰好被复用时才表现成崩溃，所以
+    // 这里不再赌「进程没崩」，直接断言性质：provider 的嵌套循环退出来之后，
+    // 服务端这条连接**还没有被析构**。
+    seq.add([&](std::function<void()> next) {
+        auto providerRan = std::make_shared<bool>(false);
+        auto clientPort = std::make_shared<quint16>(0);
+        auto located = std::make_shared<bool>(false);
+        // 服务端那一侧的 socket 是 lan 的孙子女，测试里找得到它。
+        auto serverSide = std::make_shared<QPointer<QTcpSocket>>();
+        auto aliveAfterLoop = std::make_shared<bool>(false);
+        lan.setStateProvider([&, providerRan, clientPort, located, serverSide,
+                              aliveAfterLoop] {
+            *providerRan = true;
+            // 按客户端源端口对上这条连接在服务端那一侧的 socket。
+            const QList<QTcpSocket *> accepted =
+                lan.findChildren<QTcpSocket *>();
+            for (QTcpSocket *s : accepted) {
+                if (*clientPort != 0 && s->peerPort() == *clientPort) {
+                    *serverSide = s;
+                    *located = true;
+                }
+            }
+            // 必须是真事件循环：QMessageBox::exec / QProcess::waitForFinished
+            // 就是这种。processEvents() 不处理 DeferredDelete，deleteLater
+            // 不会真的执行，socket 也就不会被回收（那就测不出问题了）。
+            QEventLoop loop;
+            QTimer::singleShot(150, &loop, &QEventLoop::quit);
+            loop.exec();
+            // 客户端早已断开，FIN 也处理完了：这条连接此刻必须还在。
+            *aliveAfterLoop = (*serverSide != nullptr);
+            return QStringLiteral("{\"ok\":true}");
+        });
+        auto *socket = new QTcpSocket(&app);
+        QObject::connect(socket, &QTcpSocket::connected, socket,
+                         [&, socket, clientPort] {
+                             *clientPort = socket->localPort();
+                             socket->write(get("/m/state", cookieHeader(token)));
+                             socket->disconnectFromHost();  // 不等响应
+                         });
+        QObject::connect(socket, &QTcpSocket::disconnected, socket,
+                         [socket] { socket->deleteLater(); });
+        socket->connectToHost(QHostAddress::LocalHost, port);
+        QTimer::singleShot(500, &app, [&, next, providerRan, located, serverSide,
+                                       aliveAfterLoop] {
+            check(*providerRan, "provider ran with nested loop");
+            check(*located, "server side socket located");
+            check(*aliveAfterLoop,
+                  "connection NOT destroyed inside provider's nested loop");
+            // 处理链退完之后才回收：到这一步（500ms 后）它应该已经析构了，
+            // 不能因为「延后」就一直挂着。
+            check(serverSide->isNull(),
+                  "connection reclaimed after handler unwound");
+            lan.setStateProvider([] { return QStringLiteral("{}"); });
+            request(app, port, get("/m/"),
+                    [](const QByteArray &resp) {
+                        check(resp.startsWith("HTTP/1.1 200"),
+                              "alive after abort inside provider", resp);
+                    },
+                    next);
+        });
+    });
+    // 24. 流式下载在途时关服务：sends_ 要跟着清（以前 stop 只清 buffers_/
+    //     streams_/drain_，SendState 和它的 QFile 一起漏，句柄不关；地址被
+    //     新连接复用时还会串到旧状态上）。
+    seq.add([&](std::function<void()> next) {
+        auto *socket = new QTcpSocket(&app);
+        auto *buf = new QByteArray();
+        auto stopped = std::make_shared<bool>(false);
+        QObject::connect(socket, &QTcpSocket::connected, socket,
+                         [&, socket] {
+                             socket->write(get(
+                                 "/m/file?session=sess-9&project=D%3A%2Fwork%2Fdemo&name=big.bin",
+                                 cookieHeader(token)));
+                         });
+        QObject::connect(socket, &QTcpSocket::readyRead, socket,
+                         [&, socket, buf, stopped, next] {
+                             buf->append(socket->readAll());
+                             if (*stopped || buf->size() < 4096) {
+                                 return;
+                             }
+                             *stopped = true;
+                             lan.stop();
+                             check(!lan.isRunning(), "stop mid download");
+                             socket->abort();
+                             delete buf;
+                             socket->deleteLater();
+                             QTimer::singleShot(100, &app, [&, next] {
+                                 check(lan.start(port),
+                                       "restart after mid-download stop");
+                                 request(app, port, get("/m/"),
+                                         [](const QByteArray &resp) {
+                                             check(resp.startsWith(
+                                                       "HTTP/1.1 200"),
+                                                   "alive after mid stop", resp);
+                                         },
+                                         next);
+                             });
+                         });
+        socket->connectToHost(QHostAddress::LocalHost, port);
+    });
+
     // 18. 配对码过期 → 401。
     seq.add([&](std::function<void()> next) {
         lan.setPairingTtlMs(1);
@@ -1328,6 +1512,7 @@ int main(int argc, char **argv) {
                 },
                 next);
     });
+
 
     seq.start([&] {
         lan.stop();

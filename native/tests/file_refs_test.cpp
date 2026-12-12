@@ -5,9 +5,13 @@
 //   2026-11-20  项目外绝对路径整条丢失（abs 参数被白名单丢掉）
 //   2026-11-25  Qoder 会话里一条「下载到手机」都不出现
 //               —— 宿主的产物链接是 file:///D:/… 形式，而正则只认裸路径
+//   2026-12-12  WorkBuddy AI 的图标包取不到 —— 交付物是没有后缀的 zip，
+//               白名单只看扩展名，页面还误报成「已移动或删除」
 // 所以这里按「写法矩阵」锁死：换一种来源/写法都加一条，而不是只补眼前那一例。
 #include "core/FileRefs.h"
 
+#include <QFile>
+#include <QTemporaryDir>
 #include <cstdio>
 
 namespace {
@@ -157,6 +161,105 @@ int main() {
             "见 file://server/share/a.png 这个（UNC 不支持）");
         checkList("unc file uri not treated as local path",
                   FileRefs::mentionedAbsPaths(unc), {});
+    }
+
+    // ---- 无扩展名文件：按文件头认类型（2026-12-12 WorkBuddy AI 图标包）----
+    // 这一段要真文件：只读文件头前 12 字节，不靠名字猜。
+    {
+        QTemporaryDir temp;
+        check("sniff: temp dir", temp.isValid());
+        if (temp.isValid()) {
+            const auto put = [&](const char *name, const QByteArray &bytes) {
+                const QString path = temp.filePath(QString::fromUtf8(name));
+                QFile f(path);
+                f.open(QIODevice::WriteOnly);
+                f.write(bytes);
+                return path;
+            };
+            const auto sniff = [&](const char *name, const char *hex) -> QString {
+                return FileRefs::sniffedExt(put(name, QByteArray::fromHex(hex)));
+            };
+            const auto is = [&](const char *name, bool got) {
+                check(name, got);
+            };
+
+            // 用户实测的那一个：无后缀、内容是 zip。
+            const QString pack =
+                put("icons-OS11边缘折射", QByteArray::fromHex("504b0304140000000800"));
+            is("sniff: extension-less zip", FileRefs::sniffedExt(pack) == QStringLiteral("zip"));
+            is("shareableFile: extension-less zip", FileRefs::shareableFile(pack));
+            check("downloadName: sniffed ext appended",
+                  FileRefs::downloadName(pack) ==
+                      QString::fromUtf8("icons-OS11边缘折射.zip"));
+
+            // 认得出的格式矩阵：每一种都是「无后缀 + 对应文件头」。
+            is("sniff: empty zip", sniff("a", "504b0506") == QStringLiteral("zip"));
+            is("sniff: spanned zip", sniff("a", "504b0708") == QStringLiteral("zip"));
+            is("sniff: png", sniff("a", "89504e470d0a1a0a") == QStringLiteral("png"));
+            is("sniff: jpg", sniff("a", "ffd8ffe000104a464946") == QStringLiteral("jpg"));
+            is("sniff: gif87a", sniff("a", "4749463761") == QStringLiteral("gif"));
+            is("sniff: gif89a", sniff("a", "474946383961") == QStringLiteral("gif"));
+            is("sniff: webp",
+               sniff("a", "524946460c00000057454250") == QStringLiteral("webp"));
+            is("sniff: wav",
+               sniff("a", "524946460c00000057415645") == QStringLiteral("wav"));
+            is("sniff: pdf", sniff("a", "255044462d312e37") == QStringLiteral("pdf"));
+            is("sniff: mp4 (isom)",
+               sniff("a", "000000186674797069736f6d") == QStringLiteral("mp4"));
+            is("sniff: m4a (M4A brand)",
+               sniff("a", "00000020667479704d344120") == QStringLiteral("m4a"));
+            is("sniff: mov (qt brand)",
+               sniff("a", "000000206674797071742020") == QStringLiteral("mov"));
+            is("sniff: mp3 (ID3)", sniff("a", "494433030000") == QStringLiteral("mp3"));
+            is("sniff: mp3 (frame sync)", sniff("a", "fffb9064") == QStringLiteral("mp3"));
+            is("sniff: ico", sniff("a", "000001000100") == QStringLiteral("ico"));
+            is("sniff: 7z", sniff("a", "377abcaf271c") == QStringLiteral("7z"));
+            is("sniff: rar", sniff("a", "526172211a070100") == QStringLiteral("rar"));
+
+            // 认不出的一律空：这是白名单的安全边界，不是「尽量放行」。
+            // 文本（私钥/配置/源码）、未知二进制、空文件、RIFF 里不是 webp/wav
+            // 的（avi）、ADTS AAC（不是 mp3）、弱魔数（BM/MZ）都不许冒充产物。
+            is("sniff: text refused", sniff("id_rsa", "2d2d2d2d2d424547494e").isEmpty());
+            is("sniff: unknown binary refused", sniff("a", "00010203040506070809").isEmpty());
+            is("sniff: empty file refused", sniff("a", "").isEmpty());
+            is("sniff: riff avi refused",
+               sniff("a", "524946460c00000041564920").isEmpty());
+            is("sniff: adts aac not mp3", sniff("a", "fff158c0").isEmpty());
+            is("sniff: bmp magic too weak", sniff("a", "424d3a00000000000000").isEmpty());
+            is("sniff: exe magic too weak", sniff("a", "4d5a9000030000000400").isEmpty());
+            is("sniff: missing file refused",
+               FileRefs::sniffedExt(temp.filePath(QStringLiteral("nope"))) == QString());
+
+            // 名字已经说话了就不看内容：有扩展名的文件塞什么字节都按名字判。
+            is("sniff: named file never sniffed (py)",
+               sniff("tool.py", "504b0304140000000800").isEmpty());
+            is("shareableFile: py with zip bytes still refused",
+               !FileRefs::shareableFile(put("tool2.py", QByteArray::fromHex("504b0304"))));
+            is("shareableFile: whitelisted ext wins by name",
+               FileRefs::shareableFile(put("named.png", QByteArray::fromHex("504b0304"))));
+            is("sniff: version-suffix name not sniffed",
+               sniff("pack.v2", "504b0304140000000800").isEmpty());
+            // 点文件是配置，不走文件头识别。
+            is("sniff: dotfile never sniffed",
+               sniff(".env", "504b0304140000000800").isEmpty());
+            is("shareableFile: dotfile with zip bytes refused",
+               !FileRefs::shareableFile(put(".gitignore", QByteArray::fromHex("504b0304"))));
+
+            // downloadName：认不出 / 有扩展名 / 点文件的，名字原样不动。
+            const QString notes = put("notes", QByteArray::fromHex("2d2d2d2d2d424547494e"));
+            check("downloadName: unrecognized keeps bare name",
+                  FileRefs::downloadName(notes) == QStringLiteral("notes"));
+            const QString named = put("named.png", QByteArray::fromHex("89504e470d0a1a0a"));
+            check("downloadName: named file keeps its name",
+                  FileRefs::downloadName(named) == QStringLiteral("named.png"));
+        }
+    }
+
+    // ---- hasExt：带点就算「自带类型」 ----
+    {
+        check("hasExt: bare name", !FileRefs::hasExt(QStringLiteral("icons-OS11边缘折射")));
+        check("hasExt: named", FileRefs::hasExt(QStringLiteral("a.png")));
+        check("hasExt: dotfile", FileRefs::hasExt(QStringLiteral(".env")));
     }
 
     std::printf(failures == 0 ? "\nALL PASS\n" : "\n%d FAILED\n", failures);

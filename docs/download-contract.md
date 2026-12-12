@@ -47,16 +47,25 @@ a.onclick = (e) => { e.preventDefault(); saveFile(a.href); };
   + `X-Content-Type-Options: nosniff` + `Content-Length` + `Cache-Control: no-store`。
 - 失败：`404` + `application/json` + `{"ok":false,"error":"file_missing"}`。
   **不允许**空 body 的 404（那正是 `file.txt` 的来源）。
+  原因码还有 `file_refused`（文件在、类型不许下，见下文「没有扩展名的产物」），
+  同时放应答头 `X-AgentRMC-Error` 供页面的 HEAD 探活读取。
+- **连接的回收要等处理链退完**：`/m/*` 的 provider（主窗派发、弹框）里会跑嵌套
+  事件循环，它会把 `disconnected → deleteLater` 就地执行；此时 Qt 自己的 socket
+  读路径还在 `readyRead` 发射里没退完，连接被析构后 Qt 接着发下一个信号就是
+  释放后使用（`lanweb_test` 约 1/5 概率段错误，落在 `QMetaObject::activate`）。
+  所以 LanWebServer 在 `onReadable` 在途时只把断开的连接记进 `retired_`，
+  最外层处理链退完再 `deleteLater`。**新增会跑嵌套循环的 provider 不需要额外
+  处理**（入口统一在 `onReadable`），但别在别的信号里直接起嵌套循环。
 - `.exe/.msi/.apk` 仍在 provider 里包一层 zip（Chrome 明文 HTTP 拦可执行文件）。
 
 ## 回归防线（改下载必须跑这三层）
 
 | 层 | 位置 | 断言什么 |
 |---|---|---|
-| HTTP 契约 | `native/tests/lanweb_test.cpp`（9j/9j2/9k/9k2/9k3） | status、Content-Type、`filename*` 中文编码、`Content-Length`、HEAD 无 body、404 是 JSON |
-| 路径识别 | `native/tests/file_refs_test.cpp`（`AgentRMCFileRefsTest`） | 裸路径 / `file:///` URI / percent 编码 / 中文句读 / 长扩展名优先 / 去重 |
+| HTTP 契约 | `native/tests/lanweb_test.cpp`（9j/9j2/9k/9k2/9k3、9k9~9k11） | status、Content-Type、`filename*` 中文编码、`Content-Length`、HEAD 无 body、404 是 JSON、404 的原因码（missing / refused） |
+| 路径识别 | `native/tests/file_refs_test.cpp`（`AgentRMCFileRefsTest`） | 裸路径 / `file:///` URI / percent 编码 / 中文句读 / 长扩展名优先 / 去重 / 无后缀文件的文件头识别矩阵 |
 | 真浏览器下载 | `rc_probe/mobile_page_probe.mjs flow` | `page.waitForEvent('download')` 拿到的 **suggestedFilename** 与字节；不存在文件 → 只 toast、不触发下载 |
-| 手测冒烟 | 手机 `192.168.x.x:45916/m/` | inbox 文件、工作区产物（含中文名/子目录）、项目外绝对路径、已删除文件 |
+| 手测冒烟 | 手机 `192.168.x.x:45916/m/` | inbox 文件、工作区产物（含中文名/子目录）、项目外绝对路径、已删除文件、**没有扩展名的产物（如图标包）** |
 
 `lanweb_test` 的用例是**矩阵式**的：换一种来源（inbox / project / abs）、
 换一种名字（中文、空格、带 1.4.7 这种点号）都加一条，而不是只补眼前那一例。
@@ -104,6 +113,38 @@ WorkBuddy AI 218 处、WorkBuddy 667 处——几乎全是 URI 形态。
 回归：`AgentRMCFileRefsTest`（写法矩阵离线单测）+ `mobile_page_probe.mjs flow`
 里的「file:/// URI 的产物也渲染成文件条 / 卡片名带扩展名 / percent 解码 /
 走 scope=abs」四条断言。
+
+## 没有扩展名的产物：按文件头认（2026-12-12）
+
+用户报「WorkBuddy AI 文件取不到」：点「下载到手机」只弹「取不到这个文件
+（可能已移动或删除）」，而文件就在磁盘上。
+
+- **起因**：agent 交付的图标包叫 `icons-OS11边缘折射`——**没有后缀**，内容是 zip
+  （30MB）。本机 WorkBuddy AI 库里 6 条 `present_files` 产物全是这种。
+  白名单只看扩展名 → 没后缀＝不许下 → 404 → 页面把它报成「已移动或删除」。
+- 同一批 `present_files` 里还带着 `.py` / `.csv` / `.html`（本机两套 WorkBuddy
+  共 63 条）：页面照样画成「下载到手机」卡，点了也是同一句误导提示。
+
+口径（三层各改一处，**白名单本身没放宽**）：
+
+| 层 | 规则 |
+|---|---|
+| 类型识别 | `FileRefs::sniffedExt`：**名字不带点**的文件才读前 12 字节认类型（zip / png / jpg / gif / webp / pdf / mp4·mov·m4a / mp3 / wav / ico / 7z / rar）。名字带点的一律不看内容——`x.py` 塞个 zip 照样不许下，`.env` 这类点文件也不走文件头 |
+| 服务端 | 磁盘上真实文件的闸门用 `FileRefs::shareableFile`（白名单扩展名 **或** 文件头认得出），`/m/file` 的 project / abs 两个作用域、`/m/file/resolve`、产物面板扫描同一口径。下发名用 `FileRefs::downloadName`：`icons-OS11边缘折射` → `icons-OS11边缘折射.zip`，MIME 也按补上的扩展名给 |
+| 手机页 | `dlExtOk`：白名单扩展名出卡；**没有扩展名也出卡**（能不能下交给服务端看文件头）；有扩展名但不在白名单的不出卡 |
+
+- **文本一律不认**：无后缀的文本里有私钥（`id_rsa`）、配置、源码。bmp / exe
+  也不认（`BM`、`MZ` 只有两个字节，太容易撞）。认不出就当「不许下」。
+- **拒绝要说真话**：`/m/file` 的 404 分两种——`file_missing`（找不到）与
+  `file_refused`（文件在、但类型不许下）。HEAD 探活没有 body，原因放在应答头
+  `X-AgentRMC-Error` 里带回页面；页面见到 `file_refused` 直接提示
+  「这个文件在电脑上，但不是能下载到手机的类型」，不再走 resolve、不再报
+  「已移动或删除」。
+
+回归：`AgentRMCFileRefsTest`（文件头矩阵 + 命名/点文件/文本的拒绝面）、
+`lanweb_test` 9k9~9k11（404 原因码与应答头）、`mobile_page_probe.mjs flow`
+里的「无后缀产物出卡 / `.py` 不出卡 / 下载名补 .zip / 类型不许下时提示准确
+且不触发下载」。
 
 ## 新增下载入口 checklist
 

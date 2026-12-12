@@ -241,7 +241,16 @@ function sessionTranscript(exe, session) {
           + '- [75 秒成片 · 4500 帧](file:///D:/ld-bili-v150/out/LiquidDesk-1.5.0-75s-4K60-r03.mp4)\n'
           + '- [r03 验收报告](file:///D:/ld-bili-v150/out/verification-r03.json)\n'
           + '- [快休封面](file:///C:/Users/PC/Desktop/%E5%BF%AB%E4%BC%91B%E7%AB%99%E5%B0%81%E9%9D%A2-1920x1080.jpg)',
-        files: [] }
+        files: [] },
+      // WorkBuddy AI 的真实交付形态（2026-12-12 用户实测「文件取不到」）：
+      // present_files 给的图标包**没有扩展名**（内容其实是 zip）；同批还带着
+      // 脚本和一份无后缀的说明文本。
+      { id: 'sm6', role: 'assistant', at: iso(NOW - 300e3),
+        text: '白环已外移 3px 贴边，重出完成。',
+        files: ['D:/githubrepos/Agentrmc/assets/icons/icons-OS11边缘折射/预览_高光vs折射_大图.png',
+                'D:/githubrepos/Agentrmc/assets/icons/icons-OS11边缘折射/icons-OS11边缘折射',
+                'D:/githubrepos/Agentrmc/builder/tools/make_os11_refraction_icons.py',
+                'D:/githubrepos/Agentrmc/产物/图标集制作中/说明'] }
     ],
     requests: []
   };
@@ -283,6 +292,7 @@ let CURRENT_THEME = 'light';
 const ACK = new Set();
 const UPLOADS = [];  // /m/upload 收到的定位参数 + 文件名/字节数，附件断言用
 const FILES = [];    // /m/files、/m/file 收到的 query，电脑文件面板断言用
+const REFUSED = [];  // /m/file 回「类型不许下」的请求（方法 + query）
 // 演示图：假服务给图片用。用一张真正能看清的 480x360 渐变，
 // 否则图片查看器截图里只有一片黑，看不出「点图弹大图」。
 function makeDemoPng(w, h) {
@@ -433,6 +443,16 @@ function startServer() {
           res.writeHead(404, { 'Content-Type': 'application/json' });
           return res.end('{"ok":false,"error":"file_missing"}');
         }
+        // 无后缀的文本产物：文件在电脑上，但扩展名白名单与文件头都认不出 →
+        // 404 + X-AgentRMC-Error: file_refused。页面靠 HEAD 探活，HEAD 没有
+        // body，「不在」和「不许下」只能靠这个应答头区分。
+        if ((url.searchParams.get('rel') || url.searchParams.get('abs') || '')
+            .endsWith('/说明')) {
+          REFUSED.push({ file: url.search, method: req.method });
+          res.writeHead(404, { 'Content-Type': 'application/json',
+            'X-AgentRMC-Error': 'file_refused' });
+          return res.end('{"ok":false,"error":"file_refused"}');
+        }
         FILES.push({ file: url.search, method: req.method });
         // 图片给真 PNG：否则 <img> 解不出来、onerror 把缩略图退化成
         // 文件条，「点图查看」的断言就够不着了。下载字节断言用的是
@@ -446,7 +466,12 @@ function startServer() {
         const qRel = url.searchParams.get('rel') || '';
         const qAbs = url.searchParams.get('abs') || '';
         const full = qName || qRel || qAbs || 'a.txt';
-        const fname = full.split(/[\\/]/).pop() || 'a.txt';
+        const bare = full.split(/[\\/]/).pop() || 'a.txt';
+        // 无后缀的产物（WorkBuddy AI 的图标包 icons-OS11边缘折射）：真服务端按
+        // 文件头认出 zip，在 Content-Disposition 里补上 .zip
+        // （native FileRefs::sniffedExt / downloadName）。页面猜不出类型，
+        // 文件名只能由服务端给——下载契约本来就是这条。
+        const fname = /\.[A-Za-z0-9]{1,8}$/.test(bare) ? bare : bare + '.zip';
         const isImg = /\.(png|jpe?g|gif|webp|bmp)$/i.test(fname);
         // 真服务不把中文直接写进 header（非法字符）：
         // ASCII 兜底 + filename*=UTF-8''percent（见 docs/download-contract.md）。
@@ -833,7 +858,7 @@ async function runFlow() {
     '会话聊天页返回派发');
   ok((await page.textContent('#chatTitle')).includes('手机页多选'), '会话聊天页标题正确');
   ok((await page.textContent('#chatSub')).includes('WorkBuddy AI'), '会话聊天页显示 Agent');
-  ok(await page.locator('#chatList .bub').count() === 6, '会话聊天记录已加载');
+  ok(await page.locator('#chatList .bub').count() === 7, '会话聊天记录已加载');
   // 系统信息行：工具调用耗时/后台任务，灰色一行，不算对话气泡
   ok(await page.locator('#chatList .bubsys:not(.bublive)').count() === 1, '系统信息行渲染出来');
   ok((await page.locator('#chatList .bubsys:not(.bublive)').first().textContent())
@@ -979,6 +1004,52 @@ async function runFlow() {
       'file:/// 产物走项目外绝对路径下载（scope=abs）', hrefs);
     const txt = await uriCards.first().textContent();
     ok(txt.includes('下载到手机'), 'file:/// 产物文件条带「下载到手机」', txt);
+  }
+
+  // WorkBuddy AI 的交付（2026-12-12 用户实测「文件取不到」）：present_files 给的
+  // 图标包**没有扩展名**（内容是 zip）。页面照常出卡（能不能下由服务端按文件头
+  // 判），下载文件名带服务端补的 .zip；同批的 .py 不在白名单里，不出卡——
+  // 以前它也是一张「下载到手机」，点了只能报「已移动或删除」。
+  {
+    const wbBub = page.locator('.bub.assistant', { hasText: '白环已外移' }).first();
+    const cards = wbBub.locator('.bubfile');
+    const names = await cards.locator('b').allTextContents();
+    ok(JSON.stringify(names) === JSON.stringify(
+      ['预览_高光vs折射_大图.png', 'icons-OS11边缘折射', '说明']),
+    'present_files：无后缀产物出卡，白名单外的（.py）不出卡', JSON.stringify(names));
+    const packCard = cards.filter(
+      { has: page.locator('b', { hasText: /^icons-OS11边缘折射$/ }) });
+    const packHref = await packCard.getAttribute('href');
+    ok(packHref.includes('scope=project') && decodeURIComponent(packHref).includes(
+      'rel=assets/icons/icons-OS11边缘折射/icons-OS11边缘折射'),
+    '无后缀产物的链接是工作区相对路径（rel 原样、不补扩展名）', packHref);
+    const [dlPack] = await Promise.all([
+      page.waitForEvent('download', { timeout: 8000 }),
+      packCard.click(),
+    ]);
+    ok(dlPack.suggestedFilename() === 'icons-OS11边缘折射.zip',
+      '无后缀产物下载名带服务端按文件头补的扩展名', dlPack.suggestedFilename());
+    const dlPackPath = await dlPack.path();
+    ok(dlPackPath && fs.readFileSync(dlPackPath).toString() === 'DOWNLOAD',
+      '无后缀产物下载字节完整');
+    // 无后缀、文件头也认不出（文本）：文件在电脑上。页面要说「类型不支持」，
+    // 不许再报「可能已移动或删除」，也不许触发下载、不许去走 resolve 兜底。
+    REFUSED.length = 0;
+    FILES.length = 0;
+    let refusedDownload = false;
+    page.once('download', () => { refusedDownload = true; });
+    await cards.filter({ has: page.locator('b', { hasText: /^说明$/ }) }).click();
+    await page.waitForFunction(
+      () => (document.getElementById('toast') || {}).textContent.includes('类型'), null,
+      { timeout: 6000 });
+    ok(!refusedDownload, '类型不许下的文件不触发下载');
+    const refusedToast = await page.textContent('#toast');
+    ok(refusedToast.includes('不是能下载到手机的类型') &&
+       !refusedToast.includes('移动或删除'),
+    '类型不许下时页面说的是类型，不是「已移动或删除」', refusedToast);
+    ok(REFUSED.length === 1 && REFUSED[0].method === 'HEAD' &&
+       FILES.every((x) => !x.resolve),
+    '类型不许下：一次 HEAD 就说清楚，不再去试 resolve', JSON.stringify(REFUSED));
   }
 
   // 电脑文件面板：列出会话 inbox，行上带下载链接，× 能关。

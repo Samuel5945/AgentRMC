@@ -225,6 +225,33 @@ bool UiDispatch::rowMatches(const QString &rowName, const QString &title) {
     return row.left(n).compare(title.left(n), Qt::CaseInsensitive) == 0;
 }
 
+// 会话可能在宿主里被改过名：当前标题、改名前标题、首句都算候选，
+// 任一命中就认（侧栏显示哪一个都点得到）。
+bool UiDispatch::matchesAny(const QString &rowName) const {
+    for (const QString &cand : titleCandidates()) {
+        if (rowMatches(rowName, cand)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+QStringList UiDispatch::titleCandidates() const {
+    QStringList out;
+    const auto add = [&out](const QString &t) {
+        const QString s = t.trimmed();
+        if (!s.isEmpty() && !out.contains(s)) {
+            out.append(s);
+        }
+    };
+    add(job_.title);
+    add(job_.altTitle);
+    for (const QString &h : job_.hints) {
+        add(h);
+    }
+    return out;
+}
+
 void UiDispatch::start(const Job &job) {
     job_ = job;
     stage_ = 0;
@@ -358,15 +385,21 @@ void UiDispatch::step() {
         }
         return out;
     };
+    // 聊天区顶部那一条：标题节点可能很窄（重命名成「璃圆」这种两字名 ≈30px），
+    // 宽门限会把它筛掉、只剩下面宽宽的消息正文（实测 got=消息首行）。
+    struct HeadText {
+        QString name;
+        bool wide = false;
+    };
     const auto headers = [&] {
-        QStringList out;
+        QVector<HeadText> out;
         for (const Node &n : s.nodes) {
             // 标题实测落在 rel y≈97（菜单栏 61px 之下），区域下界别卡 100；
             // 多轮会话停在底部时首句/最新气泡也会进这片区域，靠匹配区分。
             if (n.type == UIA_TextControlTypeId && !n.name.isEmpty() &&
                 n.rel.x > 500 && n.rel.x < 1400 && n.rel.y > 60 &&
-                n.rel.y < 300 && wideEnough(n, 150)) {
-                out.append(n.name);
+                n.rel.y < 300) {
+                out.append({n.name, wideEnough(n, 150)});
             }
         }
         return out;
@@ -387,7 +420,7 @@ void UiDispatch::step() {
         const auto rs = rows();
         const Node *hit = nullptr;
         for (const Node *n : rs) {
-            if (rowMatches(n->name, job_.title)) {
+            if (matchesAny(n->name)) {
                 hit = n;
                 break;
             }
@@ -457,12 +490,26 @@ void UiDispatch::step() {
         return;
     }
     case 4: {
-        const QStringList hs = headers();
+        const auto hs = headers();
         QString proofHit;
-        for (const QString &h : hs) {
-            if (rowMatches(h, job_.title) ||
-                (!job_.altTitle.isEmpty() && rowMatches(h, job_.altTitle))) {
-                proofHit = h;
+        for (const HeadText &h : hs) {
+            if (h.wide) {
+                if (matchesAny(h.name)) {
+                    proofHit = h.name;
+                    break;
+                }
+                continue;
+            }
+            // 窄节点（短标题）宽门限筛掉了，这里只在完全相等时认，避免把
+            // 一两个字的正文碎片当成归属证明。
+            const QString row = cleanRowName(h.name);
+            for (const QString &cand : titleCandidates()) {
+                if (row.compare(cand, Qt::CaseInsensitive) == 0) {
+                    proofHit = h.name;
+                    break;
+                }
+            }
+            if (!proofHit.isEmpty()) {
                 break;
             }
         }
@@ -476,7 +523,8 @@ void UiDispatch::step() {
             return;
         }
         finishFail(QStringLiteral("聊天区标题读回不符（got=%1 want=%2），证明不了归属")
-                       .arg(hs.value(0), job_.title),
+                       .arg(hs.isEmpty() ? QStringLiteral("空") : hs.value(0).name,
+                            job_.title),
                    true);
         return;
     }

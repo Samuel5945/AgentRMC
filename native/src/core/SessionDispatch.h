@@ -53,7 +53,8 @@ public:
     static bool findSession(const QString &configHome, const QString &sessionId,
                             QString *path, QString *cwd,
                             QString *title = nullptr,
-                            QString *altTitle = nullptr);
+                            QString *altTitle = nullptr,
+                            QStringList *hints = nullptr);
 
     // 接受返回 true；拒绝返回 false 并给原因（调用方保留草稿）。
     // modelOverride：ZCode 通道可选的模型覆盖 {providerId, modelId}——账号

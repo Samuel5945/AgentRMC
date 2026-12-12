@@ -55,6 +55,8 @@ qt_add_executable(AgentRMCNative
     src/core/DshSessions.h
     src/core/SessionDispatch.cpp
     src/core/SessionDispatch.h
+    src/core/HostTitles.cpp
+    src/core/HostTitles.h
     src/core/SessionTranscript.cpp
     src/core/SessionTranscript.h
     src/core/SessionCleaner.cpp
@@ -399,6 +401,8 @@ add_executable(AgentRMCTranscriptTest
     tests/transcript_test.cpp
     src/core/SessionTranscript.cpp
     src/core/SessionTranscript.h
+    src/core/HostTitles.cpp
+    src/core/HostTitles.h
     src/core/SessionCleaner.cpp
     src/core/SessionCleaner.h
     src/core/SessionDeleteQueue.cpp
@@ -448,6 +452,8 @@ add_executable(AgentRMCDispatchTest
     tests/dispatch_test.cpp
     src/core/SessionDispatch.cpp
     src/core/SessionDispatch.h
+    src/core/HostTitles.cpp
+    src/core/HostTitles.h
     src/core/UiDispatch.cpp
     src/core/UiDispatch.h
     src/core/ZcodeDispatch.cpp

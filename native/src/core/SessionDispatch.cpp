@@ -1,5 +1,6 @@
 #include "core/SessionDispatch.h"
 
+#include "core/HostTitles.h"
 #include "core/UiDispatch.h"
 #include "core/ZcodeDispatch.h"
 
@@ -222,7 +223,7 @@ QString SessionDispatch::lastReply(const QString &configHome,
 bool SessionDispatch::findSession(const QString &configHome,
                                   const QString &sessionId, QString *path,
                                   QString *cwd, QString *title,
-                                  QString *altTitle) {
+                                  QString *altTitle, QStringList *hints) {
     QDir projects(configHome + QStringLiteral("/projects"));
     const QStringList slugs = projects.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
     for (const QString &slug : slugs) {
@@ -277,11 +278,28 @@ bool SessionDispatch::findSession(const QString &configHome,
             }
         }
         if (found && !cwd->isEmpty()) {
+            const QString jsonlTitle = aiTitle.isEmpty() ? firstUser : aiTitle;
+            // 宿主里改过名：侧栏显示的是 workbuddy.db 的 custom_title，jsonl 里的
+            // aiTitle 不会跟着改。只按旧标题找行必然「侧栏找不到会话行」
+            // （2026-12-01 用户截图），所以当前标题优先、旧标题留作备选。
+            const QString live = HostTitles::current(configHome, sessionId);
             if (title != nullptr) {
-                *title = aiTitle.isEmpty() ? firstUser : aiTitle;
+                *title = live.isEmpty() ? jsonlTitle : live;
             }
             if (altTitle != nullptr) {
                 *altTitle = aiTitle.isEmpty() ? QString() : firstUser;
+            }
+            if (hints != nullptr) {
+                hints->clear();
+                if (!live.isEmpty()) {
+                    hints->append(live);
+                }
+                if (!jsonlTitle.isEmpty() && jsonlTitle != live) {
+                    hints->append(jsonlTitle);
+                }
+                if (!firstUser.isEmpty() && !hints->contains(firstUser)) {
+                    hints->append(firstUser);
+                }
             }
             return true;
         }
@@ -544,7 +562,8 @@ bool SessionDispatch::dispatch(const QString &agentExe, const QString &sessionId
             "该宿主未接定向派发（当前仅 WorkBuddy 系 / DSH / ZCode / OpenSquilla）"));
     }
     QString path, cwd, title, altTitle;
-    if (!findSession(home, sessionId, &path, &cwd, &title, &altTitle)) {
+    QStringList hints;
+    if (!findSession(home, sessionId, &path, &cwd, &title, &altTitle, &hints)) {
         return refuse(QStringLiteral("目标会话不在该宿主会话库，证明不了归属，未发"));
     }
     if (pending_.contains(sessionId)) {
@@ -586,6 +605,7 @@ bool SessionDispatch::dispatch(const QString &agentExe, const QString &sessionId
         job.sessionId = sessionId;
         job.title = title;
         job.altTitle = altTitle;
+        job.hints = hints;
         job.groupHint = cwd.isEmpty() ? QString() : QDir(cwd).dirName();
         job.text = text;
         ui_->start(job);

@@ -624,6 +624,46 @@ int main(int argc, char **argv) {
         }
     }
 
+    // ---- 宿主重命名：会话目录与聊天页标题取 custom_title ----
+    {
+        // WorkBuddy 的重命名只写 workbuddy.db 的 custom_title，jsonl 的 aiTitle
+        // 不跟着改（2026-12-01 用户报「重命名后派发不了」）。
+        const QString sid7 = QStringLiteral("ffffffff-1111-4222-8333-444444444444");
+        writeLines(wbHome + QStringLiteral("/projects/slug-g/") + sid7 +
+                       QStringLiteral(".jsonl"),
+                   {QStringLiteral(R"({"type":"message","cwd":"D:/x"})"),
+                    wbLine("u1", "user", QStringLiteral("旧标题那句"),
+                           base + 20000, sid7)});
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"),
+                                                        QStringLiteral("wb_titles"));
+            db.setDatabaseName(wbHome + QStringLiteral("/workbuddy.db"));
+            db.open();
+            QSqlQuery q(db);
+            q.exec("CREATE TABLE sessions(id TEXT, title TEXT, custom_title TEXT)");
+            QSqlQuery i(db);
+            i.prepare("INSERT INTO sessions VALUES(?,?,?)");
+            i.addBindValue(sid7);
+            i.addBindValue(QStringLiteral("自动标题"));
+            i.addBindValue(QStringLiteral("重命名后的会话"));
+            i.exec();
+            db.close();
+        }
+        QSqlDatabase::removeDatabase(QStringLiteral("wb_titles"));
+        bool listed = false;
+        for (const auto &row : SessionTranscript::listSessions(
+                 QStringLiteral("WorkBuddyAI.exe"), 20, wbHome)) {
+            if (row.id == sid7) {
+                listed = row.title == QStringLiteral("重命名后的会话");
+            }
+        }
+        check(listed, "jsonl catalog uses host rename");
+        const auto r7 = SessionTranscript::read(QStringLiteral("WorkBuddyAI.exe"),
+                                                sid7, 50, 0, wbHome);
+        check(r7.title == QStringLiteral("重命名后的会话"),
+              "chat title uses host rename");
+    }
+
     // ---- 宿主临时目录（日期目录）里会话还在 → 不算已归档 ----
     {
         // WorkBuddy 单任务按时间戳建目录：目录存在就说明会话仍可用，只归

@@ -2,6 +2,7 @@
 
 #include <QObject>
 #include <QString>
+#include <QStringList>
 
 // WorkBuddy 系桌面可见派回通道（UIA）：唤醒主窗 → 滚顶/展开分组 → 按标题点
 // 会话行 → 聊天区标题读回证明归属 → 粘贴读回 → Enter。全部步骤异步走主线程
@@ -15,8 +16,9 @@ public:
         QString dispatchId;
         QString exe;
         QString sessionId;
-        QString title;      // 目标会话标题（ai-title 或首句），用于点行+读回证明
+        QString title;      // 目标会话标题（重命名后的当前标题，否则 ai-title / 首句）
         QString altTitle;   // 首句备选：聊天区顶部有时渲染首句气泡而非标题
+        QStringList hints;  // 全部可接受的行名（当前标题 / 旧标题 / 首句），依次尝试
         QString groupHint;  // 侧栏分组名（项目目录名；无项目会话为「任务」）
         QString text;
     };
@@ -39,6 +41,10 @@ private:
     void step();
     void finishFail(const QString &reason, bool proof);
     void restoreClipboard();
+    // 行名是否命中任一候选标题（当前标题 / 旧标题 / 首句）。
+    bool matchesAny(const QString &rowName) const;
+    // 去重后的候选标题列表（title + altTitle + hints）。
+    QStringList titleCandidates() const;
 
     Job job_;
     bool busy_ = false;

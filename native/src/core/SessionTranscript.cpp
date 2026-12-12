@@ -1,5 +1,7 @@
 #include "core/SessionTranscript.h"
 
+#include "core/HostTitles.h"
+
 #include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
@@ -694,14 +696,20 @@ SessionTranscript::Result readJsonl(const QString &home, const QString &sessionI
     }
     // 会话最后一条就是 present_files（后面没有正文了）：挂到最近一条 assistant 上，
     // 别让产物在页面上凭空消失。
-    if (!pendingFiles.isEmpty() && lastAsst >= 0) {
-        QJsonObject row = full.all.at(lastAsst);
+    if (!pendingFiles.isEmpty() && lastAsst >= 0) {        QJsonObject row = full.all.at(lastAsst);
         QJsonArray files = row.value(QStringLiteral("files")).toArray();
         for (const QString &p : pendingFiles) {
             files.append(p);
         }
         row.insert(QStringLiteral("files"), files);
         full.all.replace(lastAsst, row);
+    }
+    // 宿主里改过名：聊天页大标题也跟宿主一致（jsonl 的 aiTitle 不跟着改）。
+    {
+        const QString renamed = HostTitles::current(home, sessionId);
+        if (!renamed.isEmpty()) {
+            full.title = renamed;
+        }
     }
     // 还在跑的调用（会话最后一条就是它，没有结果行）：也要露一行，否则页面
     // 停在上一条回复上，看起来像卡住。
@@ -1326,6 +1334,9 @@ QVector<SessionTranscript::SessionInfo> listJsonlSessions(const QString &home,
     const int scanCap = qMax(60, maxSessions * 6);
     // 宿主侧已删除/已归档的会话（只有 WorkBuddy 系有这张表，其余宿主是空集）。
     const QSet<QString> hostArchived = workbuddyArchivedIds(home);
+    // 宿主里重命名过的会话：列表要显示新名字（jsonl 的 aiTitle 不会跟着改，
+    // 否则派发页/聊天页头都还是旧名，跟宿主对不上）。
+    const QHash<QString, QString> renamed = HostTitles::renames(home);
     for (const QFileInfo &fi : files) {
         if (out.size() >= maxSessions || out.size() >= scanCap) {
             break;
@@ -1343,7 +1354,7 @@ QVector<SessionTranscript::SessionInfo> listJsonlSessions(const QString &home,
         const SessionMeta meta = jsonlMeta(fi.absoluteFilePath());
         SessionTranscript::SessionInfo info;
         info.id = id;
-        info.title = shortTitleOf(meta.title, id);
+        info.title = shortTitleOf(renamed.value(id, meta.title), id);
         info.project = meta.project;
         info.updatedAt =
             fi.lastModified().toUTC().toString(Qt::ISODateWithMs);

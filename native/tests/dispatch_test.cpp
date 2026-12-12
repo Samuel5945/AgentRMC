@@ -124,6 +124,51 @@ int main(int argc, char *argv[]) {
     check("findSession: unknown id refused",
           !SessionDispatch::findSession(home, "ffffffff-0000-4000-8000-000000000000",
                                         &path, &cwd));
+    // 宿主里改过名：侧栏显示 custom_title，jsonl 的 aiTitle 不跟着改。
+    // 派发必须用当前标题点行，旧标题留作候选（2026-12-01 用户报「重命名后派发不了」）。
+    {
+        QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"),
+                                                    QStringLiteral("dispatch_titles"));
+        db.setDatabaseName(home + QStringLiteral("/workbuddy.db"));
+        db.open();
+        QSqlQuery q(db);
+        q.exec("CREATE TABLE sessions(id TEXT, title TEXT, custom_title TEXT)");
+        QSqlQuery i(db);
+        i.prepare("INSERT INTO sessions VALUES(?,?,?)");
+        i.addBindValue(sid);
+        i.addBindValue(QStringLiteral("自动标题"));
+        i.addBindValue(QStringLiteral("改过的名字"));
+        i.exec();
+        db.close();
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("dispatch_titles"));
+    {
+        QString t, alt;
+        QStringList hints;
+        const bool ok2 = SessionDispatch::findSession(home, sid, &path, &cwd, &t,
+                                                      &alt, &hints);
+        check("findSession: 重命名后取宿主当前标题",
+              ok2 && t == QStringLiteral("改过的名字") &&
+                  hints.contains(QStringLiteral("改过的名字")) &&
+                  hints.contains(QStringLiteral("hi")));
+    }
+    // 没重命名（custom_title 为空）就保持原逻辑，别被宿主自动标题盖掉。
+    {
+        QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"),
+                                                    QStringLiteral("dispatch_titles2"));
+        db.setDatabaseName(home + QStringLiteral("/workbuddy.db"));
+        db.open();
+        QSqlQuery q(db);
+        q.exec("UPDATE sessions SET custom_title=NULL");
+        db.close();
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("dispatch_titles2"));
+    {
+        QString t;
+        check("findSession: 未重命名沿用 jsonl 标题",
+              SessionDispatch::findSession(home, sid, &path, &cwd, &t) &&
+                  t == QStringLiteral("hi"));
+    }
     // 记录自报别的 id 不算目标会话（证明不了归属就不发）。
     QFile g(home + "/projects/D--repo/ffffffff-0000-4000-8000-000000000000.jsonl");
     g.open(QIODevice::WriteOnly | QIODevice::Text);

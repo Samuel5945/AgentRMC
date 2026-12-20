@@ -1504,7 +1504,13 @@ void LanWebServer::serveDownload(QTcpSocket *socket, const Download &file,
     response += "Connection: close\r\n";
     response += "Content-Type: " + type + "\r\n";
     response += "Cache-Control: no-store\r\n";
-    response += "Accept-Ranges: bytes\r\n";
+    // zip 包壳的实体 Range 不了：带 Range 进来时 wrap 不生效（见上），发出去的是
+    // **原始文件**的那一段，长度与这里声明的包壳长度对不上。页面照着这个头去
+    // 4 路并行，拼出来就短一截，只能整个退回浏览器从头再下一遍——进度先冲到
+    // 75% 再归零（2026-12-13）。所以包壳时不宣传 Range，页面走单连接。
+    if (!wrap) {
+        response += "Accept-Ranges: bytes\r\n";
+    }
     response += headers;
     if (partial) {
         response += "Content-Range: bytes " + QByteArray::number(start) + "-" +
@@ -1828,19 +1834,69 @@ QString LanWebServer::mobileHtml() const {
   background:var(--a26);border-radius:10px;padding:5px 8px;white-space:nowrap}
 #batchAll{flex:0 0 auto;min-height:44px;padding:0 9px;font-size:13px}
 #batchCancel{flex:0 0 auto;padding-left:10px;padding-right:10px}
-/* 底部提示：颜色反转（浅色主题深底白字、深色主题浅底黑字），不用另配一套。 */
+/* 底部提示：颜色反转（浅色主题深底白字、深色主题浅底黑字），不用另配一套。
+   z-index 要压过图片查看器（见 .imgview）：浮层里点「保存到手机」，文件已被
+   删掉时那句话以前被黑底整个盖住，等于没报。 */
 #toast{position:fixed;left:50%;bottom:calc(92px + env(safe-area-inset-bottom));
-  transform:translate(-50%,10px);opacity:0;pointer-events:none;z-index:20;
+  transform:translate(-50%,10px);opacity:0;pointer-events:none;
+  z-index:2147483002;
   max-width:76vw;text-align:center;line-height:1.45;font-size:13px;font-weight:600;
   padding:9px 16px;border-radius:20px;background:var(--text);color:var(--bg);
-  transition:opacity .18s ease,transform .18s ease}
+  transition:opacity .18s ease,transform .18s ease,bottom .18s ease}
 #toast.on{opacity:1;transform:translate(-50%,0)}
+/* 下载进度浮层（用户 2026-12-13：优化局域网附件下载的进度显示）：贴在页签
+   上方的一条，一行放完——文件名、百分比/速度/剩余时间、取消，下面一根细进度条。
+   层级同样压过图片查看器：从浮层里保存时也看得见自己在下。 */
+#dlHud{position:fixed;left:10px;right:10px;z-index:2147483001;
+  bottom:calc(62px + env(safe-area-inset-bottom));
+  padding:7px 8px 9px 14px;border-radius:14px;
+  border:1px solid var(--w14);background:var(--panel,var(--surface));
+  box-shadow:0 7px 22px var(--w14);
+  opacity:0;transform:translateY(10px);
+  transition:opacity .18s ease,transform .18s ease}
+#dlHud.on{opacity:1;transform:none}
+#dlHud[hidden]{display:none !important}
+/* 浮层亮着时提示往上让一位：浮层顶在页签上方 62px、高约 60px，原位会压到文件名。 */
+body.dling #toast{bottom:calc(132px + env(safe-area-inset-bottom))}
+.dlrow{display:flex;align-items:center;gap:8px;min-width:0}
+.dlname{flex:1 1 auto;min-width:0;display:flex;white-space:nowrap;
+  font-size:13px;font-weight:600;color:var(--text)}
+.dlname i{font-style:normal;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.dlstat{flex:0 0 auto;font-size:11.5px;color:var(--muted2);white-space:nowrap;
+  font-variant-numeric:tabular-nums}
+.dlx{flex:0 0 auto;min-height:32px;min-width:44px;padding:0 10px;
+  border-radius:9px;border:1px solid var(--w18);background:transparent;
+  color:var(--text-dim);font-family:inherit;font-size:12.5px}
+.dlx:active{background:var(--w10)}
+.dlx[hidden]{display:none}
+/* 进度条用原生 <progress>：读屏自带 progressbar，不写 value 就是不定长态。
+   自绘只换轨道和填充；溢出裁切是给不定长那段滑动用的。 */
+#dlBar{display:block;width:100%;height:3px;margin-top:7px;border-radius:2px;
+  appearance:none;border:0 solid;overflow:hidden;overflow:clip;
+  background:var(--w18)}
+#dlBar::-webkit-progress-bar{background:transparent}
+#dlBar::-webkit-progress-value{background:var(--accent);border-radius:2px;
+  transition:inline-size .2s linear;animation:var(--dl-anim,none)}
+#dlBar::-moz-progress-bar{background:var(--accent);border-radius:2px}
+#dlBar:indeterminate{--dl-anim:dl-indet 1.4s linear infinite}
+/* 不定长（探活 / 等浏览器接手）：一段 30% 宽的填充从左滑到右。位移用
+   transform 的百分比——按填充自身宽度算，500%×30%＝150% 轨道宽，正好滑出去。
+   不用 cqi / translate 属性：荣耀、百度浏览器的内核是 Chrome 97，认不得这两个。 */
+@keyframes dl-indet{from,to{inline-size:30%;width:30%;margin-right:auto}
+  from{transform:translateX(-100%)}to{transform:translateX(500%)}}
+/* 只给读屏的播报位（下载完成 / 取消）：浮层 hidden 时它的子树不在无障碍树里，
+   所以要放在浮层外面常驻。 */
+.sr{position:absolute;width:1px;height:1px;margin:-1px;padding:0;border:0;
+  overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 @keyframes bump{0%{transform:scale(1)}45%{transform:scale(1.32)}100%{transform:scale(1)}}
  #tabCount.bump{animation:bump .3s ease}
  @media(prefers-reduced-motion:reduce){
-  .face,.chk,.hint,#toast,#batchBar,.cnotice,.csend,.cbox{
+  .face,.chk,.hint,#toast,#batchBar,.cnotice,.csend,.cbox,#dlHud{
    transition-duration:.01ms !important;animation-duration:.01ms !important}
   .chk.pop,#tabCount.bump,.dload::before,.cnotice{animation:none !important}
+  /* 不定长的滑动段不能关（关了 Chromium 里填充宽度归零），只放慢。特指度要
+     压得过上面带 :indeterminate 的那条。 */
+  #dlBar:indeterminate{--dl-anim:dl-indet 9s linear infinite}
  }
  .btn{min-height:44px;border:1px solid var(--w18);background:var(--w6);
    color:var(--text-dim);font-size:14px;border-radius:10px;padding:8px 14px}
@@ -2370,6 +2426,15 @@ QString LanWebServer::mobileHtml() const {
  </div>
  <div class="ivstage" id="ivStage"></div>
 </div>
+<div id="dlHud" hidden>
+ <div class="dlrow">
+  <span class="dlname" id="dlName"></span>
+  <span class="dlstat" id="dlStat"></span>
+  <button type="button" class="dlx" id="dlCancel" aria-label="取消下载">取消</button>
+ </div>
+ <progress id="dlBar" max="100" aria-labelledby="dlName"></progress>
+</div>
+<div id="dlSay" class="sr" role="status"></div>
 <div id="toast"></div>
 <script>
 )HTML") + QString::fromUtf8(R"HTML(let STATE=null,tab=0,timer=null,lastSig='',appsSig='';
@@ -2394,8 +2459,11 @@ function rgbaOf(v){
  if(m){
   let h=m[1];
   if(h.length===3||h.length===4)h=h.split('').map(c=>c+c).join('');
-  const p=i=>h.length>i?parseInt(h.substr(i,2),16):255;
-  return [p(0),p(1),p(2),h.length===8?p(6)/255:1];
+  // 每个通道两位十六进制，下标是 i*2。以前写成 i（字符位置），#171d26 会被
+  // 读成 23,113,29——dark 主题的上浮面板整块发绿就是这么来的（2026-12-13 做
+  // 下载进度浮层时在 dark 截图里撞见）。桌面页 WorkWebView 有一份同名同错的。
+  const p=i=>h.length>i*2?parseInt(h.substr(i*2,2),16):255;
+  return [p(0),p(1),p(2),p(3)/255];
  }
  m=/^rgba?\(([^)]+)\)$/i.exec(s);
  if(m){
@@ -2956,7 +3024,7 @@ function bubble(m){
     // 否则长按/中键仍会跳过查看直接落盘。
     if(isImg){a.onclick=e=>{e.preventDefault();openImgView(a.href,name);};}
     else{a.setAttribute('download','');
-     a.onclick=e=>{e.preventDefault();saveFile(a.href);};}}
+     a.onclick=e=>{e.preventDefault();saveFile(a.href,a);};}}
    else{a.href='#';a.onclick=e=>e.preventDefault();}
    if(isImg){
     const im=document.createElement('img');im.src=a.href;im.alt=name;
@@ -2966,7 +3034,7 @@ function bubble(m){
      // 再弹一个空查看器没意义）。
      a.removeAttribute('download');
      a.setAttribute('download','');
-     a.onclick=e=>{e.preventDefault();saveFile(a.href);};
+     a.onclick=e=>{e.preventDefault();saveFile(a.href,a);};
      const ic=document.createElement('span');ic.className='ic';ic.innerHTML=ATT_ICON;
      const nm=document.createElement('b');nm.textContent=name;a.append(ic,nm);};
     a.append(im);
@@ -3019,7 +3087,7 @@ function bubble(m){
     a.className='bubfile';
     a.href=fpUrl(null,f.rel,f.abs);
     a.setAttribute('download','');
-    a.onclick=e=>{e.preventDefault();saveFile(a.href);};
+    a.onclick=e=>{e.preventDefault();saveFile(a.href,a);};
     const ic=document.createElement('span');ic.className='ic';ic.innerHTML=ATT_ICON;
     const nm=document.createElement('b');nm.textContent=f.name;
     const dl=document.createElement('span');dl.className='dl';dl.textContent='下载到手机';
@@ -3486,25 +3554,127 @@ function openImgView(url,name){
  $('imgView').hidden=false;
 }
 function closeImgView(){$('imgView').hidden=true;$('ivStage').replaceChildren();ivUrl='';}
-async function saveFile(url){
- if(!url||url==='#')return;
- const downloadAt=(u)=>{const a=document.createElement('a');
-  a.href=u;a.setAttribute('download','');a.rel='noopener';
-  document.body.append(a);a.click();a.remove();};
+// ---------- 下载进度 ----------
+// 页面自己下的文件（≤DL_MAX）在这里排队、按字节报进度、可取消。
+// 以前 32~256MB 走 4 路并行，某一路**整段下完**才 toast 一次「下载中 25%」：
+// 只有 0/25/50/75 四个台阶，中间 toast 还会超时消失；更小的和更大的在页面里
+// 干脆没有进度（用户 2026-12-13：优化局域网附件下载的进度显示）。
+// 分工：超过 DL_PAR 且服务端宣传 Range → 4 路并行（单条 TCP 流在 WiFi 上
+// 吃不满带宽）；其余单连接。再大的交给浏览器下载，不把文件整份搬进内存。
+// 一次只下一个：4 路已经吃满带宽，几个文件同时下只会让每个都像卡住。
+const DL={cur:null,q:[]};
+const DL_MAX=256*1024*1024;
+const DL_PAR=32*1024*1024;
+const DL_SHOW=250;      // 这么快就下完的不亮浮层：小文件一点就好，闪一下反而像出错
+let dlShowT=0,dlHideT=0;
+function downloadAt(u){
+ const a=document.createElement('a');
+ a.href=u;a.setAttribute('download','');a.rel='noopener';
+ document.body.append(a);a.click();a.remove();
+}
+// 链接上的文件名：探活之前先拿它占位（真实名字随后由服务端给，如无后缀的
+// 图标包会补 .zip）。
+function dlGuessName(url){
+ const m=/[?&](?:name|rel|abs)=([^&]+)/.exec(url||'');
+ if(!m)return '';
+ let p=m[1];
+ try{p=decodeURIComponent(p);}catch(e){}
+ return p.split(/[\\/]/).pop()||p;
+}
+// 文件名一行：主体可以打省略号，扩展名永远留在行尾。切分只在渲染时做一次，
+// 整个名字仍在 DOM 里——读屏、查找、复制拿到的都是全名。
+function dlSetName(n){
+ const box=$('dlName');box.replaceChildren();
+ const dot=n.lastIndexOf('.'),cut=(dot>0&&n.length-dot<=13)?dot:n.length;
+ const stem=document.createElement('i');stem.textContent=n.slice(0,cut);
+ box.append(stem,document.createTextNode(n.slice(cut)));
+}
+function dlRate(n){
+ return n>=1048576?(n/1048576).toFixed(1)+'MB/s':Math.round(n/1024)+'KB/s';
+}
+function dlSay(text){$('dlSay').textContent=text;}
+// 把当前这一份的进度画到浮层上。百分比向下取整、封顶 99：没拼完就不显示 100。
+function dlPaint(job){
+ const bar=$('dlBar');
+ let text='';
+ if(job.phase==='probe'||job.phase==='handoff')bar.removeAttribute('value');
+ else bar.value=job.phase==='get'?Math.min(99,Math.floor(job.got*100/job.len)):100;
+ if(job.phase==='get'){
+  text=Math.min(99,Math.floor(job.got*100/job.len))+'%';
+  // 速度取最近 ~2.5s 的滑动窗口：只看相邻两次进度的瞬时值会乱跳。断流时
+  // h[0] 停在断流前的采样上，速度自然衰减到 0，不会一直挂着旧值。
+  const now=Date.now(),h=job.hist;
+  h.push([now,job.got]);
+  while(h.length>2&&now-h[1][0]>2500)h.shift();
+  const span=(now-h[0][0])/1000;
+  if(span>=0.4){
+   const sp=(job.got-h[0][1])/span;
+   text+=' · '+dlRate(sp);
+   // 剩余时间等采样满 1 秒再报：刚起步那一下的瞬时值偏小，会先报个大数再掉。
+   if(sp>0&&span>=1){
+    const left=Math.ceil((job.len-job.got)/sp);
+    if(left<3600)
+     text+=' · 剩余 '+(left<60?left+' 秒':Math.floor(left/60)+' 分 '+(left%60)+' 秒');
+   }
+  }
+ }else if(job.phase==='probe')text='正在连接电脑…';
+ else if(job.phase==='save')text='正在保存…';
+ else if(job.phase==='done')text='已保存到手机';
+ else if(job.phase==='handoff')text=job.note||'已交给浏览器下载';
+ if(DL.q.length)text+=' · 还有 '+DL.q.length+' 个';
+ $('dlStat').textContent=text;
+}
+// 刷新节流：XHR 的进度事件每条流每 50ms 一次，4 路就是每秒几十次。
+function dlGot(job,n){
+ job.got+=n;
+ const now=Date.now();
+ if(job.shown&&now-job.paint>=150){job.paint=now;dlPaint(job);}
+}
+function dlReveal(job,force){
+ // 过了 DL_SHOW 才真亮；已经结束的（force）直接亮，比如「已交给浏览器下载」。
+ if(DL.cur!==job||(!force&&!job.live))return;
+ clearTimeout(dlShowT);clearTimeout(dlHideT);
+ const h=$('dlHud');
+ if(!job.shown){job.shown=true;job.hist=[[Date.now(),job.got]];}
+ dlPaint(job);
+ h.hidden=false;
+ void h.offsetWidth;       // 先按「没亮」排一帧，淡入过渡才走得起来
+ h.classList.add('on');
+ document.body.classList.add('dling');
+}
+function dlPhase(job,p){
+ job.phase=p;
+ if(job.name)dlSetName(job.name);
+ $('dlCancel').hidden=!(p==='probe'||p==='get');
+ if(p==='handoff')dlReveal(job,true);
+ else if(job.shown)dlPaint(job);
+}
+async function dlRun(job){
+ const url=job.url;
  try{
-  const r=await fetch(url,{method:'HEAD',cache:'no-store'});
+  const r=await fetch(url,{method:'HEAD',cache:'no-store',signal:job.ctrl.signal});
   if(r.status===401){showPair();return;}
   if(r.ok){
-   // 大文件走多连接并行 Range：单条 TCP 流在 WiFi 上吃不满带宽（慢启动 +
-   // 单窗口），4 条各自下 1/4 再拼成 Blob 明显更快。小文件仍走单连接，
-   // 少几次往返。代价是下载期间文件要进内存，所以只对 ≤256MB 这么做。
    const len=+(r.headers.get('Content-Length')||0);
    const ranges=r.headers.get('Accept-Ranges')||'';
-   if(len>32*1024*1024&&len<=256*1024*1024&&/bytes/.test(ranges)){
-    try{await parallelFetch(url,len,cdName(r.headers));return;}
-    catch(e){/* 并行失败退回单连接，不让用户白等 */ }
+   const name=cdName(r.headers);
+   // 页面自己下，进度能报到字节。前提是拿得到文件名：Blob 下载没法再让
+   // 服务端给名字。拿不到、或超过 DL_MAX，还是交给浏览器按 disposition 落盘。
+   if(len>0&&len<=DL_MAX&&name){
+    job.len=len;job.name=name;
+    dlPhase(job,'get');
+    let blob=await (len>DL_PAR&&/bytes/.test(ranges)
+     ?dlParallel(job):dlPart(job,''));
+    if(blob.size!==len)throw new Error('size mismatch');
+    job.live=false;       // 到落盘这一步就没有可取消的东西了
+    dlPhase(job,'save');
+    dlSave(blob,name);
+    dlPhase(job,'done');
+    dlSay(name+' 已保存到手机');
+    return;
    }
-   downloadAt(url);return;
+   job.note=len>DL_MAX?'文件较大，已交给浏览器下载':'已交给浏览器下载';
+   downloadAt(url);dlPhase(job,'handoff');dlSay(job.note);return;
   }
   // 文件在电脑上、但不是能下到手机的类型（扩展名不在白名单；无后缀的连文件头
   // 也认不出）：服务端在 HEAD 应答头里说明（HEAD 没有 body）。说真话，别往下
@@ -3520,12 +3690,22 @@ async function saveFile(url){
    if(r2.ok){toast('原路径已失效，已找到同名文件');downloadAt(alt);return;}
   }
   toast('取不到这个文件（可能已移动或删除）');
- }catch(e){toast('下载失败：网络不通');}
+ }catch(e){
+  if(job.ctrl.signal.aborted){toast('已取消下载');dlSay('已取消下载');return;}
+  if(job.phase==='get'){
+   // 下到一半断了 / 长度对不上：不让用户白等，交给浏览器重下一次。
+   // 4xx 例外——文件在下之前就没了，再去一次只会把 404 存成 file.txt。
+   if(/^HTTP 4/.test((e&&e.message)||'')){
+    toast('取不到这个文件（可能已移动或删除）');return;}
+   dlStop(job);
+   job.note='没下成，已改用浏览器下载';
+   downloadAt(url);dlPhase(job,'handoff');dlSay(job.note);return;
+  }
+  toast('下载失败：网络不通');
+ }finally{dlEnd(job);}
 }
-// 并行 Range 下载：把文件切成 4 段同时下，拼成一个 Blob 再触发保存。
-// 服务端支持单段 Range（206 + Content-Range），所以这里只用单段写法。
-// 文件名必须从 HEAD 的 Content-Disposition 里取——blob 下载没法再让服务端
-// 给名字，不取就会存成「download」或随机名（下载契约的老坑）。
+// Blob 下载没法再让服务端给名字：必须从 HEAD 的 Content-Disposition 里取，
+// 不取就会存成「download」或随机名（下载契约的老坑）。
 function cdName(headers){
  const cd=headers.get('content-disposition')||'';
  const star=/filename\*=UTF-8''([^;]+)/i.exec(cd);
@@ -3533,28 +3713,103 @@ function cdName(headers){
  const plain=/filename="([^"]*)"/i.exec(cd);
  return plain?plain[1]:'';
 }
-async function parallelFetch(url,len,name){
- const parts=4,size=Math.ceil(len/parts),bufs=new Array(parts);
- let done=0;
- const one=async(i)=>{
-  const s=i*size,e=Math.min(s+size,len)-1;
-  if(s>e){bufs[i]=new Blob([]);return;}
-  const r=await fetch(url,{cache:'no-store',
-   headers:{'Range':'bytes='+s+'-'+e}});
-  if(!r.ok)throw new Error('HTTP '+r.status);
-  bufs[i]=await r.blob();done++;
-  toast('下载中 '+(done/parts*100).toFixed(0)+'%');
- };
- await Promise.all([one(0),one(1),one(2),one(3)]);
- const all=new Blob(bufs,{type:'application/octet-stream'});
- if(all.size!==len)throw new Error('size mismatch');
- const u=URL.createObjectURL(all);
+function dlSave(blob,name){
+ const u=URL.createObjectURL(blob);
  const a=document.createElement('a');
- a.href=u;a.setAttribute('download',name||'');
- a.rel='noopener';
+ a.href=u;a.download=name;a.rel='noopener';
  document.body.append(a);a.click();a.remove();
  setTimeout(()=>URL.revokeObjectURL(u),60000);
 }
+function dlStop(job){job.xhrs.forEach(x=>{try{x.abort();}catch(e){}});}
+// 一段字节流（range 为空＝整包）。进度事件按字节给，所以进度是连续的。
+// 用 XHR 的 responseType='blob' 而不是 fetch 流：字节由网络栈直接写进 Blob，
+// 不经 JS 手搬一遍——256MB 的文件手搬等于内存里同时放两份。
+function dlPart(job,range){
+ return new Promise((ok,no)=>{
+  const x=new XMLHttpRequest();
+  x.open('GET',job.url);x.responseType='blob';
+  if(range)x.setRequestHeader('Range',range);
+  job.xhrs.push(x);
+  let prev=0;
+  x.onprogress=e=>{if(e.loaded>prev){dlGot(job,e.loaded-prev);prev=e.loaded;}};
+  const done=err=>{
+   const i=job.xhrs.indexOf(x);if(i>=0)job.xhrs.splice(i,1);
+   if(err)no(err);else ok(x.response);
+  };
+  x.onload=()=>done((x.status===200||x.status===206)&&x.response instanceof Blob
+   ?null:new Error('HTTP '+x.status));
+  x.onerror=()=>done(new Error('network'));
+  x.onabort=()=>done(new Error('abort'));
+  x.send();
+ });
+}
+// 4 路并行：各下 1/4，拼成一个 Blob。任何一段失败就把其余几段掐掉，别让
+// 后面的字节白跑。只用单段写法（服务端不支持多段 Range）。
+async function dlParallel(job){
+ const parts=4,size=Math.ceil(job.len/parts),bufs=new Array(parts);
+ const one=i=>{
+  const s=i*size,e=Math.min(s+size,job.len)-1;
+  if(s>e){bufs[i]=new Blob([]);return Promise.resolve();}
+  return dlPart(job,'bytes='+s+'-'+e).then(b=>{
+   if(b.size!==e-s+1)throw new Error('size mismatch');
+   bufs[i]=b;});
+ };
+ try{await Promise.all([one(0),one(1),one(2),one(3)]);}
+ catch(e){dlStop(job);throw e;}
+ return new Blob(bufs);
+}
+function dlEnd(job){
+ job.live=false;
+ // 「已保存」「已交给浏览器」多停一下，让人看清最后一帧。
+ const wait=job.phase==='done'?1200:(job.phase==='handoff'?2400:0);
+ setTimeout(()=>{
+  if(DL.cur!==job)return;
+  DL.cur=null;
+  const next=DL.q.shift();
+  if(next){dlStart(next);return;}
+  dlHide(job);
+ },wait);
+}
+function dlHide(job){
+ clearTimeout(dlShowT);
+ const h=$('dlHud');
+ // 焦点还停在「取消」上：还给触发下载的那个文件行，别把焦点丢到 body。
+ if(job&&job.el&&job.el.isConnected&&h.contains(document.activeElement))
+  job.el.focus({preventScroll:true});
+ h.classList.remove('on');
+ document.body.classList.remove('dling');
+ clearTimeout(dlHideT);
+ dlHideT=setTimeout(()=>{if(!h.classList.contains('on'))h.hidden=true;},220);
+}
+function dlStart(job){
+ DL.cur=job;
+ dlPhase(job,'probe');
+ clearTimeout(dlShowT);
+ // 浮层已经亮着（上一个刚下完、还停在「已保存」）：直接换人，不用再等。
+ dlShowT=setTimeout(()=>dlReveal(job,false),$('dlHud').hidden?DL_SHOW:0);
+ dlRun(job);
+}
+// 下载统一入口（下载契约不变）：HEAD 探活 → 页面自己下（≤256MB，按字节报
+// 进度）→ Blob 落盘；文件没了只 toast，不发起下载。el 是触发下载的那个文件行，
+// 取消后把焦点还给它。同一个文件重复点不排两次队。
+function saveFile(url,el){
+ if(!url||url==='#')return;
+ if((DL.cur&&DL.cur.url===url)||DL.q.some(j=>j.url===url)){
+  toast('这个文件已经在下载了');return;}
+ const job={url:url,el:el||null,name:dlGuessName(url),note:'',phase:'probe',
+  live:true,shown:false,len:0,got:0,hist:[],paint:0,xhrs:[],
+  ctrl:new AbortController()};
+ job.ctrl.signal.addEventListener('abort',()=>dlStop(job));
+ // 排队的那一刻就重画：后面的进度事件最慢要 150ms 才来，「还有 N 个」不能等它。
+ if(DL.cur){DL.q.push(job);if(DL.cur.shown)dlPaint(DL.cur);
+  toast('已排队，前面还有 '+DL.q.length+' 个',1400);return;}
+ dlStart(job);
+}
+$('dlCancel').onclick=()=>{
+ const j=DL.cur;
+ if(!j||!j.live)return;
+ j.live=false;j.ctrl.abort();
+};
 // 产物行第二行原来放 rel 路径（「dist/AgentRMC-Setup.exe」）——上级目录对
 // 认文件没用，名字里已经带得出（用户 2026-11-19）；换成修改时间，今天
 // 只给时分、昨天/更早给日期，扫一眼就知道哪个是刚出炉的。
@@ -3598,7 +3853,7 @@ async function fpLoad(){
   function fpRow(f){
    const a=document.createElement('a');a.className='mprow frow';
    a.href=fpUrl(null,f.rel,f.abs);a.download=f.name||'';
-   a.onclick=e=>{e.preventDefault();saveFile(a.href);};
+   a.onclick=e=>{e.preventDefault();saveFile(a.href,a);};
    const ic=document.createElement('span');ic.className='mpico';
    ic.innerHTML=FP_ICON;
    const wrap=document.createElement('span');wrap.className='mpname';
@@ -3622,7 +3877,7 @@ async function fpLoad(){
    files.forEach(f=>{
     const a=document.createElement('a');a.className='mprow frow';
     a.href=fpUrl(f.name);a.download=f.name||'';
-    a.onclick=e=>{e.preventDefault();saveFile(a.href);};
+    a.onclick=e=>{e.preventDefault();saveFile(a.href,a);};
     const ic=document.createElement('span');ic.className='mpico';
     ic.innerHTML=FP_ICON;
     const wrap=document.createElement('span');wrap.className='mpname';

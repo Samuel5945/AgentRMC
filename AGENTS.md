@@ -169,8 +169,11 @@
 - 同类问题已反复三次（产物下载变成 `file.txt`、名字丢扩展名、中文乱码），
   **不再按入口逐个救火**。完整契约与回归矩阵见 `docs/download-contract.md`。
 - 三条硬规矩：① 页面链接一律 `fpUrl(...)` 生成，路径解析只认路径字符（中文
-  句读必须当分隔符）；② 点击一律走 `saveFile(url)`（HEAD 探活 → 导航下载，
-  404 只 toast 不下载）；③ 服务端只经 `serveDownload()` 出文件（文件名取解析后
-  的真实文件，404 回 JSON 而不是空 body）。
-- 改下载必须跑：`AgentRMCLanWebTest`（HTTP 契约）+ `node rc_probe\mobile_page_probe.mjs flow`
-  （真实 download 事件断言 + 不存在文件的 toast）。
+  句读必须当分隔符）；② 点击一律走 `saveFile(url, el)`（HEAD 探活 → ≤256MB 页面
+  自己下、按字节报进度，更大的导航下载；404 只 toast 不下载）；③ 服务端只经
+  `serveDownload()` 出文件（文件名取解析后的真实文件，404 回 JSON 而不是空 body；
+  zip 包壳的实体不宣传 `Accept-Ranges`）。
+- 改下载必须跑：`AgentRMCLanWebTest`（HTTP 契约）+ `node rc_probe/mobile_page_probe.mjs flow`
+  （真实 download 事件断言 + 不存在文件的 toast + 「下载进度」一组：单连接 / 并行 /
+  取消 / 排队）。`flow` 里列表那 7 条（「初始 4 条待办」等）是夹具数量过期的旧账，
+  与下载无关，别当成下载改坏了。

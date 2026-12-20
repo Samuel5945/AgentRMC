@@ -845,6 +845,9 @@ int main(int argc, char **argv) {
                 },
                 next);
     });
+    // 9k8 / 9k8b 共用：GET 的包壳长度要和 HEAD 声明的一致。回调是异步回来的，
+    // 只能放外层作用域（static，见 9l 的说明）。
+    static qint64 zipLen = 0;
     // 9k8. 流式 zip 包壳：.exe 在明文 HTTP 下被 Chrome 拦，服务端拼 store zip。
     // 断言的是 zip 结构（PK\x03\x04 开头、EOCD 收尾、内容长度对得上）。
     seq.add([&](std::function<void()> next) {
@@ -871,6 +874,34 @@ int main(int argc, char **argv) {
                     check(resp.contains("Content-Length: " +
                                         QByteArray::number(body.size())),
                           "zip length matches body", resp);
+                    // 包壳实体 Range 不了：带 Range 进来发的是**原始文件**的切片，
+                    // 与这里声明的包壳长度对不上。宣传了 Accept-Ranges，页面就会
+                    // 4 路并行拼出一份偏短的文件，再整个退回浏览器重下一遍
+                    // （进度冲到 75% 归零）。
+                    check(!resp.contains("Accept-Ranges"),
+                          "zip wrap does not advertise ranges", resp);
+                    zipLen = body.size();
+                },
+                next);
+    });
+    // 9k8b. 包壳文件的 HEAD：页面下载前先探活，长度必须是**包壳后**的，且同样
+    // 不宣传 Range——两条头一起决定页面走「单连接 + 按字节报进度」。
+    seq.add([&](std::function<void()> next) {
+        request(app, port,
+                head("/m/file?session=sess-9&project=D%3A%2Fwork%2Fdemo&name=tool.exe",
+                     cookieHeader(token)),
+                [&](const QByteArray &resp) {
+                    const int hdrEnd = resp.indexOf("\r\n\r\n");
+                    check(resp.startsWith("HTTP/1.1 200"), "zip wrap head 200", resp);
+                    check(zipLen > 0 &&
+                              resp.contains("Content-Length: " +
+                                            QByteArray::number(zipLen)),
+                          "zip wrap head reports wrapped size", resp);
+                    check(!resp.contains("Accept-Ranges"),
+                          "zip wrap head does not advertise ranges", resp);
+                    check(hdrEnd >= 0 && resp.size() == hdrEnd + 4,
+                          "zip wrap head has no body",
+                          QByteArray::number(resp.size()));
                 },
                 next);
     });

@@ -5,8 +5,9 @@
 //
 // 用法：
 //   node rc_probe/mobile_page_probe.mjs serve          # 只起假服务（127.0.0.1:4600/m/）
-//   node rc_probe/mobile_page_probe.mjs flow           # 多选/长按/左滑销账/右滑启动的断言
+//   node rc_probe/mobile_page_probe.mjs flow           # 多选/长按/左滑销账/右滑启动/下载进度的断言
 //   node rc_probe/mobile_page_probe.mjs shots [场景…]  # 截图到 rc_probe/mobile_shots/
+//                                                         （dlProgress / dlConnecting = 下载进度浮层）
 //
 // 依赖 playwright-core（Chromium 用本机 ms-playwright 里那份）：
 //   npm i -g playwright-core
@@ -15,6 +16,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { execSync } from 'node:child_process';
@@ -336,6 +338,73 @@ function makeDemoPng(w, h) {
 }
 const PNG_1PX = makeDemoPng(480, 360);
 
+// 下载进度夹具（2026-12-13）：页面自己下的文件（≤256MB）要按字节报进度，
+// 这里给一个「按片慢慢发」的 slow.bin，行为由 DLFIX 的旋钮决定，每条用例自己拨：
+//   size/chunk/every  总大小 / 每片字节 / 每片间隔（ms）
+//   ranges            是否支持 Range 并在 HEAD 里宣传（zip 包壳的实体是 false）
+//   headMs            HEAD 延迟——验「正在连接电脑…」的不定长态
+//   huge              HEAD 谎报一个这么大的 Content-Length（>256MB → 交给浏览器）
+//   get               GET 的状态码（404＝探活时还在、真下的时候没了）
+//   cutAt             第几段（0~3）发到一半把连接掐断——验并行失败后的退路
+// 链接名是 slow.bin，服务端给的名字却是「慢速成片-r03.mp4」：页面必须用后者。
+const DLFIX = {};
+const DLREQ = [];   // slow.bin 收到的每条请求：方法 / Range / 结果 / 时刻
+let DLBUF = Buffer.alloc(0), DLSHA = '';
+function dlFixReset(o) {
+  Object.assign(DLFIX, { on: true, size: 300 * 1024, chunk: 100 * 1024, every: 100,
+    ranges: true, headMs: 0, huge: 0, get: 200, cutAt: -1 }, o);
+  DLREQ.length = 0;
+  DLBUF = Buffer.alloc(DLFIX.size);
+  crypto.randomFillSync(DLBUF);
+  DLSHA = crypto.createHash('sha1').update(DLBUF).digest('hex');
+}
+function serveSlow(req, res) {
+  const head = req.method === 'HEAD', size = DLBUF.length;
+  const m = DLFIX.ranges ? /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || '') : null;
+  const from = m ? +m[1] : 0;
+  const to = m ? Math.min(m[2] ? +m[2] : size - 1, size - 1) : size - 1;
+  const rec = { method: req.method, range: req.headers.range || '', status: head ? 200 : (m ? 206 : DLFIX.get),
+    at: Date.now(), endAt: 0, done: false, aborted: false, cut: false };
+  DLREQ.push(rec);
+  const headers = {
+    'Content-Type': 'application/octet-stream',
+    'Content-Disposition': 'attachment; filename="slow.bin"; filename*=UTF-8\'\'' +
+      encodeURIComponent('慢速成片-r03.mp4'),
+  };
+  const finish = () => { rec.done = true; rec.endAt = Date.now(); };
+  if (head) {
+    setTimeout(() => {
+      finish();
+      res.writeHead(200, { ...headers, 'Content-Length': DLFIX.huge || size,
+        ...(DLFIX.ranges ? { 'Accept-Ranges': 'bytes' } : {}) });
+      res.end();
+    }, DLFIX.headMs);
+    return;
+  }
+  if (DLFIX.get !== 200) {
+    finish();
+    res.writeHead(DLFIX.get, { 'Content-Type': 'application/json' });
+    return res.end('{"ok":false,"error":"file_missing"}');
+  }
+  res.writeHead(m ? 206 : 200, { ...headers, 'Content-Length': to - from + 1,
+    ...(m ? { 'Content-Range': 'bytes ' + from + '-' + to + '/' + size } : {}),
+    ...(DLFIX.ranges ? { 'Accept-Ranges': 'bytes' } : {}) });
+  // 客户端先断（取消 / 并行失败后页面掐掉其余几路）：服务端这边看得到。
+  res.on('close', () => { if (!rec.done && !rec.cut) rec.aborted = true; });
+  let pos = from;
+  const step = DLFIX.chunk || size;
+  const part = Math.floor(from / Math.ceil(size / 4));
+  const timer = setInterval(() => {
+    if (DLFIX.cutAt === part && pos - from >= 2 * step) {
+      clearInterval(timer); rec.cut = true; res.destroy(); return;
+    }
+    const end = Math.min(pos + step, to + 1);
+    res.write(DLBUF.subarray(pos, end));
+    pos = end;
+    if (pos > to) { clearInterval(timer); finish(); res.end(); }
+  }, DLFIX.every);
+}
+
 function startServer() {
   return new Promise((resolve) => {
     const server = http.createServer((req, res) => {
@@ -435,6 +504,7 @@ function startServer() {
         return res.end('DOWNLOAD');
       }
       if (url.pathname === '/m/file') {
+        if (DLFIX.on && url.searchParams.get('name') === 'slow.bin') return serveSlow(req, res);
         // 真实下载契约：文件名/类型由服务端 Content-Disposition 定；
         // 文件不在了回 404 JSON，页面先 HEAD 探活，不该把 404 存成 file.txt。
         // renamed.png 模拟「正文给的路径已失效」（原路径 404，resolve 兜底找到）。
@@ -624,6 +694,34 @@ const SCENES = {
     await page.click('#chatFiles');
     await page.waitForSelector('#chatFilePanel:not([hidden]) .frow');
     await page.waitForTimeout(200);
+  },
+  // 下载进度浮层：停在下到一半，后面再排一个——一行里东西最多的样子。
+  dlProgress: async (page) => {
+    dlFixReset({ size: 40 * 1024 * 1024, chunk: 512 * 1024, every: 150 });   // 每段 20 片 ≈ 3s
+    await page.click('#tabbar .tab[data-tab="1"]');
+    await page.waitForSelector('#sessList .sescard');
+    await page.locator('#sessList .sescard').nth(0).click();
+    await page.waitForSelector('#pchat:not([hidden]) .chatlist .bub');
+    await page.evaluate(() => {
+      const a = document.querySelector('.bubfile');
+      saveFile('/m/file?name=slow.bin', a);
+      saveFile('/m/file?name=slow.bin&n=2');
+    });
+    await page.waitForFunction(
+      () => DL.cur && DL.cur.phase === 'get' && DL.cur.got > 11 * 1024 * 1024, null,
+      { timeout: 10000 });
+  },
+  // 探活慢：停在「正在连接电脑…」的不定长态。
+  dlConnecting: async (page) => {
+    dlFixReset({ size: 300 * 1024, headMs: 8000 });
+    await page.click('#tabbar .tab[data-tab="1"]');
+    await page.waitForSelector('#sessList .sescard');
+    await page.locator('#sessList .sescard').nth(0).click();
+    await page.waitForSelector('#pchat:not([hidden]) .chatlist .bub');
+    await page.evaluate(() => saveFile('/m/file?name=slow.bin'));
+    await page.waitForFunction(
+      () => document.getElementById('dlHud').classList.contains('on'), null, { timeout: 5000 });
+    await page.waitForTimeout(350);
   }
 };
 
@@ -1126,6 +1224,332 @@ async function runFlow() {
   await page.click('#chatFileClose');
   ok(await page.locator('#chatFilePanel').evaluate((el) => el.hidden), '× 能关掉文件面板');
 
+  // —— 下载进度（2026-12-13）——
+  // 页面自己下的文件（≤256MB）按字节报进度：一行浮层 + 细进度条 + 取消，一次
+  // 只下一个、其余排队。以前是「4 路各下完一整段才 toast 一次」，只有
+  // 0/25/50/75 四个台阶。下面按分支各走一遍：单连接 / 探活 / 并行 / 不支持
+  // Range / 交给浏览器 / 中途断流 / GET 才 404 / 取消 / 排队 / 层级。
+  const shaOf = (buf) => crypto.createHash('sha1').update(buf).digest('hex');
+  const slowUrl = (extra) => page.evaluate((x) => fpUrl('slow.bin') + x, extra || '');
+  const hudState = () => page.evaluate(() => {
+    const hud = document.getElementById('dlHud'), bar = document.getElementById('dlBar');
+    const stem = document.querySelector('#dlName i');
+    return {
+      hidden: hud.hidden, on: hud.classList.contains('on'),
+      phase: DL.cur ? DL.cur.phase : '', busy: !!DL.cur, queued: DL.q.length,
+      name: document.getElementById('dlName').textContent,
+      stem: stem ? stem.textContent : document.getElementById('dlName').textContent,
+      tail: stem ? stem.nextSibling.nodeValue : '',
+      stat: document.getElementById('dlStat').textContent,
+      value: bar.value, hasValue: bar.hasAttribute('value'),
+      cancel: !document.getElementById('dlCancel').hidden,
+      say: document.getElementById('dlSay').textContent,
+      toast: document.getElementById('toast').textContent,
+      dling: document.body.classList.contains('dling'),
+    };
+  });
+  const pctOf = (s) => { const m = /^(\d+)%/.exec(s.stat || ''); return m ? +m[1] : NaN; };
+  // 浮层 150ms 才重画一次，采样比它密：只要求不回退 + 台阶够多（旧版只有
+  // 0/25/50/75 四个值）。
+  const climbs = (arr) => arr.every((p, i) => i === 0 || p >= arr[i - 1]);
+  const until = async (pred, ms = 8000) => {
+    const t0 = Date.now(); let s = await hudState();
+    while (!pred(s) && Date.now() - t0 < ms) { await page.waitForTimeout(30); s = await hudState(); }
+    return s;
+  };
+  // 从头采到收尾：浮层每亮一帧记一次，用来验「进度连续上涨」。
+  const watch = async (ms = 15000) => {
+    const out = []; const t0 = Date.now();
+    for (;;) {
+      const s = await hudState(); out.push(s);
+      if (out.length > 3 && !s.busy && s.hidden) break;
+      if (Date.now() - t0 > ms) break;
+      await page.waitForTimeout(40);
+    }
+    return out;
+  };
+  const gets = () => DLREQ.filter((r) => r.method === 'GET');
+  const idle = (s) => !s.busy && s.hidden && !s.dling;
+
+  // a) 小文件单连接：进度按字节连续报，速度 / 剩余时间都在，下完落盘的
+  //    名字取服务端给的，字节完整。
+  {
+    dlFixReset({ size: 2400 * 1024, chunk: 100 * 1024, every: 120 });   // 24 片 ≈ 2.9s
+    const dlP = page.waitForEvent('download', { timeout: 15000 });
+    await page.evaluate((u) => saveFile(u), await slowUrl());
+    const all = await watch();
+    const live = all.filter((s) => s.on && s.phase === 'get');
+    const ps = live.map(pctOf).filter((p) => !isNaN(p));
+    ok(live.length >= 5, '下载期间浮层一直亮着（不是完成时才闪一下）', live.length);
+    ok(new Set(ps).size >= 8 && climbs(ps), '进度按字节连续上涨（不是 25 的台阶）', ps.join(','));
+    ok(ps[0] < 40 && Math.max(...ps) < 100, '进度从低位开始报、没下完不显示 100%', ps.join(','));
+    ok(live.some((s) => /[MK]B\/s/.test(s.stat)), '浮层报速度', live.map((s) => s.stat).join(' | '));
+    ok(live.some((s) => /剩余 \d+ 秒/.test(s.stat)), '浮层报剩余时间', live.map((s) => s.stat).join(' | '));
+    const s0 = live[0];
+    ok(s0.name === '慢速成片-r03.mp4' && s0.stem === '慢速成片-r03' && s0.tail === '.mp4',
+      '文件名用服务端给的，扩展名留在行尾不参与省略', JSON.stringify([s0.name, s0.stem, s0.tail]));
+    ok(s0.hasValue && s0.cancel, '下载中进度条是定长态、「取消」可点', JSON.stringify(s0));
+    ok(live.some((s) => s.value > live[0].value), '进度条的值跟着涨', live.map((s) => s.value).join(','));
+    const dl = await dlP;
+    ok(gets().length === 1 && gets()[0].range === '' && gets()[0].status === 200,
+      '小文件走单连接、不带 Range', JSON.stringify(gets()));
+    ok(dl.suggestedFilename() === '慢速成片-r03.mp4',
+      '落盘文件名来自服务端（Blob 下载也不丢名字）', dl.suggestedFilename());
+    const p = await dl.path();
+    ok(p && shaOf(fs.readFileSync(p)) === DLSHA, '下载字节完整');
+    ok(all.some((s) => s.phase === 'done' && s.stat.includes('已保存到手机')),
+      '下完浮层停在「已保存到手机」', all.map((s) => s.stat).join(' | '));
+    const last = all[all.length - 1];
+    ok(idle(last), '收尾后浮层收起', JSON.stringify(last));
+    ok(last.say === '慢速成片-r03.mp4 已保存到手机', '读屏播报位报「已保存」', last.say);
+  }
+
+  // b) 探活慢：浮层先亮「正在连接电脑…」，进度条是不定长态，这时就能取消。
+  {
+    dlFixReset({ size: 300 * 1024, chunk: 100 * 1024, every: 100, headMs: 800 });
+    const dlP = page.waitForEvent('download', { timeout: 15000 });
+    await page.evaluate((u) => saveFile(u), await slowUrl());
+    const s = await until((x) => x.on, 3000);
+    ok(s.on && s.phase === 'probe' && s.stat === '正在连接电脑…',
+      '探活超过 250ms 就亮浮层说「正在连接电脑…」', JSON.stringify([s.phase, s.stat]));
+    ok(!s.hasValue && s.cancel, '探活中进度条是不定长态、能取消', JSON.stringify(s));
+    const indet = await page.evaluate(() =>
+      getComputedStyle(document.getElementById('dlBar')).getPropertyValue('--dl-anim').trim());
+    ok(indet === 'dl-indet 1.4s linear infinite', '不定长态有滑动段动画（关掉的话 Chromium 里填充宽度归零）', indet);
+    const dl = await dlP;
+    const q = await dl.path();
+    ok(q && shaOf(fs.readFileSync(q)) === DLSHA, '探活慢的文件照样下完整');
+    ok(idle(await until(idle, 5000)), '探活慢：收尾后浮层收起');
+    // 减弱动效：滑动段只放慢、不关。
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    dlFixReset({ size: 200 * 1024, chunk: 100 * 1024, every: 100, headMs: 600 });
+    const dlP2 = page.waitForEvent('download', { timeout: 15000 });
+    await page.evaluate((u) => saveFile(u), await slowUrl());
+    await until((x) => x.on, 3000);   // 不定长态要等浮层画过才成立
+    const slow = await page.evaluate(() =>
+      getComputedStyle(document.getElementById('dlBar')).getPropertyValue('--dl-anim').trim());
+    ok(slow === 'dl-indet 9s linear infinite', '系统开了「减弱动效」：滑动段放慢而不是关掉', slow);
+    await dlP2;
+    await until(idle, 5000);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+  }
+
+  // c) 大文件 4 路并行：四段 Range 刚好铺满整个文件，进度仍按字节连续报。
+  const BIG = 36 * 1024 * 1024, QUARTER = BIG / 4;
+  {
+    dlFixReset({ size: BIG, chunk: 1024 * 1024, every: 100 });   // 每段 9 片 ≈ 0.9s
+    const dlP = page.waitForEvent('download', { timeout: 15000 });
+    await page.evaluate((u) => saveFile(u), await slowUrl());
+    const all = await watch();
+    const dl = await dlP;
+    const g = gets();
+    const want = [0, 1, 2, 3].map((i) => 'bytes=' + i * QUARTER + '-' + (i * QUARTER + QUARTER - 1));
+    ok(g.length === 4 && g.every((r) => r.status === 206 && r.done),
+      '4 路并行：4 条 206 的 Range 请求', JSON.stringify(g.map((r) => [r.range, r.status, r.done])));
+    ok(g.map((r) => r.range).sort().join() === want.sort().join(),
+      '四段刚好铺满整个文件、互不重叠', g.map((r) => r.range).join(' '));
+    const ps = all.filter((s) => s.on && s.phase === 'get').map(pctOf).filter((v) => !isNaN(v));
+    ok(new Set(ps).size >= 4 && climbs(ps), '并行时进度也按字节连续上涨', ps.join(','));
+    const p = await dl.path();
+    ok(p && shaOf(fs.readFileSync(p)) === DLSHA, '并行拼出来的字节完整、顺序正确');
+    ok(idle(await until(idle, 5000)), '并行：收尾后浮层收起');
+  }
+
+  // d) 服务端不宣传 Range（zip 包壳的 .exe 就是这样）→ 单连接、不带 Range。
+  {
+    dlFixReset({ size: BIG, chunk: 3 * 1024 * 1024, every: 120, ranges: false });
+    const dlP = page.waitForEvent('download', { timeout: 15000 });
+    await page.evaluate((u) => saveFile(u), await slowUrl());
+    const all = await watch();
+    const dl = await dlP;
+    const g = gets();
+    ok(g.length === 1 && g[0].range === '' && g[0].status === 200 && g[0].done,
+      '不宣传 Range 就走单连接（不再拼出错位的文件）', JSON.stringify(g));
+    const ps = all.filter((s) => s.on && s.phase === 'get').map(pctOf).filter((v) => !isNaN(v));
+    ok(new Set(ps).size >= 3 && climbs(ps), '单连接的大文件进度照样按字节报', ps.join(','));
+    const p = await dl.path();
+    ok(p && shaOf(fs.readFileSync(p)) === DLSHA, '单连接大文件字节完整');
+    ok(idle(await until(idle, 5000)), '单连接大文件：收尾后浮层收起');
+  }
+
+  // e) 超过 256MB：交给浏览器下载，浮层说明一句，页面不自己下。
+  {
+    dlFixReset({ size: 500 * 1024, huge: 300 * 1024 * 1024 });
+    const dlP = page.waitForEvent('download', { timeout: 15000 });
+    await page.evaluate((u) => saveFile(u), await slowUrl());
+    const all = await watch();
+    await dlP;
+    ok(all.some((s) => s.on && s.stat.includes('文件较大，已交给浏览器下载')),
+      '超过 256MB：浮层说明「已交给浏览器下载」', all.map((s) => s.stat).join(' | '));
+    ok(all.some((s) => s.on && !s.cancel), '交给浏览器后就没有「取消」了（页面掐不断浏览器的下载）');
+    ok(gets().length === 1 && gets()[0].range === '', '页面不自己发 Range 请求', JSON.stringify(gets()));
+    ok(idle(await until(idle, 6000)), '交给浏览器：提示完浮层收起');
+  }
+
+  // f) 并行中途断流：不让用户白等，改用浏览器重下一次；其余几路要掐掉。
+  {
+    dlFixReset({ size: BIG, chunk: 1024 * 1024, every: 100, cutAt: 3 });
+    const dlP = page.waitForEvent('download', { timeout: 15000 });
+    await page.evaluate((u) => saveFile(u), await slowUrl());
+    const all = await watch();
+    const dl = await dlP;
+    ok(all.some((s) => s.on && s.stat.includes('没下成，已改用浏览器下载')),
+      '并行中途断流：浮层说明「已改用浏览器下载」', all.map((s) => s.stat).join(' | '));
+    const ranged = gets().filter((r) => r.range);
+    ok(ranged.length === 4 && ranged.some((r) => r.cut) && ranged.some((r) => r.aborted),
+      '断的那一路之外，其余几路被页面掐掉（服务端看到客户端断开）',
+      JSON.stringify(ranged.map((r) => [r.range, r.cut, r.aborted, r.done])));
+    const plain = gets().filter((r) => !r.range);
+    const p = await dl.path();   // download 事件在开始时就发，path() 才等下完
+    ok(plain.length === 1 && plain[0].done, '退路是浏览器的一次整包下载', JSON.stringify(plain));
+    ok(p && shaOf(fs.readFileSync(p)) === DLSHA, '退回浏览器后下载的字节完整');
+    ok(idle(await until(idle, 6000)), '断流退路：收尾后浮层收起');
+  }
+
+  // g) 探活时还在、真下的时候没了（GET 404）：不触发下载，也不去让浏览器
+  //    再下一次——那会把 404 存成 file.txt（下载契约的老坑）。
+  {
+    dlFixReset({ size: 300 * 1024, get: 404 });
+    let leaked = false;
+    page.once('download', () => { leaked = true; });
+    await page.evaluate((u) => saveFile(u), await slowUrl());
+    const all = await watch(6000);
+    await page.waitForTimeout(500);
+    ok(!leaked, 'GET 才 404：不触发下载（不会落成 file.txt）');
+    ok(all.some((s) => s.toast.includes('取不到这个文件')), 'GET 才 404：页面说「取不到这个文件」',
+      all.map((s) => s.toast).join(' | '));
+    ok(gets().length === 1, 'GET 才 404：不退回浏览器再下一次', gets().length);
+  }
+
+  // h) 取消：连接真的掐断、不落盘；浮层亮着时提示让到它上方。
+  {
+    dlFixReset({ size: 5 * 1024 * 1024, chunk: 100 * 1024, every: 100 });   // ≈ 5s
+    let leaked = false;
+    page.once('download', () => { leaked = true; });
+    await page.evaluate((u) => saveFile(u), await slowUrl());
+    const s = await until((x) => x.on && pctOf(x) >= 8, 6000);
+    ok(s.on && pctOf(s) >= 8 && pctOf(s) < 90, '取消前浮层已经在报进度', s.stat);
+    const geo = await page.evaluate(() => {
+      const t = document.getElementById('toast').getBoundingClientRect();
+      const h = document.getElementById('dlHud').getBoundingClientRect();
+      const c = document.getElementById('dlCancel').getBoundingClientRect();
+      return { toastBottom: t.bottom, hudTop: h.top, hudH: h.height, cw: c.width, ch: c.height };
+    });
+    ok(geo.toastBottom <= geo.hudTop + 0.5, '浮层亮着时提示让到浮层上方、不压文件名', JSON.stringify(geo));
+    ok(geo.cw >= 44 && geo.ch >= 32, '「取消」触控尺寸够（≥44×32）', JSON.stringify(geo));
+    await page.evaluate(() => toast('下载中也能看到这条提示', 2500));
+    const t2 = await page.evaluate(() => {
+      const r = document.getElementById('toast').getBoundingClientRect();
+      const h = document.getElementById('dlHud').getBoundingClientRect();
+      return { bottom: r.bottom, hudTop: h.top, on: document.getElementById('toast').classList.contains('on') };
+    });
+    ok(t2.on && t2.bottom <= t2.hudTop + 0.5, '下载中弹的提示落在浮层上方', JSON.stringify(t2));
+    await page.click('#dlCancel');
+    ok(idle(await until(idle, 3000)), '点「取消」后浮层收起');
+    await page.waitForTimeout(800);
+    ok(!leaked, '取消后不再落盘');
+    ok((await hudState()).toast === '已取消下载', '取消有提示', (await hudState()).toast);
+    ok(gets().length === 1 && gets()[0].aborted && !gets()[0].done,
+      '取消真的把连接掐了（服务端看到客户端断开）', JSON.stringify(gets()));
+  }
+
+  // i) 排队：一次只下一个，浮层仍显示前一个并标出后面还排着几个；同一个
+  //    文件重复点不排两次队；取消后焦点还给触发的文件行。
+  {
+    dlFixReset({ size: 1200 * 1024, chunk: 100 * 1024, every: 120 });   // 每个 ≈ 1.4s
+    const urlA = await slowUrl(), urlB = await slowUrl('&n=2');
+    const dls = [];
+    const onDl = (d) => dls.push(d);
+    page.on('download', onDl);
+    // 用一个真的 <a> 当触发元素：取消 / 下完后焦点要还给它。
+    await page.evaluate((u) => {
+      const a = document.createElement('a'); a.id = 'probeA'; a.href = '/#';
+      document.body.append(a); saveFile(u, a);
+    }, urlA);
+    const a1 = await until((x) => x.on && x.phase === 'get', 4000);
+    await page.evaluate((u) => saveFile(u), urlB);
+    const q1 = await until((x) => x.queued === 1, 2000);
+    ok(q1.queued === 1 && q1.busy && q1.name === '慢速成片-r03.mp4',
+      '同时点两个：后点的排队，浮层仍显示前一个', JSON.stringify(q1));
+    ok(q1.stat.includes('还有 1 个'), '浮层标出后面还排着几个', q1.stat);
+    ok(q1.toast.includes('已排队，前面还有 1 个'), '排队有提示', q1.toast);
+    await page.evaluate((u) => saveFile(u), urlA);
+    const q2 = await hudState();
+    ok(q2.queued === 1, '同一个文件重复点不排两次队', q2.queued);
+    ok(q2.toast.includes('已经在下载了'), '重复点有提示', q2.toast);
+    ok(idle(await until(idle, 20000)), '排队的两个都下完后浮层收起');
+    page.off('download', onDl);
+    ok(dls.length === 2, '排队时两份都落盘了', dls.length);
+    ok(DLREQ.map((r) => r.method).join() === 'HEAD,GET,HEAD,GET',
+      '前一个下完才开始下一个（不抢带宽）', DLREQ.map((r) => r.method).join());
+    // 取消后焦点还给触发下载的那个文件行。
+    dlFixReset({ size: 5 * 1024 * 1024, chunk: 100 * 1024, every: 100 });
+    await page.evaluate((u) => {
+      const a = document.getElementById('probeA'); saveFile(u, a);
+    }, await slowUrl('&n=3'));
+    await until((x) => x.on && x.phase === 'get', 4000);
+    await page.click('#dlCancel');
+    // 取消是异步收尾的（掐连接 → finally → dlHide）：等浮层收起再量焦点。
+    ok(idle(await until(idle, 3000)), '排队用例里的取消也把浮层收起');
+    const focus = await page.evaluate(() => document.activeElement && document.activeElement.id);
+    ok(focus === 'probeA', '取消后焦点还给触发下载的那个文件行', focus);
+  }
+
+  // j) 层级：提示和下载浮层都要压在图片查看器上面——以前从浮层里点「保存到
+  //    手机」，文件已删时那句 toast 被黑底整个盖住，等于没报。
+  {
+    // toast 平时是 pointer-events:none，elementFromPoint 会穿过它：量层级时临时打开。
+    const toastOnTop = (z) => page.evaluate((zz) => {
+      const t = document.getElementById('toast');
+      t.style.zIndex = zz; t.style.pointerEvents = 'auto';
+      const r = t.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      t.style.zIndex = ''; t.style.pointerEvents = '';
+      return !!hit && (t === hit || t.contains(hit));
+    }, z);
+    const hitTop = (sel) => page.evaluate((s) => {
+      const el = document.querySelector(s), r = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return !!hit && (el === hit || el.contains(hit));
+    }, sel);
+    await page.locator('.bubatt.img').first().click();
+    await page.waitForSelector('#imgView:not([hidden])');
+    await page.evaluate(() => toast('查看器里的提示', 3000));
+    ok(await toastOnTop(''), '提示压在图片查看器上面');
+    // 对照：层级临时改回旧值就必须被盖住——证明上面那条断言真的在管这件事。
+    ok(!(await toastOnTop('20')), '对照：提示层级改回 20 就被查看器盖住');
+    // 浮层里的「保存到手机」下的正是查看器那张图：把它的地址换成慢速夹具。
+    dlFixReset({ size: 5 * 1024 * 1024, chunk: 100 * 1024, every: 100 });
+    await page.evaluate((u) => { ivUrl = u; }, await slowUrl());
+    await page.click('#ivSave');
+    const s = await until((x) => x.on && x.phase === 'get', 4000);
+    ok(s.on && await hitTop('#dlHud'), '下载浮层压在图片查看器上面（浮层里保存也看得见进度）');
+    await page.click('#dlCancel');
+    await until(idle, 3000);
+    await page.click('#ivClose');
+    ok(await page.locator('#imgView').evaluate((el) => el.hidden), '关闭后浮层隐藏');
+    DLFIX.on = false;
+  }
+
+  // 无障碍骨架：进度条挂到文件名上、取消有可读名字、播报位是 polite 的 status。
+  {
+    const a11y = await page.evaluate(() => ({
+      labelled: document.getElementById('dlBar').getAttribute('aria-labelledby'),
+      cancel: document.getElementById('dlCancel').getAttribute('aria-label'),
+      live: document.getElementById('dlSay').getAttribute('role'),
+      hiddenFocusable: (() => {
+        document.getElementById('dlHud').hidden = true;
+        const bad = document.querySelectorAll('#dlHud button, #dlHud a, #dlHud [tabindex]').length > 0 &&
+          [...document.querySelectorAll('#dlHud button')].some((b) => b.offsetParent !== null);
+        return bad;
+      })(),
+    }));
+    ok(a11y.labelled === 'dlName', '进度条用文件名做可读名字', a11y.labelled);
+    ok(a11y.cancel === '取消下载', '「取消」有可读名字（带上下文）', a11y.cancel);
+    ok(a11y.live === 'status', '下载结果走 polite 播报位', a11y.live);
+    ok(!a11y.hiddenFocusable, '浮层收起时「取消」不可聚焦');
+  }
+
   // 展形箭头居中（用户 2026-11-19 报「⌄ 太靠下」）：量 caret 与模型名的中心偏差。
   const caretGeo = await page.evaluate(() => {
     const chip = document.querySelector('#chatModelChip');
@@ -1223,6 +1647,21 @@ async function runFlow() {
     return getComputedStyle(document.documentElement).getPropertyValue('--panel').trim();
   });
   ok(/^rgb\(\s*\d+,\s*\d+,\s*\d+\s*\)$/.test(pcheck), '半透明主题下 --panel 合成成实色', pcheck);
+
+  // 十六进制卡片色要按字节读通道。以前下标写成了字符位置：#171d26 → 23,113,29，
+  // dark 主题的上浮面板（含下载进度浮层）整块发绿（2026-12-13 在 dark 截图里撞见）。
+  const hexPanel = await page.evaluate(() => {
+    applyTheme({ 'card.bg': '#171d26', 'card.bg2': '#1d2530', text: '#eef2f7' });
+    return {
+      six: rgbaOf('#171d26'), three: rgbaOf('#abc'), eight: rgbaOf('#11223344'),
+      panel: getComputedStyle(document.documentElement).getPropertyValue('--panel').trim(),
+    };
+  });
+  ok(hexPanel.six.join() === '23,29,38,1' && hexPanel.three.join() === '170,187,204,1' &&
+     hexPanel.eight.join() === '17,34,51,' + (0x44 / 255),
+    'rgbaOf 按字节读十六进制通道（3 / 6 / 8 位）', JSON.stringify(hexPanel));
+  ok(hexPanel.panel === 'rgb(23,29,38)', 'dark 主题（十六进制卡片色）的面板是深蓝灰、不发绿',
+    hexPanel.panel);
 
   console.log(fails ? `\n${fails} 项失败` : '\n全部通过');
   await ctx.close();

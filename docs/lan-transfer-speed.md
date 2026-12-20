@@ -34,6 +34,10 @@
 单段 `bytes=a-b` / `bytes=a-` / `bytes=-n`；越界按 RFC 回 416 + `Content-Range:
 bytes */size`。这是手机端多连接并行下载的地基。
 
+**zip 包壳的实体不宣传 `Accept-Ranges`**（2026-12-13）：带 `Range` 进来时包壳不
+生效，发出去的是原始文件的那一段，长度与 HEAD 声明的包壳长度对不上。以前照样
+宣传，页面 4 路并行拼出一份偏短的文件，只能整个退回浏览器从头再下一遍。
+
 ### 2.3 分片上传改「按偏移直写」
 
 落盘内核抽到 `native/src/core/ChunkUpload.{h,cpp}`（原来是 MainWindow 的私有
@@ -48,9 +52,11 @@ bytes */size`。这是手机端多连接并行下载的地基。
 ### 2.4 其它
 
 - 连接建立时把收发缓冲放大到 1MB（默认约 64KB 是单流吞吐的天花板）。
-- 手机页大文件下载走 **4 路并行 Range**（32MB–256MB 区间），拼 Blob 落盘；
-  失败自动退回单连接。文件名从 HEAD 的 `Content-Disposition` 取（否则 blob
-  下载会丢名字，这是下载契约的老坑）。
+- 手机页下载分工（2026-12-13 调整，进度显示见 `download-contract.md`）：
+  ≤256MB 由页面自己下、进度按字节报；其中 >32MB 且服务端宣传 Range 才走
+  **4 路并行 Range**，其余单连接；>256MB 交给浏览器下载，不把文件整份搬进内存。
+  文件名从 HEAD 的 `Content-Disposition` 取（否则 blob 下载会丢名字，这是下载
+  契约的老坑）。下到一半失败自动退回浏览器下载；GET 回 4xx 则只提示、不重下。
 - 分片上传并发数自适应：4 路起步，首片快则补到 6 路。
 
 ## 3. 实测（回环，同一台机器，256MB）
@@ -96,7 +102,8 @@ Direct API），属于另一条产品线，不是 Web 路线能补的。
 
 | 层 | 位置 | 断言什么 |
 |---|---|---|
-| 流式下载 / HEAD / Range / zip 包壳 | `lanweb_test`（9k4–9k8） | 200 完整性、HEAD 无 body 且长度真实、206 + `Content-Range` + 该区间字节、后缀 Range、越界 416、zip 结构（PK 头 + EOCD + 文件字节） |
+| 流式下载 / HEAD / Range / zip 包壳 | `lanweb_test`（9k4–9k8b） | 200 完整性、HEAD 无 body 且长度真实、206 + `Content-Range` + 该区间字节、后缀 Range、越界 416、zip 结构（PK 头 + EOCD + 文件字节）、包壳实体的 GET / HEAD 不宣传 `Accept-Ranges` |
+| 手机页下载进度 | `rc_probe/mobile_page_probe.mjs flow`（「下载进度」一组） | 按字节连续上涨、速度 / 剩余时间、4 路刚好铺满、不宣传 Range 走单连接、断流退路、取消掐断连接、排队串行 |
 | 分片落盘内核 | `chunk_upload_test`（43 项） | 乱序写、重复写幂等、缺片、大小不符、越界、空文件/空名、超时残局、同名覆盖、`.part` 改名 |
 | 速度 | `AgentRMCLanSpeedTest` | 不作断言（不因机器快慢变红），手动跑改前/改后对比 |
 

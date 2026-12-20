@@ -1731,8 +1731,11 @@ function rgbaOf(v){
   if(m){
     let h=m[1];
     if(h.length===3||h.length===4)h=h.split('').map(c=>c+c).join('');
-    const p=i=>h.length>i?parseInt(h.substr(i,2),16):255;
-    return [p(0),p(1),p(2),h.length===8?p(6)/255:1];
+    // 每个通道两位十六进制，下标是 i*2。以前写成 i（字符位置），#121722 会被
+    // 读成 18,33,23——深色主题的面板底色一直是错的（偏绿），只是足够暗没人
+    // 发现（2026-12-13 在手机页同一段代码的 dark 截图里撞见）。两页同改。
+    const p=i=>h.length>i*2?parseInt(h.substr(i*2,2),16):255;
+    return [p(0),p(1),p(2),p(3)/255];
   }
   m=/^rgba?\(([^)]+)\)$/i.exec(s);
   if(m){

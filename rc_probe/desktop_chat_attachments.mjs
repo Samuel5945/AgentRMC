@@ -273,7 +273,11 @@ const panelCheck = await page.evaluate(() => {
   const box = document.querySelector('#dchatModelPanel');
   const bg = box ? getComputedStyle(box).backgroundColor : '';
   const inline = box ? box.style.background : '';
-  return { frac, byte, white, bg, inline };
+  // 十六进制卡片色：通道要按字节读。以前下标写成了字符位置，经典 dark 的
+  // #121722 被读成 18,33,23——面板底一直偏绿，只是够暗没人发现（2026-12-13）。
+  applyTheme({ 'card.bg': '#121722', 'card.bg2': '#161d2a', text: '#eef2f7' });
+  const hexDark = read();
+  return { frac, byte, white, bg, inline, hexDark };
 });
 check(/^rgb\(\s*\d+,\s*\d+,\s*\d+\s*\)$/.test(panelCheck.frac),
   '半透明小数 alpha → 面板色合成成实色', panelCheck.frac);
@@ -283,6 +287,8 @@ check(panelCheck.byte === 'rgb(8,12,20)',
   '0-255 写法按浏览器语义当不透明原色', panelCheck.byte);
 check(panelCheck.white === 'rgb(255,255,255)',
   '白卡片半透明时合成成白，不被插画主色染成粉紫', panelCheck.white);
+check(panelCheck.hexDark === 'rgb(18,23,34)',
+  '十六进制卡片色按字节读通道：经典 dark 的面板是 rgb(18,23,34)', panelCheck.hexDark);
 check(/^rgb\(/.test(panelCheck.bg) && !/rgba/.test(panelCheck.bg),
   '模型面板背景不含 alpha', panelCheck.bg);
 check(/^rgb\(/.test(panelCheck.inline) && !/rgba/.test(panelCheck.inline),

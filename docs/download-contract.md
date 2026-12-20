@@ -23,20 +23,29 @@
   当分隔符，否则整句话会被当成路径（`rel=卡片层级已经拆好了…截图.png`）。
 - 不允许在别处手拼 `/m/file?…` 字符串。
 
-### 2) 点击下载：只走 `saveFile(url)`
+### 2) 点击下载：只走 `saveFile(url, el)`
 
-`<a href>` 可以直接给人长按复制，但 `onclick` 必须走统一入口：
+`<a href>` 可以直接给人长按复制，但 `onclick` 必须走统一入口（第二个参数是
+触发下载的那个文件行，取消后焦点还给它）：
 
 ```js
-a.onclick = (e) => { e.preventDefault(); saveFile(a.href); };
+a.onclick = (e) => { e.preventDefault(); saveFile(a.href, a); };
 ```
 
-`saveFile()` 先 `HEAD` 探活：
-- 200 → 建一个 `<a download>` 点击，交给浏览器按服务端给的
-  `Content-Disposition` 落盘（流式，不占手机内存）；
-- 404 → 页面 `toast('文件已不在电脑上…')`，**不发起下载**——404 的 body
-  一旦进了下载器，就会变成 `file.txt`；
+`saveFile()` 先 `HEAD` 探活，再按文件大小分流：
+
+- 200 且 `Content-Length` ≤ 256MB、拿得到文件名 → **页面自己下**，进度按字节报
+  （见下文「下载进度浮层」）。文件名从 HEAD 的 `Content-Disposition` 取——
+  Blob 落盘没法再让服务端给名字；
+- 200 但超过 256MB（或没有可用的文件名）→ 交给浏览器：建一个 `<a download>`
+  点击，按服务端给的 `Content-Disposition` 落盘（流式，不占手机内存）；
+- 404 → 只 toast，**不发起下载**——404 的 body 一旦进了下载器，就会变成
+  `file.txt`；
 - 网络失败 → `toast('下载失败：网络不通')`。
+
+**下到一半才失败的退路要分清**：断流 / 长度对不上 → 交给浏览器重下一次
+（不让用户白等）；GET 回 4xx（探活时还在、真下时没了）→ 只 toast，**不许**退回
+浏览器——那正是把 404 存成 `file.txt` 的路。
 
 ### 3) 服务端：`/m/file` 唯一出口 `serveDownload()`
 
@@ -57,14 +66,18 @@ a.onclick = (e) => { e.preventDefault(); saveFile(a.href); };
   最外层处理链退完再 `deleteLater`。**新增会跑嵌套循环的 provider 不需要额外
   处理**（入口统一在 `onReadable`），但别在别的信号里直接起嵌套循环。
 - `.exe/.msi/.apk` 仍在 provider 里包一层 zip（Chrome 明文 HTTP 拦可执行文件）。
+- **zip 包壳的实体不宣传 `Accept-Ranges`**：带 `Range` 进来时包壳不生效，发出去的
+  是**原始文件**的那一段，长度与 HEAD 声明的包壳长度对不上。以前照样宣传，页面
+  4 路并行拼出一份偏短的文件，只能整个退回浏览器从头再下一遍（进度冲到 75% 归零）。
+  所以包壳的 GET / HEAD 都不带这个头，页面走单连接。
 
 ## 回归防线（改下载必须跑这三层）
 
 | 层 | 位置 | 断言什么 |
 |---|---|---|
-| HTTP 契约 | `native/tests/lanweb_test.cpp`（9j/9j2/9k/9k2/9k3、9k9~9k11） | status、Content-Type、`filename*` 中文编码、`Content-Length`、HEAD 无 body、404 是 JSON、404 的原因码（missing / refused） |
+| HTTP 契约 | `native/tests/lanweb_test.cpp`（9j/9j2/9k/9k2/9k3、9k4–9k8b、9k9~9k11） | status、Content-Type、`filename*` 中文编码、`Content-Length`、HEAD 无 body、404 是 JSON、404 的原因码（missing / refused）、流式 / Range / **包壳实体不宣传 Range** |
 | 路径识别 | `native/tests/file_refs_test.cpp`（`AgentRMCFileRefsTest`） | 裸路径 / `file:///` URI / percent 编码 / 中文句读 / 长扩展名优先 / 去重 / 无后缀文件的文件头识别矩阵 |
-| 真浏览器下载 | `rc_probe/mobile_page_probe.mjs flow` | `page.waitForEvent('download')` 拿到的 **suggestedFilename** 与字节；不存在文件 → 只 toast、不触发下载 |
+| 真浏览器下载 | `rc_probe/mobile_page_probe.mjs flow` | `page.waitForEvent('download')` 拿到的 **suggestedFilename** 与字节；不存在文件 → 只 toast、不触发下载；**下载进度**一组（单连接 / 并行 / 不宣传 Range / 交给浏览器 / 中途断流 / GET 才 404 / 取消 / 排队 / 层级 / 无障碍） |
 | 手测冒烟 | 手机 `192.168.x.x:45916/m/` | inbox 文件、工作区产物（含中文名/子目录）、项目外绝对路径、已删除文件、**没有扩展名的产物（如图标包）** |
 
 `lanweb_test` 的用例是**矩阵式**的：换一种来源（inbox / project / abs）、
@@ -146,10 +159,52 @@ WorkBuddy AI 218 处、WorkBuddy 667 处——几乎全是 URI 形态。
 里的「无后缀产物出卡 / `.py` 不出卡 / 下载名补 .zip / 类型不许下时提示准确
 且不触发下载」。
 
+## 下载进度浮层（2026-12-13）
+
+用户：「优化局域网附件下载时的进度显示」。改之前：32–256MB 的文件走 4 路并行，
+某一路**整段下完**才 `toast('下载中 25%')`——只有 0/25/50/75 四个台阶，中间
+toast 还会超时消失；没有速度、剩余时间，也不能取消；32MB 以下和 256MB 以上
+页面里干脆没有进度。
+
+现在：页签上方一条浮层（`#dlHud`），一行放完——文件名、`45% · 8.4MB/s · 剩余 8 秒`、
+取消，下面一根细进度条。
+
+| 文件 | 怎么下 | 进度 |
+|---|---|---|
+| ≤ 32MB | 页面单连接 | 按字节报 |
+| 32MB–256MB，服务端宣传 `Accept-Ranges` | 页面 4 路并行 Range | 按字节报（四路累加） |
+| 32MB–256MB，不宣传 Range（zip 包壳的 exe 等） | 页面单连接 | 按字节报 |
+| > 256MB | 交给浏览器下载 | 浮层说一句「文件较大，已交给浏览器下载」，进度看浏览器的 |
+
+- **进度按字节报**：XHR 的 `onprogress`（`responseType='blob'`）。不用 fetch 流：
+  字节由网络栈直接写进 Blob，不经 JS 手搬一遍——256MB 的文件手搬等于内存里同时
+  放两份。百分比向下取整、封顶 99，没拼完不显示 100%。
+- **速度 / 剩余时间**：速度取最近 ~2.5s 的滑动窗口（只看相邻两次进度的瞬时值会
+  乱跳）；断流时窗口起点停在断流前，速度自然衰减到 0。剩余时间等采样满 1 秒再报。
+- **一次只下一个，其余排队**：4 路已经吃满带宽，几个文件同时下只会让每个都像
+  卡住。浮层仍显示当前这个，行尾标「还有 N 个」；同一个文件重复点不排两次队。
+- **能取消**：掐断连接（服务端看到客户端断开），不落盘；焦点还给触发的文件行。
+  交给浏览器之后没有「取消」——页面掐不断浏览器的下载。
+- **250ms 内下完的不亮浮层**：小文件一点就好，闪一下反而像出错。
+- **层级**：浮层压在页签上方、盖住输入框上半截；亮着时 toast 自动让到它上方。
+  浮层和 toast 的 `z-index` 都要压过图片查看器——以前在查看器里点「保存到手机」，
+  文件已删时那句 toast 被黑底整个盖住，等于没报。
+- **老内核**：荣耀 / 百度浏览器的内核是 Chrome 97。不定长进度条的滑动段用
+  `transform: translateX(%)`，不用 `cqi` / `translate` 属性（97 认不得）；JS 不写
+  `?.` / `??`。
+- **主题色**：浮层底用 `--panel`（实色面板色）。`rgbaOf()` 以前把十六进制通道的
+  下标写成了字符位置（`#171d26` → `23,113,29`），dark 主题下浮层和上浮面板会发绿；
+  手机页与桌面页 `WorkWebView.cpp` 各有一份，**同错同改**。
+
+回归：`mobile_page_probe.mjs flow` 的「下载进度」一组（单连接 / 探活 / 并行 /
+不宣传 Range / 交给浏览器 / 中途断流 / GET 才 404 / 取消 / 排队 / 层级 / 无障碍），
+`lanweb_test` 9k8 / 9k8b（包壳实体不宣传 Range）。截图：`shots dlProgress dlConnecting`。
+
 ## 新增下载入口 checklist
 
-1. 链接由 `fpUrl` 生成，`onclick` 接 `saveFile`。
-2. 服务端不需要新路由；若确需新路由，必须复用 `serveDownload`。
+1. 链接由 `fpUrl` 生成，`onclick` 接 `saveFile(a.href, a)`（带上文件行，取消后焦点有处可还）。
+2. 服务端不需要新路由；若确需新路由，必须复用 `serveDownload`。新路由若另有一套
+   「声明的长度」和「Range 切出来的字节」，**不要**宣传 `Accept-Ranges`。
 3. 在 `lanweb_test` 加一条对应的 HTTP 契约断言；`mobile_page_probe` 若涉及新入口，
    加一条真实 `download` 事件断言。
 4. 手测四种来源各点一次（见上表）。

@@ -396,11 +396,15 @@ target_link_libraries(AgentRMCLanSpeedTest PRIVATE Qt6::Core Qt6::Network)
 target_compile_options(AgentRMCLanSpeedTest PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
 
 # 聊天页记录读取器：jsonl 两记法 / 分页游标 / SQLite 两表 / 缓存失效。
-# 全部用临时库，不碰真实宿主会话库。
+# 断言全部用临时库，不碰真实宿主会话库（另有只读的真实数据冒烟：设
+# AGENTRMC_REAL_DSH=<会话 id>，见 transcript_test.cpp 的 realDshSmoke）。
 add_executable(AgentRMCTranscriptTest
     tests/transcript_test.cpp
     src/core/SessionTranscript.cpp
     src/core/SessionTranscript.h
+    # 冒烟要把宿主给的产物路径过一遍 chatFiles。
+    src/core/FileRefs.cpp
+    src/core/FileRefs.h
     src/core/HostTitles.cpp
     src/core/HostTitles.h
     src/core/SessionCleaner.cpp

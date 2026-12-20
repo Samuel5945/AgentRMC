@@ -1,10 +1,15 @@
 #include "core/FileRefs.h"
 
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QRegularExpression>
 #include <QSet>
 #include <QUrl>
+#include <QVector>
 
 #include <algorithm>
 
@@ -163,12 +168,11 @@ QString decodeFileUriPath(const QString &text) {
     return out;
 }
 
-QStringList mentionedAbsPaths(const QString &text) {
-    if (text.isEmpty()) {
-        return QStringList();
-    }
-    // 扩展名按长度倒序拼进正则：QSet 的遍历顺序是不确定的，若 `doc` 排在 `docx`
-    // 前面，`a.docx` 会先匹配到 `doc`、再被 `(?![A-Za-z0-9])` 拒掉，整条就丢了。
+namespace {
+
+// 白名单扩展名拼进正则的片段：按长度倒序，否则 `doc` 排在 `docx` 前面时
+// `a.docx` 会先匹配到 `doc`、再被 `(?![A-Za-z0-9])` 拒掉，整条就丢了。
+const QString &shareableExtPattern() {
     static const QString extList = [] {
         QStringList exts(kShareableExt.values());
         std::sort(exts.begin(), exts.end(), [](const QString &a, const QString &b) {
@@ -176,27 +180,285 @@ QStringList mentionedAbsPaths(const QString &text) {
         });
         return exts.join(QLatin1Char('|'));
     }();
-    // 两个捕获组：① 不含扩展名的路径 ② 扩展名本身。
-    // 以前只有一个组，`\.(?:ext)` 把扩展名吃在组外，返回的路径就没有 `.hwt` /
-    // `.mp4` —— 后面 shareableExt / resolveMentionedPath 一律按「无后缀」处理，
-    // 于是产物面板里「正文提到的项目外产物」永远是空的（2026-11-25 一并修掉）。
-    static const QRegularExpression re(
-        QStringLiteral("(?:^|[\\s\"'`（(【\\[、，。：:])"
-                       "([A-Za-z]:[\\\\/][^\"'<>|`\\r\\n，。；：、！？)\\]}】》]"
-                       "{0,180})\\.(%1)(?![A-Za-z0-9])")
-            .arg(extList));
-    QStringList out;
+    return extList;
+}
+
+// 路径字符的「硬终点」：空白、引号、尖括号、竖线、中文句读、各种闭括号。
+// 全角「（」「）」**不是**终点——Windows 目录名里常见（「孤峰系列（时钟居中）」），
+// 把它当边界就会从括号中间切出半截路径（2026-12-19 的真凶）。
+const char *const kPathStop = "\"'<>|`，。；：、！？)\\]}】》";
+const char *const kBoundary = "\\s\"'`（(【\\[、，。：:=*>";
+
+// 一段相对路径：至少一个「以 / 结尾的目录段」+ 文件名。全角括号是合法的
+// 目录名字符；「从括号中间切开」的半截在下面按边界字符另外挡。
+const char *const kRelSegments =
+    "(?:[^\\s\"'<>|`/，。；：、！？)\\]}】》]{1,120}/){1,10}"
+    "[^\\s\"'<>|`/，。；：、！？)\\]}】》]{1,120}";
+
+// 统一成绝对路径、'/' 分隔。相对路径用 baseDir 补；baseDir 为空就不认相对路径。
+QString absoluteOf(QString p, const QString &baseDir) {
+    p.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    if (p.isEmpty() || p.startsWith(QLatin1Char('~'))) {
+        return QString();
+    }
+    if (QDir::isAbsolutePath(p)) {
+        return QDir::cleanPath(p);
+    }
+    if (baseDir.isEmpty()) {
+        return QString();
+    }
+    return QDir::cleanPath(QDir(baseDir).filePath(p));
+}
+
+}  // namespace
+
+QStringList mentionedPaths(const QString &text, const QString &baseDir) {
+    if (text.isEmpty()) {
+        return QStringList();
+    }
+    // file:/// 前缀抹掉、percent 解码：之后 URI 与裸路径是同一套规则。
+    QString scan = decodeFileUriPath(text);
+
+    struct Hit {
+        int at = 0;
+        QString path;
+    };
+    QVector<Hit> hits;
     QSet<QString> seen;
-    const QString scan = decodeFileUriPath(text);
-    QRegularExpressionMatchIterator it = re.globalMatch(scan);
-    while (it.hasNext()) {
-        const QRegularExpressionMatch m = it.next();
-        QString p = m.captured(1) + QLatin1Char('.') + m.captured(2);
-        p.replace(QLatin1Char('\\'), QLatin1Char('/'));
-        if (!seen.contains(p)) {
-            seen.insert(p);
-            out.append(p);
+    const auto add = [&](int at, const QString &cand) {
+        const QString abs = absoluteOf(cand, baseDir);
+        if (abs.isEmpty() || seen.contains(abs)) {
+            return;
         }
+        seen.insert(abs);
+        hits.append({at, abs});
+    };
+    // 认过的区间用空格抹掉（保留换行）：后面的规则不会在同一段上再切出半截。
+    const auto blank = [&scan](int from, int to) {
+        for (int i = from; i < to && i < scan.size(); ++i) {
+            if (scan.at(i) != QLatin1Char('\n') && scan.at(i) != QLatin1Char('\r')) {
+                scan[i] = QLatin1Char(' ');
+            }
+        }
+    };
+
+    // ① Markdown 链接的尖括号写法 `[文字](<目标>)`：路径里有空格或括号时宿主
+    //    （DSH）按 CommonMark 这么写。目标整体取出来，不受括号/空格规则干扰。
+    static const QRegularExpression angleRe(
+        QString::fromUtf8(R"(\]\(\s*<([^<>\r\n]+)>)"));
+    {
+        QRegularExpressionMatchIterator it = angleRe.globalMatch(scan);
+        QVector<QPair<int, int>> spans;
+        while (it.hasNext()) {
+            const QRegularExpressionMatch m = it.next();
+            const QString cand = m.captured(1).trimmed();
+            if (shareableExt(cand)) {
+                add(m.capturedStart(1), cand);
+            }
+            spans.append({m.capturedStart(1), m.capturedEnd(1)});
+        }
+        for (const auto &s : spans) {
+            blank(s.first, s.second);
+        }
+    }
+
+    // ② 绝对路径：盘符开头（正/反斜杠都认），允许空格与全/半角括号。
+    static const QRegularExpression absRe = [] {
+        const QString pattern =
+            QStringLiteral("(?:^|[") + QString::fromUtf8(kBoundary) +
+            QStringLiteral("])([A-Za-z]:[\\\\/][^") + QString::fromUtf8(kPathStop) +
+            QStringLiteral("\\r\\n]{0,180})\\.(%1)(?![A-Za-z0-9])");
+        return QRegularExpression(pattern.arg(shareableExtPattern()));
+    }();
+    {
+        QRegularExpressionMatchIterator it = absRe.globalMatch(scan);
+        QVector<QPair<int, int>> spans;
+        while (it.hasNext()) {
+            const QRegularExpressionMatch m = it.next();
+            // 全角闭括号在路径字符里（目录名可以带），落在末尾的不属于路径。
+            QString base = m.captured(1);
+            while (base.endsWith(QChar(u'）')) || base.endsWith(QChar(u'】')) ||
+                   base.endsWith(QChar(u'》')) || base.endsWith(QLatin1Char(' '))) {
+                base.chop(1);
+            }
+            if (!base.isEmpty()) {
+                add(m.capturedStart(1), base + QLatin1Char('.') + m.captured(2));
+            }
+            spans.append({m.capturedStart(1), m.capturedEnd(2)});
+        }
+        for (const auto &s : spans) {
+            blank(s.first, s.second);
+        }
+    }
+
+    // ③ 工作区相对路径（`产物/OS8成品/凝蓝_OS8.hwt`）：要用会话工作目录补成绝对。
+    if (!baseDir.isEmpty()) {
+        static const QRegularExpression relRe = [] {
+            const QString pattern =
+                QStringLiteral("(?:^|[") + QString::fromUtf8(kBoundary) + QStringLiteral("])(")
+                + QString::fromUtf8(kRelSegments) +
+                QStringLiteral(")\\.(%1)(?![A-Za-z0-9])");
+            return QRegularExpression(pattern.arg(shareableExtPattern()));
+        }();
+        QRegularExpressionMatchIterator it = relRe.globalMatch(scan);
+        while (it.hasNext()) {
+            const QRegularExpressionMatch m = it.next();
+            const int start = m.capturedStart(1);
+            QString cand = m.captured(1) + QLatin1Char('.') + m.captured(2);
+            // 边界是左括号、第一段又以右括号收尾 ＝ 从括号中间切出来的半截
+            // （「（时钟居中）/…」），不是路径起点。
+            if (start > 0) {
+                const QChar prev = scan.at(start - 1);
+                const int slash = cand.indexOf(QLatin1Char('/'));
+                const QString firstSeg = cand.left(slash < 0 ? cand.size() : slash);
+                if ((prev == QChar(u'（') && firstSeg.endsWith(QChar(u'）'))) ||
+                    (prev == QLatin1Char('(') && firstSeg.endsWith(QLatin1Char(')')))) {
+                    continue;
+                }
+            }
+            add(start, cand);
+        }
+    }
+
+    std::sort(hits.begin(), hits.end(),
+              [](const Hit &a, const Hit &b) { return a.at < b.at; });
+    QStringList out;
+    for (const Hit &h : hits) {
+        out.append(h.path);
+    }
+    return out;
+}
+
+QStringList mentionedAbsPaths(const QString &text) {
+    return mentionedPaths(text);
+}
+
+QByteArray contentTypeFor(const QString &path) {
+    // 与安卓 libcore MimeUtils 的登记名一致：类型 ↔ 扩展名互相认得，系统才不改名。
+    static const QHash<QString, QByteArray> kMime = {
+        {QStringLiteral("png"), QByteArrayLiteral("image/png")},
+        {QStringLiteral("jpg"), QByteArrayLiteral("image/jpeg")},
+        {QStringLiteral("jpeg"), QByteArrayLiteral("image/jpeg")},
+        {QStringLiteral("gif"), QByteArrayLiteral("image/gif")},
+        {QStringLiteral("webp"), QByteArrayLiteral("image/webp")},
+        {QStringLiteral("bmp"), QByteArrayLiteral("image/bmp")},
+        {QStringLiteral("svg"), QByteArrayLiteral("image/svg+xml")},
+        {QStringLiteral("ico"), QByteArrayLiteral("image/x-icon")},
+        {QStringLiteral("mp4"), QByteArrayLiteral("video/mp4")},
+        {QStringLiteral("mov"), QByteArrayLiteral("video/quicktime")},
+        {QStringLiteral("webm"), QByteArrayLiteral("video/webm")},
+        {QStringLiteral("mkv"), QByteArrayLiteral("video/x-matroska")},
+        {QStringLiteral("mp3"), QByteArrayLiteral("audio/mpeg")},
+        {QStringLiteral("wav"), QByteArrayLiteral("audio/x-wav")},
+        {QStringLiteral("m4a"), QByteArrayLiteral("audio/mp4")},
+        {QStringLiteral("pdf"), QByteArrayLiteral("application/pdf")},
+        {QStringLiteral("txt"), QByteArrayLiteral("text/plain")},
+        {QStringLiteral("md"), QByteArrayLiteral("text/markdown")},
+        {QStringLiteral("doc"), QByteArrayLiteral("application/msword")},
+        {QStringLiteral("xls"),
+         QByteArrayLiteral("application/vnd.ms-excel")},
+        {QStringLiteral("ppt"),
+         QByteArrayLiteral("application/vnd.ms-powerpoint")},
+        {QStringLiteral("docx"),
+         QByteArrayLiteral("application/vnd.openxmlformats-officedocument."
+                           "wordprocessingml.document")},
+        {QStringLiteral("xlsx"),
+         QByteArrayLiteral("application/vnd.openxmlformats-officedocument."
+                           "spreadsheetml.sheet")},
+        {QStringLiteral("pptx"),
+         QByteArrayLiteral("application/vnd.openxmlformats-officedocument."
+                           "presentationml.presentation")},
+        {QStringLiteral("zip"), QByteArrayLiteral("application/zip")},
+        {QStringLiteral("7z"),
+         QByteArrayLiteral("application/x-7z-compressed")},
+        {QStringLiteral("rar"),
+         QByteArrayLiteral("application/x-rar-compressed")},
+        {QStringLiteral("apk"),
+         QByteArrayLiteral("application/vnd.android.package-archive")},
+    };
+    const QString ext = QFileInfo(path).suffix().toLower();
+    const auto it = kMime.constFind(ext);
+    if (it != kMime.constEnd()) {
+        return it.value();
+    }
+    // 系统表里没有的类型（hwt / hap / hsp …）：声明一个查不到对应扩展名的私有
+    // 类型。声明 octet-stream 或 text/plain 会被下载器当成「通用类型」再处理。
+    if (ext.isEmpty() || !ext.at(0).isLetterOrNumber()) {
+        return QByteArrayLiteral("application/octet-stream");
+    }
+    return QByteArrayLiteral("application/x-") + ext.toUtf8();
+}
+
+bool absPathAllowed(const QString &abs) {
+    static const QStringList kDeny = {
+        QStringLiteral("/windows/"),   QStringLiteral("/program files"),
+        QStringLiteral("/programdata/"), QStringLiteral("/appdata/"),
+        QStringLiteral("/system volume information/"),
+        QStringLiteral("/$recycle.bin/")};
+    const QString lower = abs.toLower();
+    for (const QString &d : kDeny) {
+        if (lower.contains(d)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+QJsonArray chatFiles(const QStringList &presented, const QString &text,
+                     const QString &root, const QString &scopeRoot) {
+    QJsonArray out;
+    QSet<QString> seen;
+    QStringList candidates = presented;
+    candidates += mentionedPaths(text, root);
+    // scope=project 的链接在 /m/file 里会按这个目录拼回去（页面带的 project /
+    // 待办卡的项目）。只有它与文件真正所在的目录对得上才出 rel。
+    QString scopeCanon;
+    if (!scopeRoot.isEmpty() && QFileInfo(scopeRoot).isDir()) {
+        scopeCanon =
+            QDir::fromNativeSeparators(QDir(scopeRoot).canonicalPath());
+    }
+    for (const QString &candidate : candidates) {
+        if (out.size() >= 8) {
+            break;
+        }
+        QString p = QDir::fromNativeSeparators(candidate.trimmed());
+        if (p.isEmpty()) {
+            continue;
+        }
+        if (QFileInfo(p).isAbsolute()) {
+            p = QDir::cleanPath(p);
+        } else if (!root.isEmpty()) {
+            p = QDir::cleanPath(QDir(root).filePath(p));
+        } else {
+            continue;  // 相对路径但不知道工作区在哪：不猜
+        }
+        const QFileInfo fi(p);
+        if (!fi.isFile()) {
+            continue;
+        }
+        // canonical：符号链接指向别处的文件，按它真正所在的位置判作用域与禁区。
+        const QString canon =
+            QDir::fromNativeSeparators(fi.canonicalFilePath());
+        if (canon.isEmpty() || !shareableFile(canon)) {
+            continue;
+        }
+        const QString key = canon.toLower();
+        if (seen.contains(key)) {
+            continue;
+        }
+        QJsonObject entry{{QStringLiteral("name"), fi.fileName()},
+                          {QStringLiteral("size"), static_cast<double>(fi.size())}};
+        if (!scopeCanon.isEmpty() &&
+            canon.startsWith(scopeCanon + QLatin1Char('/'), Qt::CaseInsensitive)) {
+            entry.insert(QStringLiteral("rel"), canon.mid(scopeCanon.size() + 1));
+        } else {
+            if (!absPathAllowed(canon)) {
+                continue;
+            }
+            entry.insert(QStringLiteral("abs"), canon);
+        }
+        seen.insert(key);
+        out.append(entry);
     }
     return out;
 }

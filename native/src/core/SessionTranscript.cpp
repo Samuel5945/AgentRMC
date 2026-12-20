@@ -696,7 +696,8 @@ SessionTranscript::Result readJsonl(const QString &home, const QString &sessionI
     }
     // 会话最后一条就是 present_files（后面没有正文了）：挂到最近一条 assistant 上，
     // 别让产物在页面上凭空消失。
-    if (!pendingFiles.isEmpty() && lastAsst >= 0) {        QJsonObject row = full.all.at(lastAsst);
+    if (!pendingFiles.isEmpty() && lastAsst >= 0) {
+        QJsonObject row = full.all.at(lastAsst);
         QJsonArray files = row.value(QStringLiteral("files")).toArray();
         for (const QString &p : pendingFiles) {
             files.append(p);
@@ -1819,6 +1820,28 @@ SessionTranscript::Result readDsh(const QString &root, const QString &sessionId,
     // DSH 的 tool/call ↔ tool/result 配对（结果行的 callId 藏在 message 里）。
     QHash<QString, ToolCallInfo> calls;
     QStringList callOrder;
+    // 会话 header 的 cwd（首行 session 事件）：工作区相对路径的产物要靠它补成绝对，
+    // 也是聊天页 project 的来源（以前 DSH 这一项恒空，相对路径全靠页面自己猜）。
+    QString dshCwd;
+    // present 工具摆出来的产物，等下一句 assistant 消息挂上去（与 jsonl 的
+    // present_files 同一个机制）。
+    QStringList pendingFiles;
+    int lastAsst = -1;
+    const auto collectPresented = [&dshCwd, &pendingFiles](const QJsonArray &files) {
+        for (const QJsonValue &v : files) {
+            QString p = v.toObject().value(QStringLiteral("path")).toString().trimmed();
+            if (p.isEmpty()) {
+                continue;
+            }
+            p.replace(QLatin1Char('\\'), QLatin1Char('/'));
+            if (!QDir::isAbsolutePath(p) && !dshCwd.isEmpty()) {
+                p = QDir::cleanPath(QDir(dshCwd).filePath(p));
+            }
+            if (!pendingFiles.contains(p)) {
+                pendingFiles.append(p);
+            }
+        }
+    };
     const QList<QByteArray> lines = plain.split('\n');
     for (const QByteArray &rawLine : lines) {
         const QByteArray line = rawLine.trimmed();
@@ -1827,12 +1850,43 @@ SessionTranscript::Result readDsh(const QString &root, const QString &sessionId,
         }
         const QJsonObject obj = QJsonDocument::fromJson(line).object();
         const QString type = obj.value(QStringLiteral("type")).toString();
+        // 首行 session 事件：会话工作目录。真实日志里会话头在**顶层**（没有 data
+        // 包一层）；早期夹具是包在 data 里的，两种都认。
+        if (type == QStringLiteral("session")) {
+            dshCwd = obj.value(QStringLiteral("cwd")).toString().trimmed();
+            if (dshCwd.isEmpty()) {
+                dshCwd = obj.value(QStringLiteral("data"))
+                             .toObject()
+                             .value(QStringLiteral("cwd"))
+                             .toString()
+                             .trimmed();
+            }
+            // 路径统一成正斜杠（真实日志给的是反斜杠）：与产物的写法、项目目录
+            // 比对都用同一套。
+            dshCwd.replace(QLatin1Char('\\'), QLatin1Char('/'));
+            if (full.project.isEmpty() && !dshCwd.isEmpty()) {
+                full.project = dshCwd;
+            }
+            continue;
+        }
+        // 产物交付：DSH 的 present 工具会把摆出来的文件单独记一条（绝对路径）。
+        if (type == QStringLiteral("deliverables/presented")) {
+            collectPresented(
+                obj.value(QStringLiteral("data")).toObject().value(QStringLiteral("files")).toArray());
+            continue;
+        }
         // 工具调用：耗时长的那次落一行系统信息（用户 2026-11-19：DSH 闷头跑
         // 工具时页面什么都不显示）。
         if (type == QStringLiteral("tool/call")) {
             const QJsonObject data = obj.value(QStringLiteral("data")).toObject();
             const QString callId = data.value(QStringLiteral("callId")).toString();
             const QString name = data.value(QStringLiteral("name")).toString();
+            // present 的入参（常见工作区相对路径）：日志里没有 deliverables 事件时
+            // 的兜底，有事件时按路径去重。
+            if (name == QLatin1String("present")) {
+                collectPresented(
+                    data.value(QStringLiteral("arguments")).toObject().value(QStringLiteral("files")).toArray());
+            }
             if (!callId.isEmpty() && !name.isEmpty()) {
                 ToolCallInfo info;
                 info.name = name;
@@ -1954,12 +2008,32 @@ SessionTranscript::Result readDsh(const QString &root, const QString &sessionId,
         if (role == QStringLiteral("user") && firstUser.isEmpty()) {
             firstUser = text;
         }
-        full.all.append(QJsonObject{
+        QJsonObject row{
             {QStringLiteral("id"), id},
             {QStringLiteral("role"), role},
             {QStringLiteral("text"), capText(text)},
             {QStringLiteral("at"), at},
-        });
+        };
+        if (role == QLatin1String("assistant") && !pendingFiles.isEmpty()) {
+            row.insert(QStringLiteral("files"),
+                       QJsonArray::fromStringList(pendingFiles));
+            pendingFiles.clear();
+        }
+        full.all.append(row);
+        if (role == QLatin1String("assistant")) {
+            lastAsst = full.all.size() - 1;
+        }
+    }
+    // 会话最后一步就是 present（后面还没有正文）：挂到最近一条 assistant 上，
+    // 别让产物在页面上凭空消失（与 jsonl 分支同款）。
+    if (!pendingFiles.isEmpty() && lastAsst >= 0) {
+        QJsonObject row = full.all.at(lastAsst);
+        QJsonArray files = row.value(QStringLiteral("files")).toArray();
+        for (const QString &p : pendingFiles) {
+            files.append(p);
+        }
+        row.insert(QStringLiteral("files"), files);
+        full.all.replace(lastAsst, row);
     }
     if (full.title.isEmpty() && !firstUser.isEmpty()) {
         full.title = firstUser.simplified();

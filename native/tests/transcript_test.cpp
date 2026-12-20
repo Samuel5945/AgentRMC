@@ -21,6 +21,7 @@
 #include <windows.h>
 #include <cstdio>
 
+#include "core/FileRefs.h"
 #include "core/SessionCleaner.h"
 #include "core/SessionDeleteQueue.h"
 #include "core/SessionTranscript.h"
@@ -52,6 +53,123 @@ void copyBytes(const QString &from, const QString &to) {
     QDir().mkpath(QFileInfo(to).absolutePath());
     QFile::remove(to);
     QFile::copy(from, to);
+}
+
+// 真实数据冒烟（可选，只读本机库）：AGENTRMC_REAL_DSH=<会话 id> 时不跑断言，读
+// 本机 DSH 库里这个会话，按 resolveChatFiles（MainWindow.cpp）同一步骤把产物清单
+// 解析出来打成 JSON（写到当前目录的 real_dsh_smoke.json）。夹具是照真实日志抄的，
+// 抄得对不对只有真会话能回答（2026-12-19）。
+void realDshSmoke(const QString &sessionId) {
+    const SessionTranscript::Result r = SessionTranscript::read(
+        QStringLiteral("DeepSeek Harness.exe"), sessionId, 100, 0);
+    const QString root = r.project.trimmed();
+    QJsonArray withFiles;
+    int msgs = 0;
+    for (const QJsonValue &v : r.messages) {
+        const QJsonObject m = v.toObject();
+        ++msgs;
+        if (m.value(QStringLiteral("role")).toString() !=
+            QLatin1String("assistant")) {
+            continue;
+        }
+        QStringList presented;
+        for (const QJsonValue &f : m.value(QStringLiteral("files")).toArray()) {
+            if (f.isString()) {
+                presented.append(f.toString());
+            }
+        }
+        const QJsonArray files = FileRefs::chatFiles(
+            presented, m.value(QStringLiteral("text")).toString(), root, root);
+        if (files.isEmpty()) {
+            continue;
+        }
+        // 真实文件再过一遍下载出口会算的三样：能不能下、下发名、类型。
+        QJsonArray detail;
+        for (const QJsonValue &f : files) {
+            const QJsonObject o = f.toObject();
+            const QString path =
+                o.contains(QStringLiteral("rel"))
+                    ? root + QLatin1Char('/') +
+                          o.value(QStringLiteral("rel")).toString()
+                    : o.value(QStringLiteral("abs")).toString();
+            const QString name = FileRefs::downloadName(path);
+            detail.append(QJsonObject{
+                {QStringLiteral("entry"), o},
+                {QStringLiteral("shareable"), FileRefs::shareableFile(path)},
+                {QStringLiteral("downloadName"), name},
+                {QStringLiteral("contentType"),
+                 QString::fromLatin1(FileRefs::contentTypeFor(name))},
+            });
+        }
+        withFiles.append(QJsonObject{
+            {QStringLiteral("id"), m.value(QStringLiteral("id"))},
+            {QStringLiteral("raw"), m.value(QStringLiteral("files"))},
+            {QStringLiteral("files"), detail}});
+    }
+    const QJsonObject out{
+        {QStringLiteral("supported"), r.supported},
+        {QStringLiteral("error"), r.error},
+        {QStringLiteral("project"), r.project},
+        {QStringLiteral("messages"), msgs},
+        {QStringLiteral("total"), r.total},
+        {QStringLiteral("withFiles"), withFiles},
+    };
+    const QByteArray json = QJsonDocument(out).toJson(QJsonDocument::Indented);
+    QFile sink(QStringLiteral("real_dsh_smoke.json"));
+    sink.open(QIODevice::WriteOnly);
+    sink.write(json);
+    std::printf("%d messages, %d with files, total %d\n", msgs,
+                static_cast<int>(withFiles.size()), r.total);
+}
+
+// 真实数据全量扫（可选，只读本机库）：AGENTRMC_REAL_SWEEP=<out.json> 时把本机
+// 所有宿主最近会话里的 assistant 正文导出成 JSON 字符串数组（去重）。给「提取器
+// 改动前后对比」用：新旧 FileRefs 各跑一遍，看有没有哪种写法从「认得」变成
+// 「不认」——只验这次报的那个宿主，就是「修好一个、坏掉另一个」的来路。
+void realSweep(const QString &outPath) {
+    const QStringList exes{
+        QStringLiteral("WorkBuddy.exe"),   QStringLiteral("WorkBuddyAI.exe"),
+        QStringLiteral("Qoder.exe"),       QStringLiteral("Qoder CN.exe"),
+        QStringLiteral("ZCode.exe"),       QStringLiteral("OpenSquilla.exe"),
+        QStringLiteral("DeepSeek Harness.exe"),
+    };
+    QJsonArray texts;
+    QJsonArray perHost;
+    QSet<QString> seen;
+    for (const QString &exe : exes) {
+        const QVector<SessionTranscript::SessionInfo> list =
+            SessionTranscript::listSessions(exe, 80);
+        int n = 0;
+        for (const SessionTranscript::SessionInfo &s : list) {
+            const SessionTranscript::Result r =
+                SessionTranscript::read(exe, s.id, 100, 0);
+            for (const QJsonValue &v : r.messages) {
+                const QJsonObject m = v.toObject();
+                const QString text = m.value(QStringLiteral("text")).toString();
+                if (m.value(QStringLiteral("role")).toString() !=
+                        QLatin1String("assistant") ||
+                    text.trimmed().isEmpty() || seen.contains(text)) {
+                    continue;
+                }
+                seen.insert(text);
+                texts.append(text);
+                ++n;
+            }
+        }
+        perHost.append(QJsonObject{{QStringLiteral("exe"), exe},
+                                   {QStringLiteral("sessions"), list.size()},
+                                   {QStringLiteral("texts"), n}});
+    }
+    QFile sink(outPath);
+    sink.open(QIODevice::WriteOnly);
+    sink.write(QJsonDocument(texts).toJson(QJsonDocument::Compact));
+    std::printf("%d texts\n", static_cast<int>(texts.size()));
+    for (const QJsonValue &h : perHost) {
+        const QJsonObject o = h.toObject();
+        std::printf("  %d sessions, %d texts\n",
+                    o.value(QStringLiteral("sessions")).toInt(),
+                    o.value(QStringLiteral("texts")).toInt());
+    }
 }
 
 QString wbLine(const QString &id, const QString &role, const QString &text,
@@ -95,6 +213,17 @@ QString qoderLine(const QString &uuid, const QString &type, const QString &text,
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    // 可选的真实数据冒烟（见 realDshSmoke）：设了环境变量就只做这一件事。
+    const QByteArray realDsh = qgetenv("AGENTRMC_REAL_DSH");
+    if (!realDsh.isEmpty()) {
+        realDshSmoke(QString::fromUtf8(realDsh));
+        return 0;
+    }
+    const QByteArray realSweepEnv = qgetenv("AGENTRMC_REAL_SWEEP");
+    if (!realSweepEnv.isEmpty()) {
+        realSweep(QString::fromUtf8(realSweepEnv));
+        return 0;
+    }
     // 单任务会话的宿主临时工作区（日期目录等）必须认成「未分类任务」，
     // 真实仓库不能误判——否则派发页会把单任务拆成一串按日期的分组。
     {
@@ -1115,6 +1244,8 @@ int main(int argc, char **argv) {
                                 dRoot);
     check(r.supported, "dsh supported");
     check(r.title == QStringLiteral("DSH 测试标题"), "dsh title from session/title");
+    // 会话头里的 cwd 就是聊天页的 project（以前 DSH 这一项恒空）。
+    check(r.project == QStringLiteral("D:/x"), "dsh project from session header cwd");
     check(r.messages.size() == 4, "dsh 4 msgs (reasoning+tool-only+sys-inject filtered)");
     {
         bool hasSysInject = false;
@@ -1169,6 +1300,50 @@ int main(int argc, char **argv) {
           "dsh newest after append (multi-frame)");
     check(r.model == QStringLiteral("tr/glm-5.3-flash"),
           "dsh model survives frame append (still latest selection)");
+
+    // ---- DSH：产物交付（2026-12-19 用户：DSH 的附件取不到）----
+    // fixture 由 rc_probe/gen_dsh_present_fixture.py 预生成，形状照本机真实会话抄：
+    // 会话头在顶层、present 的入参是工作区相对路径、deliverables/presented 给
+    // 绝对路径（反斜杠）、目录名带全角括号。以前 DSH 这两样都没接：产物只能靠
+    // 页面正则去正文里碰，碰不准就是一张点了必 404 的卡。
+    {
+        const QString pRoot = temp.filePath("dsh-present");
+        const QString pSid =
+            QStringLiteral("session-7a53ae51-836b-4ed3-b4c6-84892bf2f317");
+        const QString pFile = pRoot + QStringLiteral("/sessions/slug-p/") + pSid +
+                              QStringLiteral("/session.v4.jsonl.zstd");
+        copyBytes(fixture + QStringLiteral("/dsh_present.zstd"), pFile);
+        const SessionTranscript::Result p = SessionTranscript::read(
+            QStringLiteral("DeepSeek Harness.exe"), pSid, 50, 0, pRoot);
+        check(p.supported, "dsh present: supported");
+        check(p.project == QString::fromUtf8("D:/githubrepos/一镜到底主题构建器"),
+              "dsh present: project is the session header cwd (backslashes normalized)");
+        // 对话 5 条：u1 a1 u2 a2 u3（工具行不足 2s，不出系统行）。
+        check(p.messages.size() == 5, "dsh present: 5 messages");
+        const QString sub = QString::fromUtf8(
+            "D:/githubrepos/一镜到底主题构建器/产物/孤峰系列（时钟居中）/孤峰3D/"
+            "宣传片/双版制作脚本");
+        const auto filesOf = [&p](int i) {
+            QStringList out;
+            const QJsonArray files =
+                p.messages.at(i).toObject().value(QStringLiteral("files")).toArray();
+            for (const QJsonValue &v : files) {
+                out.append(v.toString());
+            }
+            return out;
+        };
+        check(filesOf(1) == QStringList{sub + QString::fromUtf8("/预览/横屏B站版_预览接触表.jpg"),
+                                        sub + QString::fromUtf8("/预览/录屏段_横屏_1080p.mp4")},
+              "dsh present: delivered files attached to the next assistant message");
+        check(filesOf(0).isEmpty() && filesOf(2).isEmpty() && filesOf(4).isEmpty(),
+              "dsh present: user messages carry no files");
+        // 会话最后一步就是 present（后面还没有正文）：挂到最近一条 assistant 上，
+        // 与它自己那一轮的产物合在一起、不重复。
+        check(filesOf(3) == QStringList{
+                  sub + QString::fromUtf8("/成片/孤峰3D_宣传片_横屏B站版_1920x1080.mp4"),
+                  sub + QString::fromUtf8("/封面/cover_gufeng_daynight_bili_16x9_1920x1080_r02.jpg")},
+              "dsh present: trailing deliverables attached to the last assistant message");
+    }
 
     // ---- DSH 会话目录：分组用原始项目（identity.cwd），不是当前工作目录 ----
     // 用户 2026-11-22 手机截图：Agentrmc 的会话 /cd 进 native\build\Release 后，

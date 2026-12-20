@@ -19,9 +19,9 @@
 - 只要给了 `name/rel/abs` 任一，路由必须是 `/m/file`（列表是 `/m/files`）。
   `abs` 曾漏在这个判断外，项目外产物被拼成 `/m/files?...&scope=abs` → 404，
   页面报「文件不在」但文件就在桌面上（2026-11-20 用户实测）。
-- 路径从正文里抠出来时：只认路径字符。中文句读（`，。；：、！？`）**必须**
-  当分隔符，否则整句话会被当成路径（`rel=卡片层级已经拆好了…截图.png`）。
 - 不允许在别处手拼 `/m/file?…` 字符串。
+- **页面不解析正文里的路径**：产物清单由服务端放在 `m.files` 里（见「产物清单只有
+  一个提取器」）。`rel` / `abs` 原样交给 `fpUrl`，不要在页面里再加工。
 
 ### 2) 点击下载：只走 `saveFile(url, el)`
 
@@ -52,7 +52,8 @@ a.onclick = (e) => { e.preventDefault(); saveFile(a.href, a); };
 - GET 与 HEAD 同路由；HEAD 只回头（同 `Content-Length`/同 disposition），不返 body。
 - 文件名只取**解析后的真实文件**（`Download.name`），不信页面传的 rel/name。
 - 头：`Content-Disposition: attachment; filename="<ascii 兜底>"; filename*=UTF-8''<percent>`
-  + `Content-Type`（按扩展名，缺省 `application/octet-stream`）
+  + `Content-Type`（由 `FileRefs::contentTypeFor(下载名)` 定，规则见「扩展名在
+  系统表里查不到的文件」——**不许**随手声明 `application/octet-stream`）
   + `X-Content-Type-Options: nosniff` + `Content-Length` + `Cache-Control: no-store`。
 - 失败：`404` + `application/json` + `{"ok":false,"error":"file_missing"}`。
   **不允许**空 body 的 404（那正是 `file.txt` 的来源）。
@@ -76,9 +77,10 @@ a.onclick = (e) => { e.preventDefault(); saveFile(a.href, a); };
 | 层 | 位置 | 断言什么 |
 |---|---|---|
 | HTTP 契约 | `native/tests/lanweb_test.cpp`（9j/9j2/9k/9k2/9k3、9k4–9k8b、9k9~9k11） | status、Content-Type、`filename*` 中文编码、`Content-Length`、HEAD 无 body、404 是 JSON、404 的原因码（missing / refused）、流式 / Range / **包壳实体不宣传 Range** |
-| 路径识别 | `native/tests/file_refs_test.cpp`（`AgentRMCFileRefsTest`） | 裸路径 / `file:///` URI / percent 编码 / 中文句读 / 长扩展名优先 / 去重 / 无后缀文件的文件头识别矩阵 |
-| 真浏览器下载 | `rc_probe/mobile_page_probe.mjs flow` | `page.waitForEvent('download')` 拿到的 **suggestedFilename** 与字节；不存在文件 → 只 toast、不触发下载；**下载进度**一组（单连接 / 并行 / 不宣传 Range / 交给浏览器 / 中途断流 / GET 才 404 / 取消 / 排队 / 层级 / 无障碍） |
-| 手测冒烟 | 手机 `192.168.x.x:45916/m/` | inbox 文件、工作区产物（含中文名/子目录）、项目外绝对路径、已删除文件、**没有扩展名的产物（如图标包）** |
+| 路径识别 + 清单合成 | `native/tests/file_refs_test.cpp`（`AgentRMCFileRefsTest`） | **所有宿主的链接写法矩阵**（裸路径 / `file:///` URI / percent 编码 / CommonMark 尖括号目标 / 工作区相对路径 / 中文句读 / 全角括号 / 长扩展名优先 / 去重）；`chatFiles` 的合成（宿主清单在前、逐个核实磁盘、rel / abs 作用域、8 条上限）；`contentTypeFor`；无后缀文件的文件头识别矩阵 |
+| 会话投影 | `native/tests/transcript_test.cpp`（`AgentRMCTranscriptTest`） | 宿主「摆出来的文件」挂到下一条 assistant、`project` 取会话头 cwd（DSH 夹具 `dsh_present.zstd`，照真实日志的形状） |
+| 真浏览器下载 | `rc_probe/mobile_page_probe.mjs flow` | 服务端清单渲染成文件条（rel / abs 两种作用域）；`page.waitForEvent('download')` 拿到的 **suggestedFilename** 与字节；不存在文件 → 只 toast、不触发下载；**下载进度**一组（单连接 / 探活 / 并行 / 不宣传 Range / 交给浏览器 / 中途断流 / GET 才 404 / 取消 / 排队 / 层级 / 无障碍） |
+| 手测冒烟 | 手机 `192.168.x.x:45916/m/` | inbox 文件、工作区产物（含中文名/子目录）、项目外绝对路径、已删除文件、**没有扩展名的产物（如图标包）**、**系统表里没有的扩展名（如 .hwt）** |
 
 `lanweb_test` 的用例是**矩阵式**的：换一种来源（inbox / project / abs）、
 换一种名字（中文、空格、带 1.4.7 这种点号）都加一条，而不是只补眼前那一例。
@@ -97,35 +99,69 @@ a.onclick = (e) => { e.preventDefault(); saveFile(a.href, a); };
 探针断言：`rc_probe/mobile_page_probe.mjs flow` 里的「点图片不会触发下载 /
 弹出查看浮层 / 浮层里保存走同一下载契约 / 关闭后浮层隐藏」。
 
-## 正文里的产物路径：两种写法都要认（2026-11-25）
+## 产物清单只有一个提取器：页面不许认路径（2026-12-19）
 
-Agent 回复里给产物链接有两种写法，**不是只有裸路径**：
+用户：「为何老是优化了一个 Agent 的附件下载，另一个 Agent 的附件就又不行了，
+DSH 的附件下载取不到，Qoder 里的 hwt 下载又会自动加 txt 后缀，架构有问题」。
+
+**起因（架构）**：「哪些文件是产物」这件事以前有三套规则各管一段——手机页气泡里
+一套 JS 正则（`msgFiles` / `MSG_FILE_RE` / `dlExtOk`）、电脑文件面板另一套、宿主
+`present_files` 的结果又各认各的。每个宿主写链接的习惯都不同，修好一种写法就砸中
+另一种。这次砸中的是 DSH：它的目录名带全角括号（`孤峰系列（时钟居中）`），正文按
+CommonMark 把链接目标写成 `[x](<D:/…（…）/x.mp4>)`；页面正则把 `（` 当边界、又
+不认 `<`，切出半截路径 `时钟居中）/孤峰3D/…` → 卡片在、点了必 404（LAN trace
+实锤）。另外 `readDsh` 根本没读 `deliverables/presented`，`project` 恒空，工作区
+相对路径的产物连补全都补不了。
+
+**现在的分工**（只有一处认路径）：
+
+| 层 | 做什么 | 在哪 |
+|---|---|---|
+| 会话投影 | 把宿主「摆出来的文件」原样挂到下一条 assistant 消息的 `files`（字符串数组）：jsonl 宿主读 `present_files`，DSH 读 `deliverables/presented` 事件 + `present` 工具入参（相对路径按会话 `cwd` 补全）；DSH 的 `project` 取会话头 `cwd` | `core/SessionTranscript.cpp` |
+| 清单合成 | `FileRefs::chatFiles(presented, text, root, scopeRoot)`：presented 在前、正文提到的补在后，**逐个到磁盘核实**（存在、类型可下、不在禁区），工作区内的出 `rel`、项目外的出 `abs`，按真实路径去重，最多 8 条 | `core/FileRefs.cpp`；`MainWindow.cpp` 的 `resolveChatFiles`（聊天页与 LAN `/m/session` 共用） |
+| 正文提取 | `FileRefs::mentionedPaths(text, baseDir)`：`file:///` URI（percent 解码）、CommonMark 尖括号目标 `<…>`、裸绝对路径、工作区相对路径（**给了 baseDir 才认**）。中文句读是分隔符，全角括号是路径字符 | `core/FileRefs.cpp` |
+| 手机页 | 只渲染 `m.files`（`{name,size,rel}` 或 `{name,size,abs}`）：`rel` 拼 `fpUrl(null, rel)`，`abs` 拼 `fpUrl(null, null, abs)`。**不碰正文** | `core/LanWebServer.cpp` 的 `bubble()` |
+
+`/m/session` 下发的 `project` 就是合成清单时用的根目录——页面拼 `scope=project`
+链接时原样带回，两边不会各算各的。解析不出来的文件（不存在 / 类型不许下 /
+禁区）不进清单，所以气泡里没有「点了才知道取不到」的卡。
+
+**规矩**：
+
+1. **新宿主、新链接写法 = 给 `mentionedPaths` 加一条规则 + 一份照真实日志抄的
+   夹具**（`file_refs_test.cpp` 的写法矩阵、`transcript_test.cpp` 的宿主夹具）。
+   不许在页面 JS 里加正则，也不许在别处再写第二个提取器。
+2. 夹具用**真实形状**（真机日志里的一段，含全角括号、percent 编码这类细节），
+   不要手编一个「看起来像」的。DSH 的那份由 `rc_probe/gen_dsh_present_fixture.py`
+   生成到 `native/tests/fixtures/dsh_present.zstd`。
+3. 改了提取器要把**所有宿主**的写法跑一遍，不能只验这次报的那个。可执行形式：
+   `python rc_probe/filerefs_sweep.py`——把本机 7 个宿主最近会话的 assistant 正文
+   导出来（只读），用「改动前的 FileRefs」和「改动后的」各提一遍，逐条对比。
+   **回退（旧认得、新不认）必须为 0**，否则退出码 1；新增的逐条看是不是真路径。
+   （2026-12-19 那次：9707 条正文，回退 0、新增 13——新增的全是 DSH 的尖括号
+   链接和带空格的路径。）
+4. 单个会话核对：`AgentRMCTranscriptTest` 设 `AGENTRMC_REAL_DSH=<会话 id>`，读本机
+   DSH 库里这个会话，把 project 与每条 assistant 解析后的产物清单打成 JSON
+   （夹具是照真实日志抄的，抄得对不对只有真会话能回答）。
+
+写法矩阵（谁在用哪种写法；`AgentRMCFileRefsTest` 每种都有断言）：
 
 | 写法 | 例子 | 谁在用 |
 |---|---|---|
+| 宿主清单 | `present_files`（Qoder / WorkBuddy）、`deliverables/presented` + `present` 入参（DSH） | 最可靠：排在清单最前 |
 | 裸绝对路径 | `D:/ld-bili/out/x.mp4` | 早期回复、正文顺口提到 |
-| `file:///` URI | `[成片](file:///D:/ld-bili/out/x.mp4)`<br>`![封面](file:///D:/…/x.jpg)` | **Qoder / WorkBuddy 的绝大多数产物** |
+| `file:///` URI | `[成片](file:///D:/ld-bili/out/x.mp4)`，中文常是 percent 编码（`%E5%BF%AB…`），要先解码 | Qoder / WorkBuddy 的绝大多数产物（2026-11-25 扫全库：Qoder 国际版 1005 处、Qoder CN 1289 处、WorkBuddy AI 218 处、WorkBuddy 667 处） |
+| CommonMark 尖括号目标 | `[x](<D:/…（时钟居中）/x.mp4>)`——路径含空格或括号时渲染器这么写 | **DSH** |
+| 工作区相对路径 | `` `产物/OS8成品/凝蓝_OS8.hwt` `` | WorkBuddy AI（要会话 cwd 才认） |
 
-本机实测（2026-11-25 扫全库）：Qoder 国际版 1005 处、Qoder CN 1289 处、
-WorkBuddy AI 218 处、WorkBuddy 667 处——几乎全是 URI 形态。
-
-- 只认裸路径时，`file:///` 里盘符前面是 `/`，不在「边界字符」集合里，
-  **一条都提不出来**：手机上既没有「下载到手机」文件条、产物面板里也看不到
-  这些文件（用户 2026-11-25 报「rmc 里 Qoder 会话不显示文件下载到手机」）。
-- URI 里的中文常常是 percent 编码（`%E5%BF%AB…`），**必须先解码**再当路径用，
-  否则拼出来的路径在磁盘上不存在。
-- 统一实现在 `native/src/core/FileRefs.cpp`（`decodeFileUriPath` /
-  `mentionedAbsPaths` / `shareableExt`），手机页 `msgFiles()` 是同一套口径的
-  JS 版本；**改一处必须改另一处**。
 - 扩展名白名单仍然只放产物类：`.json` 这类配置/数据文件**故意不下**，
   别为了「看起来能下」放宽它。
 
-修复前用同一批真实会话对比：旧提取器 10 个文件，新提取器 416 个
-（其中 240 个确实存在于磁盘上）。
-
-回归：`AgentRMCFileRefsTest`（写法矩阵离线单测）+ `mobile_page_probe.mjs flow`
-里的「file:/// URI 的产物也渲染成文件条 / 卡片名带扩展名 / percent 解码 /
-走 scope=abs」四条断言。
+回归：`AgentRMCFileRefsTest`（写法矩阵 + 清单合成）、`AgentRMCTranscriptTest`
+（DSH 夹具：deliverables 挂到下一条 assistant、末尾没正文的挂到最近一条、
+`project` 取会话头 cwd）、`mobile_page_probe.mjs flow` 里的「产物文件条 /
+项目外产物走 scope=abs / 同一产物只出一张卡」——探针的假服务直接给合成后的
+`files` 对象，所以它验的是渲染与链接，**不是**路径识别。
 
 ## 没有扩展名的产物：按文件头认（2026-12-12）
 
@@ -144,7 +180,7 @@ WorkBuddy AI 218 处、WorkBuddy 667 处——几乎全是 URI 形态。
 |---|---|
 | 类型识别 | `FileRefs::sniffedExt`：**名字不带点**的文件才读前 12 字节认类型（zip / png / jpg / gif / webp / pdf / mp4·mov·m4a / mp3 / wav / ico / 7z / rar）。名字带点的一律不看内容——`x.py` 塞个 zip 照样不许下，`.env` 这类点文件也不走文件头 |
 | 服务端 | 磁盘上真实文件的闸门用 `FileRefs::shareableFile`（白名单扩展名 **或** 文件头认得出），`/m/file` 的 project / abs 两个作用域、`/m/file/resolve`、产物面板扫描同一口径。下发名用 `FileRefs::downloadName`：`icons-OS11边缘折射` → `icons-OS11边缘折射.zip`，MIME 也按补上的扩展名给 |
-| 手机页 | `dlExtOk`：白名单扩展名出卡；**没有扩展名也出卡**（能不能下交给服务端看文件头）；有扩展名但不在白名单的不出卡 |
+| 手机页 | 不判断类型（`dlExtOk` 已删，2026-12-19）：服务端清单里有的就出卡；`.py`、认不出类型的无后缀文件在合成清单时就被挡在外面，根本不出卡 |
 
 - **文本一律不认**：无后缀的文本里有私钥（`id_rsa`）、配置、源码。bmp / exe
   也不认（`BM`、`MZ` 只有两个字节，太容易撞）。认不出就当「不许下」。
@@ -156,8 +192,45 @@ WorkBuddy AI 218 处、WorkBuddy 667 处——几乎全是 URI 形态。
 
 回归：`AgentRMCFileRefsTest`（文件头矩阵 + 命名/点文件/文本的拒绝面）、
 `lanweb_test` 9k9~9k11（404 原因码与应答头）、`mobile_page_probe.mjs flow`
-里的「无后缀产物出卡 / `.py` 不出卡 / 下载名补 .zip / 类型不许下时提示准确
-且不触发下载」。
+里的「无后缀产物出卡 / 不可下类型服务端不列 / 下载名补 .zip / 类型不许下时
+提示准确且不触发下载」。
+
+## 扩展名在系统表里查不到的文件：类型要自洽（2026-12-19）
+
+用户报「Qoder 里的 hwt 下载又会自动加 txt 后缀」。服务端这边名字、长度、字节
+一直是对的（`Content-Disposition` 里就是 `x.hwt`），改名发生在**手机的下载器**里：
+
+- Chromium 内核（桌面 / `net/base/filename_util_internal.cc`）不动已有的扩展名。
+- 安卓的下载管理器（AOSP `DownloadProvider` 的 `Helpers`）会把「系统 MIME 表里
+  查不到的扩展名」换成**声明的 MIME 类型**对应的扩展名；Chrome 安卓版还会先把
+  `text/plain`、`application/octet-stream`、空类型当「通用类型」改写一遍
+  （`ChromeDownloadDelegate.remapGenericMimeType`，crbug 40215158）。`.hwt` 在
+  系统表里没有登记，服务端声明的又是通用的 `application/octet-stream` → 落盘成
+  `x.txt`（或 `.bin`）。
+- **只有声明的类型在系统表里查不到对应扩展名时，下载器才留着原扩展名。**
+
+所以 `Content-Type` 由 `FileRefs::contentTypeFor(下载名)` 定，三条规则：
+
+| 情况 | 类型 |
+|---|---|
+| 表里有的（png / mp4 / zip / docx …） | 与安卓 libcore `mime.types` **登记名一致**的真实类型 |
+| 表里没有的扩展名（hwt / hap / hsp / 各种主题包 …） | `application/x-<ext>`（私有类型，系统表查不到扩展名 → 不改名） |
+| 没有扩展名 | `application/octet-stream`（这类文件的下载名已按文件头补过扩展名，基本走不到） |
+
+- 表里的登记名不能随手写：`.wav` 是 `audio/x-wav`、`.ico` 是 `image/x-icon`
+  这样「系统表里互相认得」才不会被改名；加新类型时对着 libcore 的 `mime.types` 抄。
+- **页面自己下的那份也要带同一个类型**：Blob 的类型就是浏览器看到的响应类型。
+  4 路并行拼出来的 `new Blob(bufs)` 默认是空类型（＝通用类型），所以 `dlRun`
+  把 HEAD 的 `Content-Type` 记在 `job.mime` 上，单连接（XHR 的 blob 自带）和并行
+  （显式传）两条路都带上。
+- zip 包壳（exe / msi / apk）照旧声明 `application/zip`。
+- **改名发生在手机系统的下载器里，本机没法自动验证**：改这块时必须在真机上拿
+  `.hwt`（或别的系统表里没有的扩展名）实下一次，看落盘名。
+
+回归：`AgentRMCFileRefsTest` 的 `contentTypeFor` 矩阵（表内类型 / 私有类型 /
+无扩展名）。调用点在 `MainWindow::downloadFromDisk`，而 `lanweb_test` 用的是假
+provider、**覆盖不到**这条映射——装机后用真服务对一份 `.hwt` 发 HEAD，看
+`Content-Type` 是不是 `application/x-hwt`。
 
 ## 下载进度浮层（2026-12-13）
 

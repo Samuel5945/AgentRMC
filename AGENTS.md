@@ -166,14 +166,31 @@
 
 ## 手机下载契约（/m/file）
 
-- 同类问题已反复三次（产物下载变成 `file.txt`、名字丢扩展名、中文乱码），
-  **不再按入口逐个救火**。完整契约与回归矩阵见 `docs/download-contract.md`。
-- 三条硬规矩：① 页面链接一律 `fpUrl(...)` 生成，路径解析只认路径字符（中文
-  句读必须当分隔符）；② 点击一律走 `saveFile(url, el)`（HEAD 探活 → ≤256MB 页面
-  自己下、按字节报进度，更大的导航下载；404 只 toast 不下载）；③ 服务端只经
-  `serveDownload()` 出文件（文件名取解析后的真实文件，404 回 JSON 而不是空 body；
-  zip 包壳的实体不宣传 `Accept-Ranges`）。
-- 改下载必须跑：`AgentRMCLanWebTest`（HTTP 契约）+ `node rc_probe/mobile_page_probe.mjs flow`
+- 同类问题已反复多次（产物下载变成 `file.txt`、名字丢扩展名、中文乱码、某个
+  Agent 的附件取不到），**不再按入口逐个救火**。完整契约与回归矩阵见
+  `docs/download-contract.md`。
+- 四条硬规矩：⓪ **认路径只在服务端一处**（2026-12-19 用户：「优化了一个 Agent 的
+  附件下载，另一个 Agent 的就又不行了，架构有问题」）：产物清单由
+  `FileRefs::chatFiles` / `mentionedPaths`（`native/src/core/FileRefs.cpp`）合成，
+  挂在 `/m/session` 的 `messages[].files`（`{name,size,rel|abs}`）；**手机页不许
+  拿正则从正文里认路径**（那份 JS 已删，别再加回来）。新宿主 / 新链接写法 =
+  给 `mentionedPaths` 加规则 + 一份照真实日志抄的夹具（`file_refs_test.cpp`
+  写法矩阵、`transcript_test.cpp` 宿主夹具），并把**所有宿主**的写法跑一遍——
+  只验这次报的那个，就是「修好一个坏掉另一个」的来路——改了 `FileRefs` 的提取
+  规则就跑 `python rc_probe/filerefs_sweep.py`（全宿主真实正文的新旧对比，
+  回退必须为 0）；
+  ① 页面链接一律 `fpUrl(...)` 生成，`rel` / `abs` 原样来自服务端清单；② 点击一律
+  走 `saveFile(url, el)`（HEAD 探活 → ≤256MB 页面自己下、按字节报进度，更大的
+  导航下载；404 只 toast 不下载）；③ 服务端只经 `serveDownload()` 出文件（文件名
+  取解析后的真实文件，404 回 JSON 而不是空 body；zip 包壳的实体不宣传
+  `Accept-Ranges`；`Content-Type` 一律 `FileRefs::contentTypeFor`——系统表里没有
+  的扩展名（hwt 等）声明 `application/x-<ext>`，声明 octet-stream 会被安卓
+  下载器改成 `.txt`）。
+- 改下载必须跑：`AgentRMCFileRefsTest` + `AgentRMCTranscriptTest` + `AgentRMCLanWebTest`
+  （HTTP 契约）+ `node rc_probe/mobile_page_probe.mjs flow`
   （真实 download 事件断言 + 不存在文件的 toast + 「下载进度」一组：单连接 / 并行 /
   取消 / 排队）。`flow` 里列表那 7 条（「初始 4 条待办」等）是夹具数量过期的旧账，
   与下载无关，别当成下载改坏了。
+- **手机侧改名（`.hwt` 变 `.txt`、`file.txt`）本机验不了**——改名发生在手机系统
+  的下载器里，探针的 Chromium 不做这件事。这类修复的依据只能是源码，装完要在
+  真机上实下一次才算数，汇报时照实说「未真机验证」。

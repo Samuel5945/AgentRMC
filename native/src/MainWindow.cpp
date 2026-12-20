@@ -4577,6 +4577,11 @@ QJsonObject MainWindow::liveLine(const QString &sessionId, qint64 runningSinceMs
     };
 }
 
+// 前置声明：定义在 lanSessionMentionedArtifacts 之后（同一 TU 内共用类型闸
+// FileRefs::shareableFile 与项目外禁区 absPathAllowed）。
+void resolveChatFiles(QJsonArray *messages, const QString &root,
+                      const QString &scopeRoot);
+
 QJsonObject MainWindow::chatStateFor(const QString &id, int offset, int limit) {
     if (workItems_ == nullptr || id.isEmpty()) {
         return QJsonObject();
@@ -4597,6 +4602,13 @@ QJsonObject MainWindow::chatStateFor(const QString &id, int offset, int limit) {
         r.messages.isEmpty()
             ? QString()
             : r.messages.last().toObject().value(QStringLiteral("at")).toString();
+    // 产物清单由服务端解析（见 lanChatFiles）：根目录就是下面下发给页面的 project。
+    // 待办面（/m/transcript）的 scope=project 下载按待办卡自己的项目定位，所以
+    // 只有卡上有项目时才出 rel；卡上没有项目的，相对路径靠会话 cwd 补成绝对、
+    // 以 abs 下发。
+    const QString root = item->project.isEmpty() ? r.project : item->project;
+    QJsonArray messages = r.messages;
+    resolveChatFiles(&messages, root, item->project);
     return QJsonObject{
         {QStringLiteral("id"), item->id},
         {QStringLiteral("title"), item->title},
@@ -4611,14 +4623,13 @@ QJsonObject MainWindow::chatStateFor(const QString &id, int offset, int limit) {
         // 补个项目工作目录才知道这条会话是哪个仓库的。
         // 无工作区的任务（item.project 为空）用会话 cwd 兜底：产物面板和
         // scope=project 下载都靠它定位目录。
-        {QStringLiteral("project"),
-         item->project.isEmpty() ? r.project : item->project},
+        {QStringLiteral("project"), root},
         {QStringLiteral("supported"), r.supported},
         {QStringLiteral("error"), r.error},
         {QStringLiteral("sessionTitle"), r.title},
         // 会话当前模型（宿主记的显示名）；空＝读不到，页面显示「跟随会话」。
         {QStringLiteral("model"), r.model},
-        {QStringLiteral("messages"), r.messages},
+        {QStringLiteral("messages"), messages},
         {QStringLiteral("total"), r.total},
         {QStringLiteral("hasMore"), r.hasMore},
         {QStringLiteral("offset"), offset},
@@ -4761,6 +4772,36 @@ QString MainWindow::lanSessionTranscript(const QString &agentExe,
     }
     const SessionTranscript::Result r =
         SessionTranscript::read(agentExe, sessionId, limit, offset);
+    // 解析产物用的根目录＝下发给页面的 project：页面拼 scope=project 链接时带的
+    // 就是它，两边不会各算各的。日志里的 cwd 优先；拿不到（老会话/ZCode）时
+    // 依次退到待办卡的项目、DSH 投影里的原始项目。只要真实存在的绝对目录。
+    QString root = r.project.trimmed();
+    const auto dirOk = [](const QString &p) {
+        const QFileInfo pi(p);
+        return pi.isDir() && pi.isAbsolute() &&
+               QDir::fromNativeSeparators(p).size() > 3;
+    };
+    if (!dirOk(root)) {
+        root.clear();
+        if (workItems_ != nullptr) {
+            for (const WorkItem &it : workItems_->items()) {
+                if (it.sessionId == sessionId && dirOk(it.project)) {
+                    root = it.project;
+                    break;
+                }
+            }
+        }
+    }
+    if (!dirOk(root) &&
+        agentExe.compare(QStringLiteral("DeepSeek Harness.exe"), Qt::CaseInsensitive) == 0) {
+        root.clear();
+        const DshSessions::Info info = DshSessions::find(sessionId);
+        if (dirOk(info.cwd)) {
+            root = info.cwd;
+        }
+    }
+    QJsonArray messages = r.messages;
+    resolveChatFiles(&messages, root, root);
     QJsonArray reqs = requestsWithAnswerable(sessionId);
     // 任意会话没有稳定的待办 id，应答入口先保持只读；要代答请走待办卡。
     for (int i = 0; i < reqs.size(); ++i) {
@@ -4772,7 +4813,7 @@ QString MainWindow::lanSessionTranscript(const QString &agentExe,
         {QStringLiteral("agentExe"), agentExe},
         {QStringLiteral("agentName"), AgentWindow::displayName(agentExe)},
         // 会话 cwd：无工作区任务的下拉与产物定位都靠它。
-        {QStringLiteral("project"), r.project},
+        {QStringLiteral("project"), root.isEmpty() ? r.project : root},
         {QStringLiteral("sessionId"), sessionId},
         {QStringLiteral("title"), r.title},
         {QStringLiteral("sessionTitle"), r.title},
@@ -4780,7 +4821,7 @@ QString MainWindow::lanSessionTranscript(const QString &agentExe,
         {QStringLiteral("model"), r.model},
         {QStringLiteral("supported"), r.supported},
         {QStringLiteral("error"), r.error},
-        {QStringLiteral("messages"), r.messages},
+        {QStringLiteral("messages"), messages},
         {QStringLiteral("total"), r.total},
         {QStringLiteral("hasMore"), r.hasMore},
         {QStringLiteral("offset"), offset},
@@ -5364,20 +5405,7 @@ QFileInfo resolveMentionedPath(const QString &abs) {
 }
 
 // 项目外绝对路径的禁区（与 lanInboxFile 的 abs 分支同一份口径）。
-bool absPathAllowed(const QString &abs) {
-    static const QStringList kDeny = {
-        QStringLiteral("/windows/"),   QStringLiteral("/program files"),
-        QStringLiteral("/programdata/"), QStringLiteral("/appdata/"),
-        QStringLiteral("/system volume information/"),
-        QStringLiteral("/$recycle.bin/")};
-    const QString lower = abs.toLower();
-    for (const QString &d : kDeny) {
-        if (lower.contains(d)) {
-            return false;
-        }
-    }
-    return true;
-}
+bool absPathAllowed(const QString &abs) { return FileRefs::absPathAllowed(abs); }
 
 LanWebServer::Download MainWindow::lanInboxFile(const QJsonObject &meta) {
     const auto fail = [] { return LanWebServer::Download{}; };
@@ -5478,16 +5506,10 @@ LanWebServer::Download MainWindow::downloadFromDisk(const QFileInfo &fi) {
                                  : fi.fileName() + QLatin1Char('.') + sniffed;
     out.filePath = fi.absoluteFilePath();
     out.size = fi.size();
-    // MIME 也按补了扩展名的那个问：无后缀的路径按名字猜不出类型。
-    const QString mime =
-        QMimeDatabase()
-            .mimeTypeForFile(out.filePath + (sniffed.isEmpty()
-                                                 ? QString()
-                                                 : QLatin1Char('.') + sniffed),
-                             QMimeDatabase::MatchExtension)
-            .name();
-    out.contentType =
-        mime.isEmpty() ? QByteArray("application/octet-stream") : mime.toUtf8();
+    // 声明的类型必须与（补过的）扩展名自洽，否则手机系统下载器会改文件名
+    // （.hwt 被换成 .bin/.txt，2026-12-19 用户实测）。口径与依据见
+    // FileRefs::contentTypeFor；按补了扩展名的下载名问。
+    out.contentType = FileRefs::contentTypeFor(out.name);
     if (riskyDownloadExt(fi.suffix())) {
         // CRC 边读边算（不把文件读进内存）；算不出来就不包壳，宁可让 Chrome
         // 拦一次，也不给一个 CRC 错的 zip。
@@ -5583,6 +5605,49 @@ QJsonArray MainWindow::lanSessionMentionedArtifacts(
         }
     }
     return arr;
+}
+
+// 聊天页一条 assistant 消息的产物清单——**由服务端解析**，页面只负责画。
+//
+// 以前是页面拿正则去正文里碰（msgFiles / MSG_FILE_RE），产物面板另有一套正则，
+// 宿主的 present 结果又各认各的：三套规则各管一段，每个宿主写链接的习惯不同
+// （Qoder 的 file:///、DSH 的 <…>、WorkBuddy 的工作区相对路径），换一种写法就
+// 砸中一个（2026-12-19：DSH 的链接被从全角括号中间切开，卡片在、点了必 404）。
+// 实现、口径与单测都在 core/FileRefs（chatFiles）：只有一个提取器，并且逐个到
+// 磁盘上核实；下不了的（不存在 / 禁区 / 类型不许）不出死卡片。
+QJsonArray lanChatFiles(const QStringList &presented, const QString &text,
+                        const QString &root, const QString &scopeRoot) {
+    return FileRefs::chatFiles(presented, text, root, scopeRoot);
+}
+
+// 把一页消息里每条 assistant 的 files（宿主给的原始路径）换成解析好的清单。
+// 没有可下产物的消息不带 files 键。
+void resolveChatFiles(QJsonArray *messages, const QString &root,
+                      const QString &scopeRoot) {
+    if (messages == nullptr) {
+        return;
+    }
+    for (int i = 0; i < messages->size(); ++i) {
+        QJsonObject m = messages->at(i).toObject();
+        if (m.value(QStringLiteral("role")).toString() !=
+            QLatin1String("assistant")) {
+            continue;
+        }
+        QStringList presented;
+        const QJsonArray files = m.value(QStringLiteral("files")).toArray();
+        for (const QJsonValue &v : files) {
+            if (v.isString()) {
+                presented.append(v.toString());
+            }
+        }
+        m.remove(QStringLiteral("files"));
+        const QJsonArray resolved = lanChatFiles(
+            presented, m.value(QStringLiteral("text")).toString(), root, scopeRoot);
+        if (!resolved.isEmpty()) {
+            m.insert(QStringLiteral("files"), resolved);
+        }
+        messages->replace(i, m);
+    }
 }
 
 // 页面上的按钮/双击回到这里：全部转给既有实现，不在页面里另起一套状态机。

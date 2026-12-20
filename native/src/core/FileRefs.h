@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QJsonArray>
 #include <QString>
 #include <QStringList>
 
@@ -53,10 +54,55 @@ QString downloadName(const QString &path);
 // URI 里的中文还可能是 percent 编码（%E5%BF%AB…），必须先解码再当路径用。
 QString decodeFileUriPath(const QString &text);
 
-// 正文里提到的**项目外绝对路径**（agent 常把产物写到桌面/别处）。盘符开头、
-// 白名单扩展名；中文句读与闭括号不当路径字符，避免把
-// 「封面（1920×1080，可上传）](C:/…/x.jpg」整句吞进路径里。
-// 结果按出现顺序去重，路径一律用 '/' 分隔。
+// 正文里提到的产物路径——**唯一出口**（聊天页文件条与产物面板都走它）。
+//
+// 为什么要收成一个：以前页面 JS 一套正则（气泡）、这里一套（面板）、宿主的
+// present 结果又各认各的，每个宿主写链接的习惯不同，换一种写法就砸中其中一个：
+//   Qoder      [成片](file:///D:/…/x.mp4)
+//   DSH        [成片](<D:/…/孤峰系列（时钟居中）/…/x.mp4>)   ← 路径带括号，
+//              CommonMark 要求用尖括号包住；页面正则不认「<」，又把全角「（」
+//              当边界、「）」当路径字符，于是从括号中间切出一条垃圾相对路径
+//              （2026-12-19 LAN trace 实锤：rel=时钟居中）/孤峰3D/… → 404）
+//   WorkBuddy  `产物/OS8成品/凝蓝_OS8.hwt`（工作区相对路径，正文里带反引号）
+//
+// 认的写法：裸绝对路径（正/反斜杠）、file:/// URI（percent 解码）、Markdown
+// 链接目标（圆括号与尖括号两种包法）、工作区相对路径（用 baseDir 补成绝对；
+// baseDir 为空时相对路径不出）。只收白名单扩展名。
+// 结果一律绝对路径、'/' 分隔、按出现顺序去重。
+QStringList mentionedPaths(const QString &text, const QString &baseDir = QString());
+
+// mentionedPaths 的「只要绝对路径」形态：产物面板的「正文提到的项目外产物」用。
 QStringList mentionedAbsPaths(const QString &text);
+
+// 下发这个文件时声明的 Content-Type。
+//
+// 原则：**声明的类型要能在手机系统里反查回同一个扩展名**。安卓下载器的规则
+// （AOSP DownloadProvider/Helpers.chooseExtensionFromFilename）：扩展名系统
+// 不认识、或它登记的 MIME 与声明的类型不一致，就把扩展名整个换成「声明类型
+// 对应的扩展名」；只有声明的类型查不到对应扩展名时才原样保留。Chrome 安卓端
+// 还把 text/plain、application/octet-stream、空都当「通用类型」再去反查。
+// 所以 .hwt 这类系统表里没有的扩展名不能声明 octet-stream（会被换成 .bin 或
+// .txt，2026-12-19 用户实测），要声明一个查不到扩展名的 application/x-<ext>。
+// 有系统登记的类型用与安卓 MimeUtils 一致的名字（jpg↔image/jpeg、
+// apk↔application/vnd.android.package-archive…），桌面 Chromium 对「已有扩展名
+// 的文件名」本来就不改（net::GenerateFileName）。
+QByteArray contentTypeFor(const QString &path);
+
+// 项目外绝对路径（scope=abs）的禁区：系统目录不许借手机下载。
+bool absPathAllowed(const QString &abs);
+
+// 一条 assistant 消息的「下载到手机」清单——聊天页唯一的数据来源。
+//
+// presented：宿主摆出来的产物（Qoder/WorkBuddy 的 present_files、DSH 的
+// deliverables），顺序由 agent 定；text：正文（用 mentionedPaths 补提）。
+// 逐个到磁盘上核实，只留真能下的：
+//   - 不存在 / 在禁区里（见 absPathAllowed）/ 类型不许下（shareableFile）的不出，
+//     不留「点了才知道取不到」的死卡片；
+//   - root：解析相对路径用的工作目录（会话 cwd）；
+//   - scopeRoot：/m/file?scope=project 会按它拼回去的目录。文件在它下面才给
+//     {rel,name,size}，否则给 {abs,name,size}。scopeRoot 为空时一律 abs。
+// 同一个文件只出一次；最多 8 条。
+QJsonArray chatFiles(const QStringList &presented, const QString &text,
+                     const QString &root, const QString &scopeRoot);
 
 }  // namespace FileRefs

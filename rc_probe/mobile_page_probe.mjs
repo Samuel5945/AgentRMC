@@ -223,36 +223,54 @@ function sessionTranscript(exe, session) {
       { id: 'sm1', role: 'user', at: iso(NOW - 700e3), text: '这个会话现在做到哪一步了？' },
       { id: 'sm2', role: 'assistant', at: iso(NOW - 650e3),
         text: '卡片层级已经拆好了，现在在收滑动阈值和批量动效。产物：'
-          + 'rc_probe/mobile_shots/chatAtt-light.png 和 dist/AgentRMC-Setup.exe' },
+          + 'rc_probe/mobile_shots/chatAtt-light.png 和 dist/AgentRMC-Setup.exe',
+        files: [
+          { rel: 'rc_probe/mobile_shots/chatAtt-light.png', name: 'chatAtt-light.png', size: 40960 },
+          { rel: 'dist/AgentRMC-Setup.exe', name: 'AgentRMC-Setup.exe', size: 36619313 }] },
       { id: 'sm3', role: 'user', at: iso(NOW - 480e3), text: '继续，把交互再收一下。' },
-      // 系统信息行：工具调用耗时（不是对话气泡，灰色一行）
+      // 系统信息行：工具耗时（不是对话气泡，灰色一行）
       { id: 'sm3b', role: 'system', at: iso(NOW - 460e3),
         text: '执行命令 5.7s · python build.py' },
-      // present_files 摆出来的产物 + 正文里写的中文相对路径：同一份文件两条来源，
-      // 卡片名要带扩展名、只出一张（2026-11-19 用户截图：卡片叫「凝蓝_OS8」，
-      // 下载下来是 file.txt）。
+      // 产物清单（messages[].files）由**服务端**合成（native FileRefs::chatFiles）：
+      // 宿主摆出来的（present_files / DSH deliverables）在前、正文里提到的补在
+      // 后面，每条都到磁盘上核实过，并带作用域——工作区内的给 rel（相对项目根），
+      // 项目外的给 abs。页面只渲染，不再自己从正文里认路径（2026-12-19 用户：
+      // 修好一个 Agent 的附件、另一个就坏——各宿主的链接写法不一样，页面那套
+      // 正则永远认不全）。认路径的回归在 native/tests/file_refs_test.cpp。
+      //
+      // 这条：present_files 摆出来的产物 + 正文里的中文相对路径，同一份文件
+      // 两个来源，合成后只出一张；卡片名带扩展名（2026-11-19 用户截图：卡片叫
+      // 「凝蓝_OS8」，下载下来是 file.txt）。
       { id: 'sm4', role: 'assistant', at: iso(NOW - 400e3),
         text: '**已产出**：`产物/OS8成品/凝蓝_OS8.hwt`（43.25 MB）\n\n这个包只有 `.hwt`，没生成释放器 APK。',
-        files: ['D:/githubrepos/Agentrmc/产物/OS8成品/凝蓝_OS8.hwt',
-                'D:/githubrepos/Agentrmc/产物/_hyperos4_inspect/os8_package_preview.jpg'] },
-      // Qoder / WorkBuddy 的产物链接是 file:/// URI，不是裸路径（2026-11-25
-      // 用户报「rmc 里 Qoder 会话不显示文件下载到手机」的真凶）。中文还可能是
-      // percent 编码——不解码就找不到磁盘上的文件。
+        files: [
+          { rel: '产物/OS8成品/凝蓝_OS8.hwt', name: '凝蓝_OS8.hwt', size: 45298463 },
+          { rel: '产物/_hyperos4_inspect/os8_package_preview.jpg',
+            name: 'os8_package_preview.jpg', size: 204800 }] },
+      // Qoder / WorkBuddy 的产物是 file:/// URI、文件在项目外（2026-11-25 用户报
+      // 「rmc 里 Qoder 会话不显示文件下载到手机」的真凶；中文还是 percent 编码）。
+      // 服务端解 URI + 解码 + 核实磁盘后给 abs；.json 验收报告不是可下类型，
+      // 服务端根本不列。
       { id: 'sm5', role: 'assistant', at: iso(NOW - 360e3),
         text: '已产出：\n'
           + '- [75 秒成片 · 4500 帧](file:///D:/ld-bili-v150/out/LiquidDesk-1.5.0-75s-4K60-r03.mp4)\n'
           + '- [r03 验收报告](file:///D:/ld-bili-v150/out/verification-r03.json)\n'
           + '- [快休封面](file:///C:/Users/PC/Desktop/%E5%BF%AB%E4%BC%91B%E7%AB%99%E5%B0%81%E9%9D%A2-1920x1080.jpg)',
-        files: [] },
+        files: [
+          { abs: 'D:/ld-bili-v150/out/LiquidDesk-1.5.0-75s-4K60-r03.mp4',
+            name: 'LiquidDesk-1.5.0-75s-4K60-r03.mp4', size: 104857600 },
+          { abs: 'C:/Users/PC/Desktop/快休B站封面-1920x1080.jpg',
+            name: '快休B站封面-1920x1080.jpg', size: 807971 }] },
       // WorkBuddy AI 的真实交付形态（2026-12-12 用户实测「文件取不到」）：
-      // present_files 给的图标包**没有扩展名**（内容其实是 zip）；同批还带着
-      // 脚本和一份无后缀的说明文本。
+      // present_files 给的图标包**没有扩展名**（内容其实是 zip，下载名由服务端
+      // 按文件头补 .zip）；同批的 .py 与无后缀说明文本不是可下类型，服务端不列。
       { id: 'sm6', role: 'assistant', at: iso(NOW - 300e3),
         text: '白环已外移 3px 贴边，重出完成。',
-        files: ['D:/githubrepos/Agentrmc/assets/icons/icons-OS11边缘折射/预览_高光vs折射_大图.png',
-                'D:/githubrepos/Agentrmc/assets/icons/icons-OS11边缘折射/icons-OS11边缘折射',
-                'D:/githubrepos/Agentrmc/builder/tools/make_os11_refraction_icons.py',
-                'D:/githubrepos/Agentrmc/产物/图标集制作中/说明'] }
+        files: [
+          { rel: 'assets/icons/icons-OS11边缘折射/预览_高光vs折射_大图.png',
+            name: '预览_高光vs折射_大图.png', size: 204800 },
+          { rel: 'assets/icons/icons-OS11边缘折射/icons-OS11边缘折射',
+            name: 'icons-OS11边缘折射', size: 2048000 }] }
     ],
     requests: []
   };
@@ -1059,7 +1077,8 @@ async function runFlow() {
     ok(await page.locator('#imgView').evaluate((el) => el.hidden), '关闭后浮层隐藏');
   }
 
-  // Agent 产物：回复里提到的文件要在气泡下方生效，链接指向工作区下载。
+  // Agent 产物：清单在 m.files 里（服务端合成），气泡下长出「下载到手机」文件条，
+  // 链接指向工作区下载。
   ok((await page.locator('.bubfile').count()) >= 2, 'Agent 产物的文件条渲染出来');
   const bf = await page.locator('.bubfile').first().getAttribute('href');
   ok(bf.includes('scope=project') && bf.includes('rel='),
@@ -1067,9 +1086,10 @@ async function runFlow() {
   const bfTxt = await page.locator('.bubfile').first().textContent();
   ok(bfTxt.includes('下载到手机'), '文件条带「下载到手机」', bfTxt);
 
-  // present_files 的产物：正文里没有路径，也要有卡片（靠 messages[].files）。
-  // 注意定位到「含 .hwt 的那条气泡」而不是 last()：后面还有一条 file:/// URI 的
-  // 产物消息（sm5），last() 会指错气泡。
+  // 宿主摆出来的产物：正文里的路径写法再怪（反引号包着、带全角括号的目录），
+  // 卡片也只认服务端给的清单，卡片名带扩展名、同一份文件只出一张。
+  // 注意定位到「含 .hwt 的那条气泡」而不是 last()：后面还有一条项目外产物
+  // 的消息（sm5），last() 会指错气泡。
   const pfBub = page.locator('.bub.assistant', { hasText: '凝蓝_OS8.hwt' }).first();
   const pfCard = pfBub.locator('.bubfile', { hasText: '凝蓝_OS8.hwt' });
   ok(await pfCard.count() === 1, 'present_files 产物渲染成文件条');
@@ -1083,14 +1103,14 @@ async function runFlow() {
   ok(await pfBub.locator('.bubfile').count() === 2, '气泡里正好两张产物卡片（hwt + 预览图）',
     pfNames);
 
-  // Qoder / WorkBuddy 的产物链接是 file:/// URI（2026-11-25 用户报「Qoder 会话
-  // 不显示文件下载到手机」的真凶）：必须同样长出「下载到手机」文件条，中文
-  // percent 编码要解码成真实文件名，且项目外路径走 scope=abs。
-  // 上面第三条 .json 不在下载白名单里（那是刻意的安全边界），所以只出两张卡。
+  // 项目外的产物（Qoder / WorkBuddy 的链接是 file:/// URI，2026-11-25 用户报
+  // 「Qoder 会话不显示文件下载到手机」）：服务端解 URI、解码中文、核实磁盘后
+  // 给 abs，页面同样长出「下载到手机」文件条，走 scope=abs。
+  // 上面第三条 .json 不是可下类型（那是刻意的安全边界），服务端不列，所以只出两张卡。
   {
     const uriBub = page.locator('.bub.assistant', { hasText: '75 秒成片' }).first();
     const uriCards = uriBub.locator('.bubfile');
-    ok(await uriCards.count() === 2, 'file:/// URI 的产物也渲染成文件条（非白名单扩展名不算）',
+    ok(await uriCards.count() === 2, '项目外产物（file:/// URI）也渲染成文件条（不可下类型服务端就不列）',
       await uriCards.allTextContents());
     const names = await uriBub.locator('.bubfile b').allTextContents();
     ok(names.some((n) => n === 'LiquidDesk-1.5.0-75s-4K60-r03.mp4'),
@@ -1099,22 +1119,22 @@ async function runFlow() {
       'percent 编码的中文文件名被解码', names);
     const hrefs = await uriCards.evaluateAll((els) => els.map((e) => e.getAttribute('href')));
     ok(hrefs.every((h) => h && h.includes('scope=abs') && h.includes('/m/file?')),
-      'file:/// 产物走项目外绝对路径下载（scope=abs）', hrefs);
+      '项目外产物走 abs 下载（scope=abs）', hrefs);
     const txt = await uriCards.first().textContent();
-    ok(txt.includes('下载到手机'), 'file:/// 产物文件条带「下载到手机」', txt);
+    ok(txt.includes('下载到手机'), '项目外产物文件条带「下载到手机」', txt);
   }
 
   // WorkBuddy AI 的交付（2026-12-12 用户实测「文件取不到」）：present_files 给的
-  // 图标包**没有扩展名**（内容是 zip）。页面照常出卡（能不能下由服务端按文件头
-  // 判），下载文件名带服务端补的 .zip；同批的 .py 不在白名单里，不出卡——
-  // 以前它也是一张「下载到手机」，点了只能报「已移动或删除」。
+  // 图标包**没有扩展名**（内容是 zip）。页面照常出卡，下载文件名带服务端按
+  // 文件头补的 .zip；同批的 .py 与无后缀说明不是可下类型，服务端合成清单时
+  // 就不列——以前 .py 也是一张「下载到手机」，点了只能报「已移动或删除」。
   {
     const wbBub = page.locator('.bub.assistant', { hasText: '白环已外移' }).first();
     const cards = wbBub.locator('.bubfile');
     const names = await cards.locator('b').allTextContents();
     ok(JSON.stringify(names) === JSON.stringify(
-      ['预览_高光vs折射_大图.png', 'icons-OS11边缘折射', '说明']),
-    'present_files：无后缀产物出卡，白名单外的（.py）不出卡', JSON.stringify(names));
+      ['预览_高光vs折射_大图.png', 'icons-OS11边缘折射']),
+    'present_files：无后缀产物出卡，不可下类型（.py、说明）服务端不列', JSON.stringify(names));
     const packCard = cards.filter(
       { has: page.locator('b', { hasText: /^icons-OS11边缘折射$/ }) });
     const packHref = await packCard.getAttribute('href');
@@ -1130,13 +1150,15 @@ async function runFlow() {
     const dlPackPath = await dlPack.path();
     ok(dlPackPath && fs.readFileSync(dlPackPath).toString() === 'DOWNLOAD',
       '无后缀产物下载字节完整');
-    // 无后缀、文件头也认不出（文本）：文件在电脑上。页面要说「类型不支持」，
-    // 不许再报「可能已移动或删除」，也不许触发下载、不许去走 resolve 兜底。
+    // 类型不许下的文件（无后缀、文件头也认不出的文本）：气泡里根本不会有它的卡
+    // （上面的 names 就是证据）。但下载出口本身仍要守约——别的入口（电脑文件
+    // 面板、手拼的链接）碰到它时，页面说「类型不支持」，不许报「可能已移动或
+    // 删除」，不许触发下载、不许去走 resolve 兜底。
     REFUSED.length = 0;
     FILES.length = 0;
     let refusedDownload = false;
     page.once('download', () => { refusedDownload = true; });
-    await cards.filter({ has: page.locator('b', { hasText: /^说明$/ }) }).click();
+    await page.evaluate(() => saveFile(fpUrl(null, '产物/图标集制作中/说明')));
     await page.waitForFunction(
       () => (document.getElementById('toast') || {}).textContent.includes('类型'), null,
       { timeout: 6000 });

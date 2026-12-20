@@ -2895,96 +2895,14 @@ function splitAttLines(text){
   .replace(/\n{3,}/g,'\n\n').trim();
  return {files:files,rest:rest};
 }
-// Agent 回复里提到的产物路径 → 气泡下方的文件条（带「下载到手机」）。
-// 只认产物类扩展名；绝对路径必须落在会话工作目录里（转成相对），相对路径
-// 直接当工作区相对路径。真正的校验在服务端（canonical + 白名单）。
-// hwt/hap/hsp：HarmonyOS 主题包/应用包/共享包，跟 apk 同级（2026-11-19 加）。
-const MSG_FILE_EXT=new Set(('png jpg jpeg gif webp bmp svg ico mp4 mov webm mkv '+
- 'mp3 wav m4a pdf md txt doc docx xls xlsx ppt pptx zip 7z rar exe msi apk '+
- 'hwt hap hsp').split(' '));
-// 绝对路径（盘符开头，允许含空格，如 D:/HONOR Share/…）或「以空白/引号/括号
-// 为界」的相对路径。路径段不再限制 [\w.-]：中文目录名（产物/OS8成品/凝蓝.hwt）
-// 以前整个认不出来。
-// 扩展名显式白名单 + 路径段贪婪：以前是「非贪婪 + [A-Za-z0-9]{1,5}」，
-// 文件名里的 1.4.7 会被当成后缀（base 截到「…演示-1」、ext='4'），
-// 白名单一查就丢——2026-11-20 用户报「带路径的产物还是没有下载」的真凶。
-const MSG_FILE_RE=/(?:^|[\s"'`（(【\[、，。：:)\]】》])((?:[A-Za-z]:[\\/][^"'<>|`\r\n，。；：、！？)\]}】》]{0,180})|(?:(?:[^\s"'<>|`\r\n\/，。；：、！？)\]}】》]+\/){1,6}[^\s"'<>|`\r\n\/，。；：、！？)\]}】》]{1,80}))\.(png|jpg|jpeg|gif|webp|bmp|svg|ico|mp4|mov|webm|mkv|mp3|wav|m4a|pdf|md|txt|doc|docx|xls|xlsx|ppt|pptx|zip|7z|rar|exe|msi|apk|hwt|hap|hsp)\b/gi;
-// 宿主的产物链接大多是 file:/// URI，不是裸路径：
-//   `[成片](file:///D:/ld-bili/out/x.mp4)` / `![封面](file:///D:/…/x.jpg)`
-// 本机实测 Qoder 国际版 1005 处、Qoder CN 1289 处、WorkBuddy 885 处，几乎全是
-// 这种写法；而 MSG_FILE_RE 只认「盘符前面紧挨边界字符」，`file:///` 里盘符前面
-// 是 `/`，不在边界集合里 → 一条都提不出来，手机上就没有「下载到手机」文件条
-// （用户 2026-11-25 报「rmc 里 Qoder 会话不显示文件下载到手机」）。
-// URI 里的中文还可能是 percent 编码（%E5%BF%AB…），要先解码再当路径用。
-// 与 native 端 mentionedAbsPaths（产物面板）同一套口径，改一处就要改另一处。
-function fileUriToPath(text){
- const uri=/file:\/\/\/([A-Za-z]:[^\s"'<>|`\r\n，。；：、！？)\]}】》]*)/g;
- let out='',last=0,m;
- // 按位置拼，不做整串替换：同一段文本里两条同名链接时 replace 会一起改掉。
- while((m=uri.exec(text))){
-  out+=text.slice(last,m.index);
-  try{out+=decodeURIComponent(m[1]);}catch(_){out+=m[1];}
-  last=m.index+m[0].length;
- }
- out+=text.slice(last);
- // 不支持 file://host/share（UNC）写法，但残留的 file:// 会让裸路径正则误判。
- return out.replace(/file:\/\//g,'');
-}
-// present_files 给的路径要不要出「下载到手机」卡——与服务端下载闸同一个口径
-// （native FileRefs::shareableFile，改一处就要改另一处）：
-//  - 扩展名在白名单里 → 出；
-//  - **没有扩展名** → 也出。WorkBuddy AI 交付的图标包是
-//    `icons-OS11边缘折射` 这种无后缀的 zip（本机库里 6 条 present_files 产物全是），
-//       能不能下由服务端按文件头判（FileRefs::sniffedExt），页面猜不出就不拦；
-//  - 有扩展名但不在白名单（.py / .csv / .html / .json）→ 不出。以前照样画成卡，
-//    点了只能报「可能已移动或删除」——文件明明在电脑上（2026-12-12 用户实测）。
-// 点文件（.env）按「有扩展名」算：它们是配置，本来就不该出现在下载卡里。
-function dlExtOk(p){
- const base=String(p||'').replace(/\\/g,'/').split('/').pop();
- const dot=base.lastIndexOf('.');
- if(dot<0)return true;                       // 没有扩展名：交给服务端看文件头
- if(dot===0)return false;                    // 点文件：配置，不出卡
- return MSG_FILE_EXT.has(base.slice(dot+1).toLowerCase());
-}
-function msgFiles(text){
- if(!text||text.length<5)return [];
- const out=[],seen=new Set();
- const root=chatProjectPath().replace(/\\/g,'/').replace(/\/+$/,'').toLowerCase();
- text=fileUriToPath(text);
- let m;
- MSG_FILE_RE.lastIndex=0;
- while((m=MSG_FILE_RE.exec(text))){
-  const ext=(m[2]||'').toLowerCase();
-  if(!MSG_FILE_EXT.has(ext))continue;
-  // markdown 链接 `[文字](C:/…/x.jpg)`：路径边界会把开头的 `(` 一起吃进来
-  // （2026-11-21 trace 实锤：rel=16:9（…）](C:/…）。开头的括号也要剥掉。
-  const base=(m[1]||'').replace(/^[（(【\[]+/,'')
-    .replace(/[，。；：、）】》,.;:)\]}]+$/,'');
-  if(!base)continue;
-  // 正则把扩展名拆到 m[2]，路径要拼回去：少了 .hwt 卡片名会变成「凝蓝_OS8」，
-  // 下载的 rel 也少一段，浏览器只能存成 file.txt（2026-11-19 用户实测）。
-  let rel=(base+'.'+ext).replace(/\\/g,'/');
-  if(/^[A-Za-z]:\//.test(rel)||rel[0]==='/'){
-   const lower=rel.toLowerCase();
-   if(root&&lower.startsWith(root+'/')){
-    rel=rel.slice(root.length+1);        // 工作区内 → 相对路径
-   }else{
-    // 项目外的绝对路径（如 D:/ld-bili-147/xxx.mp4）：登记成 abs 交给服务端
-    // scope=abs（白名单扩展名 + 拒绝系统目录）。以前直接 continue，用户
-    // 2026-11-20 报「带路径的非项目区产物也要能下载到手机」。
-    const nm=rel.split('/').pop();
-    if(!seen.has(rel)){seen.add(rel);out.push({abs:rel,name:nm});}
-    if(out.length>=8)break;
-    continue;
-   }
-  }
-  if(!rel||seen.has(rel))continue;
-  seen.add(rel);
-  out.push({rel:rel,name:rel.split('/').pop()});
-  if(out.length>=8)break;
- }
- return out;
-}
+// Agent 的产物清单由服务端解析好放在 m.files 里：[{rel,name,size}] 或 [{abs,name,size}]
+// （native：lanChatFiles → FileRefs::mentionedPaths）。页面不再拿正则去正文里碰
+// 路径，也不保存扩展名白名单的副本——只认服务端给的。
+// 起因（2026-12-19 用户：DSH 的附件取不到）：以前这里一套 MSG_FILE_RE、产物面板
+// 一套、宿主的 present 结果又各认各的，三套规则各管一段。DSH 的链接是
+// [成片](<D:/…/孤峰系列（时钟居中）/…/成片.mp4>)——路径带括号，所以按 CommonMark
+// 用尖括号包住——页面正则不认「<」，又把全角「（」当边界、「）」当路径字符，于是
+// 每条都从括号中间切开：rel=时钟居中）/孤峰3D/… → 404 →「取不到这个文件」。
 function bubble(m){
  // 系统信息行（工具调用/后台任务）：不是对话气泡，灰色一行，别占半屏。
  if(m.role==='system'){
@@ -3049,36 +2967,17 @@ function bubble(m){
   d.append(box);
  }
  if(!isUser){
-  // 两条来源合一起，present_files 在前（那是 agent 主动"摆出来"的主产物，
-  // 顺序也是它给的），正文里提到的路径补在后面：
-  // ① present_files 工具结果里的文件（正文不一定再写一遍）；
-  // ② 正文里写出来的路径。
+  // 清单由服务端合成并逐个到磁盘上核实过（lanChatFiles）：宿主摆出来的
+  // （present_files / DSH deliverables）在前，正文里提到的补在后面；不存在的、
+  // 类型不许下的不会出现在这里，所以没有「点了才知道取不到」的卡。
   const files=[],seen=new Set();
-  (m.files||[]).forEach(p=>{
-   if(!dlExtOk(p))return;   // 下不了的（源码/配置）不画「下载到手机」卡
-   const rel=toRelPath(p);
-   if(rel){
-    if(seen.has(rel))return;
-    seen.add(rel);
-    files.push({rel:rel,name:rel.split('/').pop()});
-    return;
-   }
-   // present_files 给的是项目外绝对路径（如 D:/ld-bili-147/xxx.mp4）：
-   // 走 abs 下载，别丢。
-   const norm=String(p||'').replace(/\\/g,'/').trim();
-   if(/^[A-Za-z]:\//.test(norm)||norm[0]==='/'){
-    if(seen.has(norm))return;
-    seen.add(norm);
-    files.push({abs:norm,name:norm.split('/').pop()});
-   }
-  });
-  msgFiles(text).forEach(f=>{
-   // abs 项没有 rel：以前这里只认 rel，项目外的绝对路径刚提取出来就被丢了
-   // （2026-11-20 用户第二次报「还是没有」的真凶）。
-   const key=f.rel||f.abs;
+  (m.files||[]).forEach(f=>{
+   const rel=f&&typeof f.rel==='string'?f.rel:'';
+   const abs=f&&typeof f.abs==='string'?f.abs:'';
+   const key=rel||abs;
    if(!key||seen.has(key))return;
    seen.add(key);
-   files.push(f);
+   files.push({rel:rel,abs:abs,name:f.name||(rel||abs).split('/').pop()});
   });
   if(files.length){
    const box=document.createElement('div');box.className='bubfiles';
@@ -3658,6 +3557,11 @@ async function dlRun(job){
    const len=+(r.headers.get('Content-Length')||0);
    const ranges=r.headers.get('Accept-Ranges')||'';
    const name=cdName(r.headers);
+   // 落盘的 Blob 带上服务端声明的类型。安卓下载器按「声明的类型」核对扩展名
+   // （AOSP Helpers.chooseExtensionFromFilename）：类型与扩展名对不上就改名。
+   // 服务端给的类型保证与扩展名自洽（FileRefs::contentTypeFor），页面原样透传；
+   // 不要交出一个无类型的 Blob——无类型会被当成通用类型再去猜。
+   job.mime=((r.headers.get('content-type')||'').split(';')[0]||'').toLowerCase();
    // 页面自己下，进度能报到字节。前提是拿得到文件名：Blob 下载没法再让
    // 服务端给名字。拿不到、或超过 DL_MAX，还是交给浏览器按 disposition 落盘。
    if(len>0&&len<=DL_MAX&&name){
@@ -3666,6 +3570,7 @@ async function dlRun(job){
     let blob=await (len>DL_PAR&&/bytes/.test(ranges)
      ?dlParallel(job):dlPart(job,''));
     if(blob.size!==len)throw new Error('size mismatch');
+    if(job.mime&&!blob.type)blob=new Blob([blob],{type:job.mime});
     job.live=false;       // 到落盘这一步就没有可取消的东西了
     dlPhase(job,'save');
     dlSave(blob,name);
@@ -3756,7 +3661,8 @@ async function dlParallel(job){
  };
  try{await Promise.all([one(0),one(1),one(2),one(3)]);}
  catch(e){dlStop(job);throw e;}
- return new Blob(bufs);
+ // 类型显式带上：空段（new Blob([])）没有类型，混进去会让拼出来的 Blob 也变成无类型。
+ return new Blob(bufs,{type:job.mime});
 }
 function dlEnd(job){
  job.live=false;
@@ -3797,7 +3703,7 @@ function saveFile(url,el){
  if((DL.cur&&DL.cur.url===url)||DL.q.some(j=>j.url===url)){
   toast('这个文件已经在下载了');return;}
  const job={url:url,el:el||null,name:dlGuessName(url),note:'',phase:'probe',
-  live:true,shown:false,len:0,got:0,hist:[],paint:0,xhrs:[],
+  live:true,shown:false,len:0,got:0,hist:[],paint:0,xhrs:[],mime:'',
   ctrl:new AbortController()};
  job.ctrl.signal.addEventListener('abort',()=>dlStop(job));
  // 排队的那一刻就重画：后面的进度事件最慢要 150ms 才来，「还有 N 个」不能等它。
@@ -4234,6 +4140,10 @@ function pickedModel(){
 }
 function mergeChatPage(p,mode){
  chatTotal=p.total||0; chatModel=p.model||chatModel; chatLive=p.live||null;
+ // 会话的项目根以服务端为准：产物清单（messages[].files）就是按它解析的，链接、
+ // 上传、电脑文件面板都用同一个根，两边不会各算各的（列表行的 project 只是
+ // 进页面那一刻的初值）。
+ if(chatKind==='session'&&p.project)chatProject=String(p.project);
  // 工单面（chatKind='work'）进来时只有工单 id：从载荷里补会话 id 与宿主 exe，
  // 否则「停止/插话」判不出这是哪条会话（两条路都要同一套 id）。
  if(!chatSession&&p.sessionId)chatSession=p.sessionId;

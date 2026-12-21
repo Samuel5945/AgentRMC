@@ -12,7 +12,9 @@
 #include <QMutexLocker>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QSet>
 #include <QSettings>
+#include <QStandardPaths>
 
 #include <cstdio>
 
@@ -67,6 +69,29 @@ QStringList startMenuRoots() {
     if (!appData.isEmpty()) {
         roots << appData +
                      QStringLiteral("/Microsoft/Windows/Start Menu/Programs");
+    }
+    return roots;
+}
+
+QStringList desktopRoots() {
+    QStringList roots;
+    const auto add = [&roots](const QString &dir) {
+        if (dir.isEmpty()) {
+            return;
+        }
+        const QString clean = QDir::cleanPath(dir);
+        if (!roots.contains(clean, Qt::CaseInsensitive)) {
+            roots << clean;
+        }
+    };
+    add(QStandardPaths::writableLocation(QStandardPaths::DesktopLocation));
+    const QString userProfile = qEnvironmentVariable("USERPROFILE");
+    if (!userProfile.isEmpty()) {
+        add(userProfile + QStringLiteral("/Desktop"));
+    }
+    const QString publicDir = qEnvironmentVariable("PUBLIC");
+    if (!publicDir.isEmpty()) {
+        add(publicDir + QStringLiteral("/Desktop"));
     }
     return roots;
 }
@@ -624,6 +649,7 @@ QVector<AppEntry> buildBuiltinCatalog() {
 }  // namespace
 
 QVector<AppEntry> g_customApps;
+QSet<QString> g_hiddenApps;
 bool g_catalogDirty = true;
 // 应用页可见表的独立失效位：不能用 g_catalogDirty，因为
 // appPageCatalog() 内部会调 catalog()，后者把它清成 false。
@@ -664,6 +690,118 @@ void AppLauncher::setCustomApps(const QVector<AppEntry> &apps) {
     g_appPageDirty = true;
 }
 
+QStringList AppLauncher::parseHiddenApps(const QJsonArray &raw) {
+    QStringList out;
+    for (const QJsonValue &value : raw) {
+        QString id;
+        if (value.isString()) {
+            id = value.toString().trimmed();
+        } else if (value.isObject()) {
+            id = value.toObject().value(QStringLiteral("id")).toString().trimmed();
+        }
+        if (!id.isEmpty() && !out.contains(id)) {
+            out << id;
+        }
+    }
+    return out;
+}
+
+void AppLauncher::setHiddenApps(const QStringList &ids) {
+    g_hiddenApps.clear();
+    for (const QString &raw : ids) {
+        const QString id = raw.trimmed();
+        if (!id.isEmpty()) {
+            g_hiddenApps.insert(id);
+        }
+    }
+    g_appPageDirty = true;
+}
+
+QStringList AppLauncher::hiddenApps() {
+    QStringList out;
+    for (const QString &id : g_hiddenApps) {
+        out << id;
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+QStringList AppLauncher::sourceRoots(const QString &source) {
+    const QString key = source.trimmed().toLower();
+    if (key == QStringLiteral("startmenu")) {
+        return startMenuRoots();
+    }
+    if (key == QStringLiteral("desktop")) {
+        return desktopRoots();
+    }
+    return {};
+}
+
+QVector<AppSourceItem> AppLauncher::sourceItems(const QString &source,
+                                               const QStringList &roots) {
+    const QString key = source.trimmed().toLower();
+    QStringList dirs = roots;
+    QStringList filters;
+    bool recursive = false;
+    if (key == QStringLiteral("startmenu")) {
+        if (dirs.isEmpty()) {
+            dirs = startMenuRoots();
+        }
+        filters << QStringLiteral("*.lnk") << QStringLiteral("*.url");
+        recursive = true;
+    } else if (key == QStringLiteral("desktop")) {
+        if (dirs.isEmpty()) {
+            dirs = desktopRoots();
+        }
+        filters << QStringLiteral("*.lnk") << QStringLiteral("*.url")
+                << QStringLiteral("*.exe") << QStringLiteral("*.bat")
+                << QStringLiteral("*.cmd");
+        recursive = false;
+    } else {
+        return {};
+    }
+    QStringList seen;
+    QVector<AppSourceItem> out;
+    for (const QString &dir : dirs) {
+        if (dir.trimmed().isEmpty()) {
+            continue;
+        }
+        QDirIterator it(dir, filters, QDir::Files,
+                        recursive ? QDirIterator::Subdirectories
+                                  : QDirIterator::NoIteratorFlags);
+        while (it.hasNext()) {
+            const QString path = it.next();
+            const QFileInfo fi(path);
+            if (!fi.exists()) {
+                continue;
+            }
+            const QString name = fi.completeBaseName().trimmed();
+            if (name.isEmpty() ||
+                looksLikeUninstall(AppLauncher::normalize(name))) {
+                continue;
+            }
+            const QString abs = fi.absoluteFilePath();
+            const QString dedupe = abs.toLower();
+            if (seen.contains(dedupe)) {
+                continue;
+            }
+            seen << dedupe;
+            out.append(AppSourceItem{name, abs});
+        }
+    }
+    std::sort(out.begin(), out.end(),
+              [](const AppSourceItem &a, const AppSourceItem &b) {
+                  const int byName =
+                      QString::compare(a.name, b.name, Qt::CaseInsensitive);
+                  if (byName != 0) {
+                      return byName < 0;
+                  }
+                  return QString::compare(a.path, b.path,
+                                          Qt::CaseInsensitive) < 0;
+              });
+    return out;
+}
+
 // 目录 = 内置表 + 自定义，不过滤。它是**身份表**：语音识别
 // matchVoice、预设下拉 Presets::appKinds、自定义应用都读它。
 // 「哪些要显示在应用页」是另一层（appPageCatalog）：在这里过滤会让
@@ -692,6 +830,9 @@ const QVector<AppEntry> &AppLauncher::appPageCatalog() {
     const QHash<QString, bool> &index = appsIndexRef();
     visible.clear();
     for (const AppEntry &entry : catalog()) {
+        if (g_hiddenApps.contains(entry.id)) {
+            continue;
+        }
         if (entry.customPath.isEmpty()) {
             bool present = entryPresent(entry, index);
             if (!present && !index.isEmpty() && !entry.aumid.isEmpty()) {

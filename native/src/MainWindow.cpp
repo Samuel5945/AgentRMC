@@ -902,6 +902,8 @@ MainWindow::MainWindow(bool withTray, const QString &pin, bool autoListen,
     // ui.custom_apps 里的自定义应用灌进启动目录（应用页/语音「打开 xx」共用）。
     AppLauncher::setCustomApps(
         AppLauncher::parseCustomApps(store_->uiArray("custom_apps")));
+    AppLauncher::setHiddenApps(
+        AppLauncher::parseHiddenApps(store_->uiArray("hidden_apps")));
     if (!pin.isEmpty()) {
         store_->setPinned(pin);
     }
@@ -1173,6 +1175,11 @@ MainWindow::MainWindow(bool withTray, const QString &pin, bool autoListen,
                     }
                 }
             });
+    connect(appPage_, &AppPage::changed, this, [this] {
+        if (workWeb_ != nullptr) {
+            workWeb_->refresh();
+        }
+    });
     tabs_->addTab(appPage_, QString::fromUtf8("应用"));
     tabs_->addTab(buildGuidePage(), QString::fromUtf8("使用引导"));
     // 整个右半区（页签栏 + 页面）交给一个 WebView2 画，Qt 只留左侧语音面板。
@@ -4084,9 +4091,20 @@ void MainWindow::ensureLanServer() {
     // 白名单已在服务端验过；这里与桌面外壳走同一个 handleWebAction，
     // 做完它内部统一 refresh，桌面外壳自动跟着刷新，双端一致免费。
     lan_->setActionHandler([this](const QJsonObject &action) {
+        const QString cmd =
+            action.value(QStringLiteral("cmd")).toString();
+        // 应用页编辑：与桌面外壳共用 handleAppAction，返回值直接回给手机
+        // （添加失败/重名/空字段的原因要能显示在表单里）。
+        if (cmd == QStringLiteral("appAdd") ||
+            cmd == QStringLiteral("appRemove") ||
+            cmd == QStringLiteral("appHide") ||
+            cmd == QStringLiteral("appRestore") ||
+            cmd == QStringLiteral("appRescan") ||
+            cmd == QStringLiteral("appSources")) {
+            return handleAppAction(action);
+        }
         // 任意会话派发：不像待办派发那样有 work id，成功/拒绝要立刻回给手机。
-        if (action.value(QStringLiteral("cmd")).toString() ==
-            QStringLiteral("dispatchSession")) {
+        if (cmd == QStringLiteral("dispatchSession")) {
             const QString why = dispatchToSession(
                 action.value(QStringLiteral("agent")).toString(),
                 action.value(QStringLiteral("session")).toString(),
@@ -5736,6 +5754,47 @@ QJsonObject MainWindow::leftShellState() {
                                    : QJsonObject()}};
 }
 
+QJsonObject MainWindow::handleAppAction(const QJsonObject &action) {
+    const QString cmd = action.value(QStringLiteral("cmd")).toString();
+    QJsonObject result{
+        {QStringLiteral("ok"), false},
+        {QStringLiteral("code"), 400},
+        {QStringLiteral("cmd"), cmd},
+        {QStringLiteral("error"), QString::fromUtf8("应用页还没就绪")},
+    };
+    if (appPage_ != nullptr) {
+        if (cmd == QStringLiteral("appAdd")) {
+            result = appPage_->webAddApp(
+                action.value(QStringLiteral("name")).toString(),
+                action.value(QStringLiteral("path")).toString(),
+                action.value(QStringLiteral("aliases")));
+        } else if (cmd == QStringLiteral("appRemove")) {
+            result = appPage_->webRemoveApp(
+                action.value(QStringLiteral("name")).toString(),
+                action.value(QStringLiteral("path")).toString());
+        } else if (cmd == QStringLiteral("appHide")) {
+            result = appPage_->webHideApp(
+                action.value(QStringLiteral("id")).toString());
+        } else if (cmd == QStringLiteral("appRestore")) {
+            result = appPage_->webRestoreHidden(
+                action.value(QStringLiteral("id")).toString());
+        } else if (cmd == QStringLiteral("appRescan")) {
+            result = appPage_->webRescan();
+        } else if (cmd == QStringLiteral("appSources")) {
+            result = appPage_->webSources(
+                action.value(QStringLiteral("source")).toString());
+        } else if (cmd == QStringLiteral("appPickFile")) {
+            result = appPage_->webPickFile();
+        }
+    }
+    // 桌面外壳的单向 postMessage 拿不到返回值：统一走 __setAppResult 回推；
+    // 手机走 /m/action 的 HTTP 应答拿同一份 JSON。
+    if (workWeb_ != nullptr) {
+        workWeb_->pushAppResult(result);
+    }
+    return result;
+}
+
 void MainWindow::handleWebAction(const QJsonObject &action) {
     const QString cmd = action.value(QStringLiteral("cmd")).toString();
     const QString id = action.value(QStringLiteral("id")).toString();
@@ -6302,20 +6361,17 @@ void MainWindow::handleWebAction(const QJsonObject &action) {
         if (appPage_ != nullptr) {
             appPage_->webLaunch(id);
         }
-    } else if (cmd == QStringLiteral("appAdd")) {
-        if (appPage_ != nullptr) {
-            appPage_->webAddCustom();
-        }
-    } else if (cmd == QStringLiteral("appRemove")) {
-        if (appPage_ != nullptr) {
-            appPage_->webRemoveCustom(
-                action.value(QStringLiteral("name")).toString(),
-                action.value(QStringLiteral("path")).toString());
-        }
-    } else if (cmd == QStringLiteral("appRescan")) {
-        if (appPage_ != nullptr) {
-            appPage_->webRescan();
-        }
+    } else if (cmd == QStringLiteral("appAdd") ||
+               cmd == QStringLiteral("appRemove") ||
+               cmd == QStringLiteral("appHide") ||
+               cmd == QStringLiteral("appRestore") ||
+               cmd == QStringLiteral("appRescan") ||
+               cmd == QStringLiteral("appSources") ||
+               cmd == QStringLiteral("appPickFile")) {
+        // 应用页编辑统一入口（与手机 /m/action 同一条 handleAppAction）；
+        // appPickFile 只在桌面外壳弹本机选文件对话框，不进手机白名单。
+        handleAppAction(action);
+        return;
     } else if (cmd == QStringLiteral("appVoice")) {
         if (appPage_ != nullptr) {
             appPage_->webSetVoiceLaunch(action.value(QStringLiteral("on")).toBool());

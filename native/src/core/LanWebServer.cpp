@@ -398,9 +398,10 @@ bool LanWebServer::revokeDevice(const QString &id) {
 bool LanWebServer::isAllowedAction(const QString &cmd) {
     // 白名单制：手机上点了会在 PC 弹 Qt 对话框或改本机配置的命令一律不进。
     // tts 会弹 TtsSettingsDialog，readLast 只是让 PC 念最近转写，可以进。
-    // 应用页（手机第三个页签）只放「点卡启动」：appVoice / appSystem 两个开关
-    // 是电脑端应用页的东西，手机端已不画（用户 2026-11-25 定），不再进白名单；
-    // appAdd / appRemove 会弹添加/移除对话框，也不进。
+    // 应用页（手机第三个页签）：点卡启动 + 添加/移除自定义/隐藏内置/恢复默认/
+    // 重新扫描/挑来源目录都走 handleAppAction 的纯数据接口，不弹 Qt 对话框，
+    // 可以进；appVoice / appSystem 两个开关是电脑端应用页的东西，手机端不画
+    // （用户 2026-11-25 定）仍不进；appPickFile 会在 PC 弹系统选文件框，绝不进。
     return cmd == QStringLiteral("ack") || cmd == QStringLiteral("dispatch") ||
            cmd == QStringLiteral("dispatchSession") ||
            cmd == QStringLiteral("control") ||
@@ -410,7 +411,13 @@ bool LanWebServer::isAllowedAction(const QString &cmd) {
            cmd == QStringLiteral("raiseZcode") ||
            cmd == QStringLiteral("restartZcode") ||
            cmd == QStringLiteral("readLast") ||
-           cmd == QStringLiteral("appOpen");
+           cmd == QStringLiteral("appOpen") ||
+           cmd == QStringLiteral("appAdd") ||
+           cmd == QStringLiteral("appRemove") ||
+           cmd == QStringLiteral("appHide") ||
+           cmd == QStringLiteral("appRestore") ||
+           cmd == QStringLiteral("appRescan") ||
+           cmd == QStringLiteral("appSources");
 }
 
 QStringList LanWebServer::lanUrls(quint16 port) {
@@ -2294,12 +2301,73 @@ body.dling #toast{bottom:calc(132px + env(safe-area-inset-bottom))}
  .appcard.on{cursor:pointer}
  .appcard:active{background:var(--w10)}
  .appcard .aico{width:44px;height:44px;display:flex;align-items:center;
-   justify-content:center}
+   justify-content:center;position:relative}
  .appcard .aico img{width:44px;height:44px;display:block;border-radius:9px}
  .appcard .aname{font-size:12px;color:var(--text);font-weight:600;
    text-align:center;line-height:1.3;word-break:break-word;
    display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
    overflow:hidden}
+ .appcard .adel{position:absolute;top:-7px;right:-7px;width:24px;height:24px;
+   border-radius:7px;border:0;background:var(--w10);color:var(--muted);
+   font-size:13px;font-weight:700;line-height:1;display:flex;align-items:center;
+   justify-content:center;padding:0}
+ .appcard .adel:active{background:var(--danger);color:var(--on-accent)}
+ /* 应用页编辑：工具条 + 添加/移除弹层。颜色走主题 token；弹层和来源列表
+    各自内部滚，不出现可见滚动条。 */
+ #papps .apbar{flex:0 0 auto;display:flex;gap:7px;padding:8px 14px 4px}
+ .apbar .hbtn{flex:1 1 0;min-height:40px;font-size:12.5px;padding:6px 8px}
+ .apmask{position:fixed;inset:0;z-index:2147483000;background:rgba(0,0,0,.5);
+   display:flex;align-items:flex-end;justify-content:center;padding:12px}
+ .apbox{width:100%;max-width:520px;max-height:88dvh;display:flex;flex-direction:column;
+   gap:8px;padding:14px;border-radius:16px;border:1px solid var(--w18);
+   background:var(--panel,var(--surface));
+   box-shadow:0 12px 34px var(--w18)}
+ .aphead{flex:0 0 auto;display:flex;align-items:center;gap:8px;
+   font-size:15px;color:var(--text)}
+ .apx{margin-left:auto;min-width:40px;min-height:40px;border:0;border-radius:10px;
+   background:transparent;color:var(--muted);font-size:20px;line-height:1}
+ .apx:active{background:var(--w10)}
+ .apbody{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;gap:8px;
+   overflow-y:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+ .apbody::-webkit-scrollbar{width:0;height:0}
+ .aptabs{display:flex;gap:7px}
+ .aptab{flex:1 1 0;min-height:38px;border:1px solid var(--w14);
+   background:var(--w6);color:var(--text-dim);font-size:13px;border-radius:10px;
+   font-family:inherit}
+ .aptab.on{border-color:var(--a64);background:var(--a26);color:var(--accent);
+   font-weight:600}
+ .apfilter{width:100%;font-size:14px;color:var(--text);background:var(--w8);
+   border:1px solid var(--w14);border-radius:10px;padding:9px 10px;
+   font-family:inherit}
+ .apfilter:focus{outline:none;border-color:var(--accent)}
+ .apsrc{max-height:180px;overflow-y:auto;scrollbar-width:none;
+   border:1px solid var(--w14);border-radius:10px;background:var(--w6);
+   padding:3px;-webkit-overflow-scrolling:touch}
+ .apsrc::-webkit-scrollbar{width:0;height:0}
+ .apitem{width:100%;display:flex;flex-direction:column;gap:1px;
+   align-items:flex-start;border:0;border-radius:8px;background:transparent;
+   color:var(--text-dim);padding:7px 8px;text-align:left;font-family:inherit}
+ .apitem:active{background:var(--w10)}
+ .apitem.on{background:var(--a26);color:var(--accent)}
+ .apitem .nm{font-size:13.5px;font-weight:600}
+ .apitem .pt{font-size:11px;color:var(--muted2);max-width:100%;overflow:hidden;
+   text-overflow:ellipsis;white-space:nowrap}
+ .apsrcempty{padding:10px 8px;font-size:12.5px;color:var(--muted2)}
+ .apfield{display:flex;flex-direction:column;gap:4px;font-size:11.5px;
+   color:var(--muted2)}
+ .apfield input{width:100%;font-size:14px;color:var(--text);background:var(--w8);
+   border:1px solid var(--w14);border-radius:10px;padding:9px 10px;
+   font-family:inherit}
+ .apfield input:focus{outline:none;border-color:var(--accent);
+   background:var(--w10)}
+ .apnote{min-height:18px;font-size:12px;line-height:1.5;color:var(--muted2);
+   word-break:break-word}
+ .apnote.bad{color:var(--warn)}
+ .apctext{font-size:13.5px;line-height:1.65;color:var(--text-dim);
+   word-break:break-word}
+ .apfoot{flex:0 0 auto;display:flex;gap:8px;justify-content:flex-end;
+   padding-top:4px}
+ .apfoot .btn{min-height:44px;padding:8px 14px}
  /* 底部页签 */
  #tabbar{flex:0 0 auto;display:flex;border-top:1px solid var(--w14);
    background:linear-gradient(180deg,var(--surface),var(--surface2));
@@ -2363,7 +2431,40 @@ body.dling #toast{bottom:calc(132px + env(safe-area-inset-bottom))}
     <p>电脑上的 Agent 产生过会话后，这里会按项目列出来。<br>只读本地会话库，不会改动 PC 当前会话。</p>
    </div>
   </div>
-  <div id="papps" class="page" hidden><div id="appsBody" class="scroll"></div></div>
+  <div id="papps" class="page" hidden>
+   <div class="apbar">
+    <button class="hbtn" id="appsAdd">添加应用</button>
+    <button class="hbtn" id="appsRestore" hidden>恢复默认</button>
+    <button class="hbtn" id="appsRescan">重新扫描</button>
+   </div>
+   <div id="appsBody" class="scroll"></div>
+   <div class="apmask" id="apMask" hidden>
+    <div class="apbox" role="dialog" aria-modal="true" aria-labelledby="apTitle">
+     <div class="aphead"><b id="apTitle">添加应用</b><button class="apx" id="apClose" aria-label="关闭">×</button></div>
+     <div id="apForm" class="apbody">
+      <div class="aptabs">
+       <button type="button" class="aptab on" data-src="startmenu">开始菜单</button>
+       <button type="button" class="aptab" data-src="desktop">桌面</button>
+      </div>
+      <input class="apfilter" id="apFilter" placeholder="筛选应用…" autocomplete="off" spellcheck="false">
+      <div class="apsrc" id="apSrcList"></div>
+      <label class="apfield">名称（说话用）<input id="apName" placeholder="例如：OpenSquilla" autocomplete="off" spellcheck="false"></label>
+      <label class="apfield">路径（exe / .lnk / 网址）<input id="apPath" placeholder="C:\Program Files\...\app.exe" autocomplete="off" spellcheck="false"></label>
+      <label class="apfield">别名（可选，空格分隔）<input id="apAlias" placeholder="例如：squilla 斯齐拉" autocomplete="off" spellcheck="false"></label>
+      <div class="apnote" id="apNote"></div>
+     </div>
+     <div id="apConfirm" class="apbody" hidden>
+      <div class="apctext" id="apCText"></div>
+      <div class="apnote" id="apCNote"></div>
+     </div>
+     <div class="apfoot">
+      <button class="btn" id="apCancel">取消</button>
+      <button class="btn primary" id="apConfirmBtn" hidden>确认</button>
+      <button class="btn primary" id="apSave">保存</button>
+     </div>
+    </div>
+   </div>
+  </div>
   <div id="pchat" class="page" hidden>
    <div class="chathead">
     <button class="cicobtn" id="chatBack" aria-label="返回待办"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5 8 12l7 7"/></svg></button>
@@ -4664,9 +4765,176 @@ if(archTotal){
 }
  list.scrollTop=keep;
 }
+const AP_EDIT={source:'startmenu',sources:{},filter:'',loading:false,confirm:null};
+function apSetNote(text,bad){
+ const el=$('apNote');if(!el)return;
+ el.textContent=text||'';el.classList.toggle('bad',!!bad);
+}
+function apSetCNote(text,bad){
+ const el=$('apCNote');if(!el)return;
+ el.textContent=text||'';el.classList.toggle('bad',!!bad);
+}
+function apSetSource(src){
+ AP_EDIT.source=src;
+ document.querySelectorAll('#apForm .aptab').forEach(b=>
+  b.classList.toggle('on',b.dataset.src===src));
+ apLoadSource(src);
+}
+async function apLoadSource(src){
+ if(AP_EDIT.sources[src]){apRenderSources();return;}
+ AP_EDIT.loading=true;apRenderSources();
+ try{
+  const res=await postResult({cmd:'appSources',source:src});
+  const d=res&&res.data?res.data:null;
+  if(d&&d.cmd==='appSources'&&d.ok) AP_EDIT.sources[src]=d;
+  else AP_EDIT.sources[src]={items:[],error:(d&&d.error)||'读取失败'};
+ }catch(e){AP_EDIT.sources[src]={items:[],error:'读取失败'};}
+ AP_EDIT.loading=false;apRenderSources();
+}
+function apRenderSources(){
+ const list=$('apSrcList');if(!list)return;
+ const keep=list.scrollTop;
+ list.replaceChildren();
+ const data=AP_EDIT.sources[AP_EDIT.source];
+ if(!data){
+  const d=document.createElement('div');d.className='apsrcempty';
+  d.textContent=AP_EDIT.loading?'正在读取…':'请选择来源目录';
+  list.append(d);return;
+ }
+ if(data.error&&!(data.items||[]).length){
+  const d=document.createElement('div');d.className='apsrcempty';
+  d.textContent=data.error;list.append(d);return;
+ }
+ const q=(AP_EDIT.filter||'').trim().toLowerCase();
+ const items=(data.items||[]).filter(it=>!q||
+  String(it.name||'').toLowerCase().includes(q)||
+  String(it.path||'').toLowerCase().includes(q));
+ if(!items.length){
+  const d=document.createElement('div');d.className='apsrcempty';
+  d.textContent=q?'没有匹配的应用':'这个位置没有找到应用或快捷方式';
+  list.append(d);return;
+ }
+ const curPath=(($('apPath')&&$('apPath').value)||'').trim().toLowerCase();
+ items.forEach(it=>{
+  const b=document.createElement('button');b.type='button';b.className='apitem';
+  if(curPath&&String(it.path||'').toLowerCase()===curPath)b.classList.add('on');
+  const nm=document.createElement('span');nm.className='nm';
+  nm.textContent=it.name||'';
+  const pt=document.createElement('span');pt.className='pt';
+  pt.textContent=it.path||'';
+  b.onclick=()=>{
+   $('apName').value=it.name||'';
+   $('apPath').value=it.path||'';
+   apSetNote('已填入「'+(it.name||'')+'」；可继续改别名或手动调整。',false);
+   apRenderSources();
+  };
+  b.append(nm,pt);list.append(b);
+ });
+ list.scrollTop=keep;
+}
+function apOpenForm(){
+ const m=$('apMask');if(!m)return;
+ AP_EDIT.source='startmenu';AP_EDIT.sources={};AP_EDIT.filter='';
+ AP_EDIT.loading=false;AP_EDIT.confirm=null;
+ $('apForm').hidden=false;$('apConfirm').hidden=true;
+ $('apSave').hidden=false;$('apSave').disabled=false;
+ $('apConfirmBtn').hidden=true;$('apConfirmBtn').disabled=false;
+ $('apTitle').textContent='添加应用';
+ $('apName').value='';$('apPath').value='';$('apAlias').value='';
+ $('apFilter').value='';
+ document.querySelectorAll('#apForm .aptab').forEach(b=>
+  b.classList.toggle('on',b.dataset.src==='startmenu'));
+ apSetNote('点上面「开始菜单 / 桌面」里的应用可自动填入名称和路径；也可以手填。',false);
+ m.hidden=false;
+ apLoadSource('startmenu');
+}
+function apClose(){
+ const m=$('apMask');if(m)m.hidden=true;
+ AP_EDIT.confirm=null;
+}
+function apOpenConfirm(kind,row){
+ const m=$('apMask');if(!m)return;
+ AP_EDIT.confirm={kind:kind,row:row||null};
+ $('apForm').hidden=true;$('apConfirm').hidden=false;
+ $('apSave').hidden=true;$('apConfirmBtn').hidden=false;
+ $('apConfirmBtn').disabled=false;
+ let title='',text='',label='确认';
+ if(kind==='remove'){
+  title='移除自定义应用';
+  text='不再通过语音/按键打开「'+(row.name||'')+'」？应用本身不会被卸载。';
+  label='确认移除';
+ }else if(kind==='hide'){
+  title='隐藏内置应用';
+  text='从应用页隐藏「'+(row.name||'')+'」？应用本身不会被卸载，随时可点「恢复默认」找回。';
+  label='确认隐藏';
+ }else{
+  title='恢复默认';
+  const hidden=((STATE||{}).apps||{}).hiddenApps||[];
+  text='把所有被隐藏的内置应用重新显示到应用页'+
+   (hidden.length?'（'+hidden.map(x=>x.name||x.id).join('、')+'）':'')+'？';
+  label='恢复默认';
+ }
+ $('apTitle').textContent=title;
+ $('apCText').textContent=text;
+ $('apConfirmBtn').textContent=label;
+ apSetCNote('',false);
+ m.hidden=false;
+}
+async function apSaveForm(){
+ const name=($('apName').value||'').trim();
+ const path=($('apPath').value||'').trim();
+ if(!name||!path){apSetNote('名称和路径都要填。',true);return;}
+ const aliases=($('apAlias').value||'').split(/[\s,，]+/).map(s=>s.trim()).filter(Boolean);
+ $('apSave').disabled=true;apSetNote('正在保存…',false);
+ const res=await postResult({cmd:'appAdd',name:name,path:path,aliases:aliases});
+ $('apSave').disabled=false;
+ const d=res&&res.data?res.data:null;
+ if(res&&res.ok&&d&&d.ok){
+  apClose();toast('已添加「'+(d.name||name)+'」');load();
+ }else{
+  apSetNote((d&&d.error)||'保存失败',true);
+ }
+}
+async function apConfirmSubmit(){
+ const c=AP_EDIT.confirm;if(!c)return;
+ $('apConfirmBtn').disabled=true;apSetCNote('',false);
+ let payload=null,okMsg='';
+ if(c.kind==='remove'){
+  payload={cmd:'appRemove',name:c.row.name,path:c.row.customPath};
+  okMsg='已移除自定义应用';
+ }else if(c.kind==='hide'){
+  payload={cmd:'appHide',id:c.row.id};
+  okMsg='已隐藏，可点「恢复默认」找回';
+ }else{
+  payload={cmd:'appRestore'};
+  okMsg='已恢复默认';
+ }
+ const res=await postResult(payload);
+ $('apConfirmBtn').disabled=false;
+ const d=res&&res.data?res.data:null;
+ if(res&&res.ok&&d&&d.ok){
+  apClose();toast(okMsg);load();
+ }else{
+  apSetCNote((d&&d.error)||'操作失败',true);
+ }
+}
+async function apRescan(){
+ const res=await postResult({cmd:'appRescan'});
+ AP_EDIT.sources={};
+ const d=res&&res.data?res.data:null;
+ toast(res&&res.ok&&d&&d.ok?'已重新扫描':'重新扫描失败');
+ load();
+}
 function renderApps(){
  const a=(STATE||{}).apps||{};
  const body=$('appsBody');if(!body)return;
+ const hidden=a.hiddenApps||[];
+ const rb=$('appsRestore');
+ if(rb){
+  rb.hidden=!hidden.length;
+  rb.title=hidden.length?'恢复被隐藏的内置应用：'+
+   hidden.map(x=>x.name||x.id).join('、'):'恢复被隐藏的内置应用';
+ }
  // 2.5s 一轮轮询：目录没变就不重建卡片，省得每次刷新都重置点击与滚动。
  const sig=JSON.stringify(a);
  if(sig===appsSig)return;
@@ -4682,6 +4950,16 @@ function renderApps(){
   card.className='appcard'+(r.found?' on':'');
   const ico=document.createElement('div');ico.className='aico';
   if(r.icon){const im=document.createElement('img');im.src=r.icon;im.alt='';ico.append(im);}
+  const del=document.createElement('button');
+  del.className='adel';del.type='button';del.textContent='×';
+  if(r.custom){
+   del.title='从自定义应用里移除（不影响应用本身）';
+   del.onclick=(e)=>{e.stopPropagation();apOpenConfirm('remove',r);};
+  }else{
+   del.title='从应用页隐藏（可在「恢复默认」找回）';
+   del.onclick=(e)=>{e.stopPropagation();apOpenConfirm('hide',r);};
+  }
+  ico.append(del);
   // 图标 + 应用名：名字要留，否则一排图标认不出谁是谁（用户 2026-11-25）。
   // 状态文案/汇总/开关仍只在电脑端画；tooltip 带完整状态备查。
   const n=document.createElement('span');n.className='aname';n.textContent=r.name||'';
@@ -4744,6 +5022,18 @@ document.querySelectorAll('#tabbar .tab').forEach(b=>{
   render();
  };
 });
+$('appsAdd').onclick=apOpenForm;
+$('appsRestore').onclick=()=>apOpenConfirm('restore');
+$('appsRescan').onclick=apRescan;
+$('apClose').onclick=apClose;
+$('apCancel').onclick=apClose;
+$('apSave').onclick=apSaveForm;
+$('apConfirmBtn').onclick=apConfirmSubmit;
+$('apFilter').oninput=e=>{AP_EDIT.filter=e.target.value||'';apRenderSources();};
+document.querySelectorAll('#apForm .aptab').forEach(b=>{
+ b.onclick=()=>apSetSource(b.dataset.src);
+});
+$('apMask').onclick=e=>{if(e.target===$('apMask'))apClose();};
 (function(){
  $('pairName').value=autoName();
  const m=location.hash.match(/pair=([^&]+)/);

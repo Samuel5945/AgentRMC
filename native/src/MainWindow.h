@@ -205,6 +205,9 @@ private:
     QJsonObject remoteCardState();
     QJsonObject leftShellState();
     void handleWebAction(const QJsonObject &action);
+    // 应用页的编辑动作（添加/移除/隐藏/恢复/扫描/来源目录/选文件）：桌面外壳、
+    // 手机 /m/action 共用这一处实现，返回值给手机当 /m/action 应答。
+    QJsonObject handleAppAction(const QJsonObject &action);
     QString selectedWorkId() const;
     QJsonArray workersArray() const;
     QString workersJson() const;

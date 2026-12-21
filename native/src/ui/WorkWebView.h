@@ -51,6 +51,9 @@ public:
     void pushDeleteResult(const QJsonObject &result);
     // 回收站面板的推送（桌面壳专属：手机端不开放删除与回收站）。
     void pushTrash(const QJsonObject &payload);
+    // 应用页动作的应答（来源目录列表 / 手选文件结果 / 添加失败原因…）：
+    // 页面挂 window.__setAppResult。
+    void pushAppResult(const QJsonObject &result);
     // WebView2 的边界是物理像素：跨屏换 DPI 时主窗拿原生消息催一次重喂。
     void syncBounds();
     bool ready() const { return webviewReady(); }

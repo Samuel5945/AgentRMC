@@ -3,6 +3,7 @@
 #include "core/Profiles.h"
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QStringList>
@@ -10,6 +11,7 @@
 #include <QTemporaryDir>
 
 #include <QFile>
+#include <QFileInfo>
 
 #include <cstdio>
 
@@ -231,6 +233,93 @@ int main(int argc, char *argv[]) {
     ok &= check(Presets::describeAction(customAction, false) ==
                     QStringLiteral("打开 我的工具"),
                 "describe custom launch");
+
+    // —— 默认来源目录（开始菜单 / 桌面）+ 隐藏内置应用（ui.hidden_apps）——
+    // 用临时目录造一批真快捷方式文件，走与线上相同的扫描函数。
+    QTemporaryDir sourceDir;
+    ok &= check(sourceDir.isValid(), "source temp dir");
+    const auto touch = [](const QString &path) {
+        QDir().mkpath(QFileInfo(path).absolutePath());
+        QFile file(path);
+        if (file.open(QIODevice::WriteOnly)) {
+            file.write("x");
+            file.close();
+        }
+    };
+    const QString menuRoot = sourceDir.filePath(QStringLiteral("menu"));
+    const QString deskRoot = sourceDir.filePath(QStringLiteral("desktop"));
+    // 测试进程环境会拦掉直接创建的 .lnk（写完即消失），用同属快捷方式过滤器的
+    // .url 覆盖开始菜单路径；上线同样收 .url，.lnk 走同一条 QDirIterator 分支。
+    touch(menuRoot + QStringLiteral("/工具/MyTool.url"));
+    touch(menuRoot + QStringLiteral("/Zed App.url"));
+    touch(menuRoot + QStringLiteral("/uninstall foo.url"));
+    touch(menuRoot + QStringLiteral("/readme.txt"));
+    touch(deskRoot + QStringLiteral("/DeskApp.url"));
+    touch(deskRoot + QStringLiteral("/Docs.url"));
+    touch(deskRoot + QStringLiteral("/run.exe"));
+    touch(deskRoot + QStringLiteral("/batch.cmd"));
+    touch(deskRoot + QStringLiteral("/nested/Deep.url"));
+    touch(deskRoot + QStringLiteral("/卸载 工具.url"));
+    const QVector<AppSourceItem> menuItems =
+        AppLauncher::sourceItems(QStringLiteral("startmenu"), {menuRoot});
+    ok &= check(menuItems.size() == 2, "start menu picks shortcuts only, skips uninstall/txt");
+    ok &= check(menuItems.size() == 2 &&
+                    menuItems.at(0).name == QStringLiteral("MyTool") &&
+                    menuItems.at(0).path.endsWith(QStringLiteral("MyTool.url")) &&
+                    menuItems.at(1).name == QStringLiteral("Zed App"),
+                "start menu items carry name + absolute path, sorted");
+    const QVector<AppSourceItem> deskItems =
+        AppLauncher::sourceItems(QStringLiteral("desktop"), {deskRoot});
+    QStringList deskNames;
+    for (const AppSourceItem &item : deskItems) {
+        deskNames << item.name;
+    }
+    ok &= check(deskItems.size() == 4, "desktop picks url/exe/cmd, skips txt/uninstall/nested");
+    ok &= check(deskNames.contains(QStringLiteral("DeskApp")) &&
+                    deskNames.contains(QStringLiteral("Docs")) &&
+                    deskNames.contains(QStringLiteral("run")) &&
+                    deskNames.contains(QStringLiteral("batch")),
+                "desktop item names are suffix-free");
+    ok &= check(AppLauncher::sourceItems(QStringLiteral("bogus"), {deskRoot}).isEmpty(),
+                "unknown source returns empty");
+    ok &= check(AppLauncher::sourceRoots(QStringLiteral("bogus")).isEmpty(),
+                "unknown source has no roots");
+
+    const QStringList parsedHidden = AppLauncher::parseHiddenApps(QJsonArray{
+        QStringLiteral("browser"),
+        QJsonObject{{QStringLiteral("id"), QStringLiteral("chrome")}},
+        QStringLiteral("browser"),
+        QStringLiteral("  "),
+    });
+    ok &= check(parsedHidden.size() == 2 &&
+                    parsedHidden.contains(QStringLiteral("browser")) &&
+                    parsedHidden.contains(QStringLiteral("chrome")),
+                "parse hidden apps accepts strings/objects and dedupes");
+    AppLauncher::setHiddenApps(parsedHidden);
+    bool browserVisible = false;
+    for (const AppEntry &entry : AppLauncher::appPageCatalog()) {
+        if (entry.id == QStringLiteral("browser")) {
+            browserVisible = true;
+        }
+    }
+    ok &= check(!browserVisible, "hidden built-in is filtered from app page");
+    bool browserIdentity = false;
+    for (const AppEntry &entry : AppLauncher::catalog()) {
+        if (entry.id == QStringLiteral("browser")) {
+            browserIdentity = true;
+        }
+    }
+    ok &= check(browserIdentity, "hidden built-in stays in identity catalog (voice)");
+    ok &= check(AppLauncher::hiddenApps().contains(QStringLiteral("chrome")),
+                "hidden apps accessor");
+    AppLauncher::setHiddenApps({});
+    bool browserBack = false;
+    for (const AppEntry &entry : AppLauncher::appPageCatalog()) {
+        if (entry.id == QStringLiteral("browser")) {
+            browserBack = true;
+        }
+    }
+    ok &= check(browserBack, "restore defaults shows built-in again");
 
     // 「启动应用」预设要能写回 profiles.json，并原样读回来给 Router 用。
     QTemporaryDir dir;

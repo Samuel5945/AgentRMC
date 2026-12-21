@@ -140,12 +140,36 @@ int main(int argc, char **argv) {
         R"({"work":{"items":[]},"meta":{"version":"test"}})");
     lan.setStateProvider([&] { return providerState; });
     QString lastCmd;
+    QJsonObject lastAction;
     int actionCalls = 0;
     lan.setActionHandler([&](const QJsonObject &action) {
         lastCmd = action.value(QStringLiteral("cmd")).toString();
+        lastAction = action;
         ++actionCalls;
+        if (lastCmd == QStringLiteral("appAdd") &&
+            action.value(QStringLiteral("name")).toString().trimmed().isEmpty()) {
+            return QJsonObject{{QStringLiteral("ok"), false},
+                               {QStringLiteral("code"), 400},
+                               {QStringLiteral("cmd"), lastCmd},
+                               {QStringLiteral("error"),
+                                QStringLiteral("名称和路径都要填。")}};
+        }
+        if (lastCmd == QStringLiteral("appSources")) {
+            return QJsonObject{
+                {QStringLiteral("ok"), true},
+                {QStringLiteral("code"), 200},
+                {QStringLiteral("cmd"), lastCmd},
+                {QStringLiteral("source"),
+                 action.value(QStringLiteral("source")).toString()},
+                {QStringLiteral("items"),
+                 QJsonArray{QJsonObject{
+                     {QStringLiteral("name"), QStringLiteral("TestApp")},
+                     {QStringLiteral("path"),
+                      QStringLiteral("C:/Test/TestApp.lnk")}}}}};
+        }
         return QJsonObject{{QStringLiteral("ok"), true},
-                           {QStringLiteral("code"), 200}};
+                           {QStringLiteral("code"), 200},
+                           {QStringLiteral("cmd"), lastCmd}};
     });
     QString lastTranscriptId;
     int lastOffset = -1;
@@ -353,6 +377,26 @@ int main(int argc, char **argv) {
         check(resp.contains("cmd:'appOpen'"), "GET /m/ apps launch wiring", resp);
         // 图标下方要带应用名（只留图标会认不出谁是谁）。
         check(resp.contains("aname"), "GET /m/ app card keeps the name", resp);
+        // 应用页可编辑：工具条 + 添加/移除弹层 + 开始菜单/桌面两个默认来源 +
+        // 与桌面外壳同一套 app* 动作（走 /m/action 白名单，不弹 Qt 对话框）。
+        check(resp.contains("id=\"appsAdd\""), "GET /m/ apps add button", resp);
+        check(resp.contains("id=\"appsRestore\""), "GET /m/ apps restore button", resp);
+        check(resp.contains("id=\"appsRescan\""), "GET /m/ apps rescan button", resp);
+        check(resp.contains("id=\"apMask\""), "GET /m/ apps editor modal", resp);
+        check(resp.contains("id=\"apSrcList\""), "GET /m/ apps source picker", resp);
+        check(resp.contains("data-src=\"startmenu\""), "GET /m/ source start menu", resp);
+        check(resp.contains("data-src=\"desktop\""), "GET /m/ source desktop", resp);
+        check(resp.contains("开始菜单") && resp.contains("桌面"),
+              "GET /m/ source labels", resp);
+        check(resp.contains("function apOpenForm"), "GET /m/ apps add form handler", resp);
+        check(resp.contains("function apOpenConfirm"), "GET /m/ apps confirm handler", resp);
+        check(resp.contains("cmd:'appAdd'"), "GET /m/ apps add wiring", resp);
+        check(resp.contains("cmd:'appRemove'"), "GET /m/ apps remove wiring", resp);
+        check(resp.contains("cmd:'appHide'"), "GET /m/ apps hide wiring", resp);
+        check(resp.contains("cmd:'appRestore'"), "GET /m/ apps restore wiring", resp);
+        check(resp.contains("cmd:'appRescan'"), "GET /m/ apps rescan wiring", resp);
+        check(resp.contains("cmd:'appSources'"), "GET /m/ apps source wiring", resp);
+        check(!resp.contains("appPickFile"), "GET /m/ apps no native file picker", resp);
         // 这些只在电脑端有意义，手机端不该出现。
         check(!resp.contains("apphead"), "GET /m/ apps page has no heading text",
               resp);
@@ -1191,8 +1235,9 @@ int main(int argc, char **argv) {
                 },
                 next);
     });
-    // 17b. 应用页动作：手机端只留「点卡启动」（appOpen）。appVoice / appSystem
-    // 两个开关只在电脑端应用页，手机端不画，因此不在 LAN 白名单内。
+    // 17b. 应用页动作：点卡启动（appOpen）+ 纯数据编辑（appAdd / appRemove /
+    // appHide / appRestore / appRescan / appSources）。appVoice / appSystem
+    // 两个开关只在电脑端应用页，手机端不画，仍不在 LAN 白名单内。
     seq.add([&](std::function<void()> next) {
         request(app, port,
                 post("/m/action", R"({"cmd":"appOpen","id":"browser"})",
@@ -1224,14 +1269,109 @@ int main(int argc, char **argv) {
                 },
                 next);
     });
-    // 应用页的添加/移除会弹 Qt 对话框，绝不进白名单。
+    // 应用页编辑动作（添加/移除自定义/隐藏内置/恢复默认/扫描/来源目录）在
+    // 白名单内，走纯数据接口（不弹 Qt 对话框），返回值原样回给手机。
+    seq.add([&](std::function<void()> next) {
+        request(app, port,
+                post("/m/action",
+                     R"({"cmd":"appAdd","name":"My Tool","path":"C:/Tools/MyTool.exe","aliases":["tool","我的工具"]})",
+                     csrf() + cookieHeader(token)),
+                [&](const QByteArray &resp) {
+                    check(resp.startsWith("HTTP/1.1 200"), "appAdd 200", resp);
+                    check(lastCmd == QStringLiteral("appAdd"), "appAdd handler");
+                    check(lastAction.value(QStringLiteral("name")).toString() ==
+                              QStringLiteral("My Tool") &&
+                              lastAction.value(QStringLiteral("path")).toString() ==
+                                  QStringLiteral("C:/Tools/MyTool.exe") &&
+                              lastAction.value(QStringLiteral("aliases")).toArray().size() == 2,
+                          "appAdd fields passthrough");
+                    check(actionCalls == 4, "appAdd call count");
+                },
+                next);
+    });
     seq.add([&](std::function<void()> next) {
         request(app, port,
                 post("/m/action", R"({"cmd":"appAdd"})",
                      csrf() + cookieHeader(token)),
                 [&](const QByteArray &resp) {
-                    check(resp.startsWith("HTTP/1.1 403"), "appAdd 403", resp);
-                    check(actionCalls == 3, "appAdd blocked not executed");
+                    check(resp.startsWith("HTTP/1.1 400"), "appAdd invalid 400", resp);
+                    check(resp.contains("\"ok\":false") &&
+                              resp.contains("名称和路径都要填"),
+                          "appAdd error passthrough", resp);
+                    check(actionCalls == 5, "appAdd invalid call count");
+                },
+                next);
+    });
+    seq.add([&](std::function<void()> next) {
+        request(app, port,
+                post("/m/action", R"({"cmd":"appSources","source":"startmenu"})",
+                     csrf() + cookieHeader(token)),
+                [&](const QByteArray &resp) {
+                    check(resp.startsWith("HTTP/1.1 200"), "appSources 200", resp);
+                    check(lastCmd == QStringLiteral("appSources"), "appSources handler");
+                    check(lastAction.value(QStringLiteral("source")).toString() ==
+                              QStringLiteral("startmenu"),
+                          "appSources source passthrough");
+                    check(resp.contains("TestApp") &&
+                              resp.contains("C:/Test/TestApp.lnk"),
+                          "appSources items passthrough", resp);
+                    check(actionCalls == 6, "appSources call count");
+                },
+                next);
+    });
+    seq.add([&](std::function<void()> next) {
+        request(app, port,
+                post("/m/action",
+                     R"({"cmd":"appRemove","name":"My Tool","path":"C:/Tools/MyTool.exe"})",
+                     csrf() + cookieHeader(token)),
+                [&](const QByteArray &resp) {
+                    check(resp.startsWith("HTTP/1.1 200"), "appRemove 200", resp);
+                    check(lastCmd == QStringLiteral("appRemove"), "appRemove handler");
+                    check(actionCalls == 7, "appRemove call count");
+                },
+                next);
+    });
+    seq.add([&](std::function<void()> next) {
+        request(app, port,
+                post("/m/action", R"({"cmd":"appHide","id":"chrome"})",
+                     csrf() + cookieHeader(token)),
+                [&](const QByteArray &resp) {
+                    check(resp.startsWith("HTTP/1.1 200"), "appHide 200", resp);
+                    check(lastCmd == QStringLiteral("appHide"), "appHide handler");
+                    check(actionCalls == 8, "appHide call count");
+                },
+                next);
+    });
+    seq.add([&](std::function<void()> next) {
+        request(app, port,
+                post("/m/action", R"({"cmd":"appRestore"})",
+                     csrf() + cookieHeader(token)),
+                [&](const QByteArray &resp) {
+                    check(resp.startsWith("HTTP/1.1 200"), "appRestore 200", resp);
+                    check(lastCmd == QStringLiteral("appRestore"), "appRestore handler");
+                    check(actionCalls == 9, "appRestore call count");
+                },
+                next);
+    });
+    seq.add([&](std::function<void()> next) {
+        request(app, port,
+                post("/m/action", R"({"cmd":"appRescan"})",
+                     csrf() + cookieHeader(token)),
+                [&](const QByteArray &resp) {
+                    check(resp.startsWith("HTTP/1.1 200"), "appRescan 200", resp);
+                    check(lastCmd == QStringLiteral("appRescan"), "appRescan handler");
+                    check(actionCalls == 10, "appRescan call count");
+                },
+                next);
+    });
+    // 手选本机文件会在 PC 弹系统文件框，绝不进手机白名单。
+    seq.add([&](std::function<void()> next) {
+        request(app, port,
+                post("/m/action", R"({"cmd":"appPickFile"})",
+                     csrf() + cookieHeader(token)),
+                [&](const QByteArray &resp) {
+                    check(resp.startsWith("HTTP/1.1 403"), "appPickFile 403", resp);
+                    check(actionCalls == 10, "appPickFile blocked not executed");
                 },
                 next);
     });

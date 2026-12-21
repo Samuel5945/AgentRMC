@@ -4,9 +4,12 @@
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QJsonValue>
+#include <QStringList>
 
 class QLabel;
 class QLayout;
+class QPushButton;
 class ProfileStore;
 class ToggleSwitch;
 
@@ -16,29 +19,43 @@ class AppPage final : public QFrame {
 public:
     explicit AppPage(ProfileStore *store, QWidget *parent = nullptr);
 
-    // WebView 外壳：显示就绪状态 + 动作入口。添加/移除仍弹 Qt 原生对话框，
-    // 网页只把点击送回来。
+    // WebView 外壳 / 手机页共用同一份状态与动作入口（动作由 MainWindow
+    // handleAppAction 统一分发；页面只负责画和发命令）。
     QJsonObject webState();
     void webLaunch(const QString &id);
-    void webAddCustom();
-    void webRemoveCustom(const QString &name, const QString &path);
-    void webRescan();
+    QJsonObject webAddApp(const QString &name, const QString &path,
+                          const QJsonValue &aliases);
+    QJsonObject webRemoveApp(const QString &name, const QString &path);
+    QJsonObject webHideApp(const QString &id);
+    QJsonObject webRestoreHidden(const QString &id = QString());
+    QJsonObject webRescan();
+    QJsonObject webSources(const QString &source);
+    QJsonObject webPickFile();
     void webSetVoiceLaunch(bool on);
     void webSetSystemControl(bool on);
 
 signals:
     void launched(const QString &name, bool ok, const QString &error);
+    // 自定义/隐藏名单或扫描结果变了：桌面 WebView 立即重推整份 state。
+    void changed();
 
 private:
     void rebuild();
-    // 弹「名称 / 路径 / 别名」小对话框，存进 ui.custom_apps 并立即生效。
+    // 弹「开始菜单 / 桌面 / 名称 / 路径 / 别名」深色小对话框，存进
+    // ui.custom_apps 并立即生效。
     void addCustomApp();
     void removeCustomApp(const QString &name, const QString &path);
+    void hideBuiltinApp(const QString &id, const QString &name);
+    void restoreHidden();
+    bool addCustomEntry(const QString &name, const QString &path,
+                        const QStringList &aliases, QString *error);
     void persistCustomApps(const QJsonArray &apps);
+    void persistHiddenApps(const QStringList &ids);
 
     ProfileStore *store_ = nullptr;
     QLayout *rows_ = nullptr;
     QLabel *summary_ = nullptr;
+    QPushButton *restoreBtn_ = nullptr;
     ToggleSwitch *voiceSwitch_ = nullptr;
     ToggleSwitch *systemSwitch_ = nullptr;
     // app id -> 图标。真实图标只解析一次；首帧解析不到时画占位（不缓存）。

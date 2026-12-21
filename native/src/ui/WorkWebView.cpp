@@ -607,6 +607,18 @@ void WorkWebView::pushTrash(const QJsonObject &payload) {
                                nullptr);
 }
 
+void WorkWebView::pushAppResult(const QJsonObject &result) {
+    if (!documentReady_ || d_->webview == nullptr) {
+        return;
+    }
+    const QString json = QString::fromUtf8(
+        QJsonDocument(result).toJson(QJsonDocument::Compact));
+    const QString script = QStringLiteral("window.__setAppResult(") +
+                           jsEscape(json) + QStringLiteral(");");
+    d_->webview->ExecuteScript(reinterpret_cast<LPCWSTR>(script.utf16()),
+                               nullptr);
+}
+
 // 首帧只能整页给（NavigateToString 没有「换个 body」的写法）；文档一旦好了，
 // 后面一律 ExecuteScript 只喂数据。整页重载会把选中态、滚动位置、hover 全冲掉
 // （实测：标为已处理之后列表回到顶部、按钮变灰），事件一密还会闪。
@@ -848,6 +860,62 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
   font-size:12px;font-weight:700;line-height:1;display:flex;align-items:center;
   justify-content:center;cursor:pointer;padding:0}
 .appcard .adel:hover{background:var(--danger);color:var(--on-accent)}
+ /* 应用页编辑：添加/移除弹层（深色卡片风格、颜色走主题 token、无可见滚动条）、
+    来源目录列表、操作提示条。 */
+.apnotice{flex:0 0 auto;margin-top:6px;padding:6px 9px;border-radius:8px;
+  font-size:var(--f10);color:var(--text-dim);background:var(--w6);
+  border:1px solid var(--w14)}
+.apnotice.bad{color:var(--warn);border-color:var(--w30)}
+.apmask{position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.45);
+  display:flex;align-items:center;justify-content:center;padding:18px}
+.apdlg{width:min(520px,100%);max-height:min(640px,calc(100vh - 36px));
+  display:flex;flex-direction:column;gap:8px;padding:14px;border-radius:14px;
+  border:1px solid var(--w18);
+  background:var(--panel,#fff);
+  box-shadow:0 14px 40px var(--w30);overflow:hidden}
+.apdhead{flex:0 0 auto;display:flex;align-items:center;gap:8px}
+.apdbody{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;gap:8px;
+  overflow-y:auto;scrollbar-width:none;padding-right:2px}
+.apdbody::-webkit-scrollbar{width:0;height:0}
+.aptabs{flex:0 0 auto;display:flex;gap:6px}
+.aptab{flex:1 1 0;border:1px solid var(--w14);background:var(--w6);
+  color:var(--text-dim);font-size:var(--f11);border-radius:8px;padding:5px 8px;
+  cursor:default}
+.aptab:hover{background:var(--w10);color:var(--text)}
+.aptab.on{border-color:var(--a64);background:var(--a26);color:var(--accent);
+  font-weight:600}
+.apfilter{width:100%;font-size:var(--f11);color:var(--text);
+  background:var(--w8);border:1px solid var(--w14);border-radius:8px;
+  padding:5px 8px;outline:none;font-family:inherit}
+.apfilter:focus{border-color:var(--accent);background:var(--w10)}
+.apsrc{flex:0 0 auto;max-height:152px;overflow-y:auto;scrollbar-width:none;
+  border:1px solid var(--w14);border-radius:8px;background:var(--w6);
+  padding:3px}
+.apsrc::-webkit-scrollbar{width:0;height:0}
+.apsrcitem{width:100%;display:flex;flex-direction:column;gap:1px;
+  align-items:flex-start;border:0;border-radius:6px;background:transparent;
+  color:var(--text-dim);padding:5px 7px;text-align:left;cursor:default}
+.apsrcitem:hover{background:var(--w10);color:var(--text)}
+.apsrcitem.on{background:var(--a26);color:var(--accent)}
+.apsrcitem .nm{font-size:var(--f11);font-weight:600}
+.apsrcitem .pt{font-size:var(--f10);color:var(--muted2);max-width:100%;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.apsrcempty{padding:10px 8px;font-size:var(--f11);color:var(--muted2)}
+.apfield{display:flex;flex-direction:column;gap:3px;font-size:var(--f10);
+  color:var(--muted2)}
+.apfield input{width:100%;font-size:var(--f11);color:var(--text);
+  background:var(--w8);border:1px solid var(--w14);border-radius:8px;
+  padding:6px 8px;outline:none;font-family:inherit}
+.apfield input:focus{border-color:var(--accent);background:var(--w10)}
+.apfield .row{display:flex;gap:6px}
+.apfield .row input{flex:1;min-width:0}
+.apnote{flex:0 0 auto;min-height:18px;font-size:var(--f10);line-height:1.5;
+  color:var(--muted2);word-break:break-word}
+.apnote.bad{color:var(--warn)}
+.apdfoot{flex:0 0 auto;display:flex;justify-content:flex-end;gap:8px;
+  padding-top:4px}
+.apctext{font-size:var(--f11);color:var(--text-dim);line-height:1.6;
+  word-break:break-word}
  /* 使用引导：整页内部滚（同 Qt QScrollArea），行是 92px 键 + 说明。 */
  .guide{flex:1 1 auto;min-height:0;overflow-y:auto;padding-right:4px;
    scrollbar-width:none}
@@ -1609,11 +1677,13 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
   <div class="head">
     <span class="sectitle">应用启动</span>
     <span class="spacer"></span>
-    <button class="ghost" id="apAdd" title="加一个自定义应用：填名字和一个 exe/快捷方式/网址路径，之后说「打开 名字」就能启动">添加应用</button>
+    <button class="ghost" id="apRestore" hidden title="把所有被隐藏的内置应用重新显示到应用页">恢复默认</button>
+    <button class="ghost" id="apAdd" title="加一个自定义应用：从开始菜单 / 桌面直接挑，或手填名字和一个 exe/快捷方式/网址路径，之后说「打开 名字」就能启动">添加应用</button>
     <button class="ghost" id="apRescan" title="装好或删掉应用后点这里，重新扫一遍开始菜单">重新扫描</button>
   </div>
   <div class="mutedline" style="margin-top:6px">说「打开剪映」「打开 Qoder」「打开浏览器」就启动，不用再打字；开始菜单里的其它应用按名字说也能开（例如「打开 WorkBuddy AI」）。</div>
   <div class="hair" style="margin-top:8px"></div>
+  <div class="apnotice" id="apNotice" hidden></div>
   <div class="list" id="apList"></div>
   <div class="foot" style="flex-wrap:wrap">
     <span class="hint" id="apSummary" style="white-space:normal;line-height:1.5"></span>
@@ -1621,6 +1691,36 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
     <button class="sw" id="apVoice"></button>
     <span class="swlabel" title="开着：说「音量调到 50」「亮度暗一点」「下一首」「关屏幕」直接执行，不再贴进输入框；关机/重启/睡眠/休眠要再说一句「确认关机」这样的口令才动手">语音系统控制</span>
     <button class="sw" id="apSystem"></button>
+  </div>
+  <div class="apmask" id="apMask" hidden>
+   <div class="apdlg" role="dialog" aria-modal="true" aria-labelledby="apDTitle">
+    <div class="apdhead">
+      <span class="sectitle" id="apDTitle">添加应用</span>
+      <span class="spacer"></span>
+      <button class="ghost" id="apDClose" title="关闭" aria-label="关闭">×</button>
+    </div>
+    <div class="apdbody" id="apForm">
+      <div class="aptabs">
+        <button type="button" class="aptab on" data-src="startmenu" id="apTabStart">开始菜单</button>
+        <button type="button" class="aptab" data-src="desktop" id="apTabDesktop">桌面</button>
+      </div>
+      <input class="apfilter" id="apFilter" placeholder="筛选应用…" autocomplete="off" spellcheck="false">
+      <div class="apsrc" id="apSrcList"></div>
+      <label class="apfield">名称（说话用）<input id="apName" placeholder="例如：OpenSquilla" autocomplete="off" spellcheck="false"></label>
+      <label class="apfield">路径（exe / .lnk / 网址）<span class="row"><input id="apPath" placeholder="C:\Program Files\...\app.exe" autocomplete="off" spellcheck="false"><button type="button" class="btn" id="apBrowse" title="在本机选一个 exe 或快捷方式">浏览…</button></span></label>
+      <label class="apfield">别名（可选，空格分隔）<input id="apAlias" placeholder="例如：squilla 斯齐拉" autocomplete="off" spellcheck="false"></label>
+      <div class="apnote" id="apNote"></div>
+    </div>
+    <div class="apdbody" id="apConfirm" hidden>
+      <div class="apctext" id="apCText"></div>
+      <div class="apnote" id="apCNote"></div>
+    </div>
+    <div class="apdfoot">
+      <button type="button" class="btn" id="apCancel">取消</button>
+      <button type="button" class="btn primary" id="apConfirmBtn" hidden>确认</button>
+      <button type="button" class="btn primary" id="apSave">保存</button>
+    </div>
+   </div>
   </div>
 </div>
 <div id="guide" class="page" hidden>
@@ -2206,6 +2306,184 @@ function renderKeymap(){
   sw.classList.toggle('on',!!k.takeover);
   sw.onclick=()=>postObj({cmd:'keyTakeover',on:!k.takeover});
 }
+let AP_EDIT={source:'startmenu',sources:{},filter:'',loading:false,confirm:null};
+let apNoticeTimer=null;
+function apNotice(text,bad){
+  const el=$('apNotice'); if(!el) return;
+  el.textContent=text||''; el.classList.toggle('bad',!!bad); el.hidden=!text;
+  if(apNoticeTimer){clearTimeout(apNoticeTimer);apNoticeTimer=null;}
+  if(text) apNoticeTimer=setTimeout(()=>{el.hidden=true;},3200);
+}
+function apSetNote(text,bad){
+  const el=$('apNote'); if(!el) return;
+  el.textContent=text||''; el.classList.toggle('bad',!!bad);
+}
+function apSetCNote(text,bad){
+  const el=$('apCNote'); if(!el) return;
+  el.textContent=text||''; el.classList.toggle('bad',!!bad);
+}
+function apSetSource(src){
+  AP_EDIT.source=src;
+  document.querySelectorAll('#apForm .aptab').forEach(b=>
+    b.classList.toggle('on',b.dataset.src===src));
+  apLoadSource(src);
+}
+function apLoadSource(src){
+  if(AP_EDIT.sources[src]){apRenderSources();return;}
+  AP_EDIT.loading=true;
+  apRenderSources();
+  postObj({cmd:'appSources',source:src});
+}
+function apRenderSources(){
+  const list=$('apSrcList'); if(!list) return;
+  const keep=list.scrollTop;
+  list.replaceChildren();
+  const data=AP_EDIT.sources[AP_EDIT.source];
+  if(!data){
+    const d=document.createElement('div');d.className='apsrcempty';
+    d.textContent=AP_EDIT.loading?'正在读取…':'请选择来源目录';
+    list.append(d);return;
+  }
+  const q=(AP_EDIT.filter||'').trim().toLowerCase();
+  const items=(data.items||[]).filter(it=>!q||
+    String(it.name||'').toLowerCase().includes(q)||
+    String(it.path||'').toLowerCase().includes(q));
+  if(!items.length){
+    const d=document.createElement('div');d.className='apsrcempty';
+    d.textContent=q?'没有匹配的应用':'这个位置没有找到应用或快捷方式';
+    list.append(d);return;
+  }
+  const curPath=(($('apPath')&&$('apPath').value)||'').trim().toLowerCase();
+  items.forEach(it=>{
+    const b=document.createElement('button');
+    b.type='button'; b.className='apsrcitem';
+    if(curPath&&String(it.path||'').toLowerCase()===curPath) b.classList.add('on');
+    const nm=document.createElement('span');nm.className='nm';
+    nm.textContent=it.name||'';
+    const pt=document.createElement('span');pt.className='pt';
+    pt.textContent=it.path||'';
+    b.title=it.path||'';
+    b.onclick=()=>{
+      $('apName').value=it.name||'';
+      $('apPath').value=it.path||'';
+      apSetNote('已填入「'+(it.name||'')+'」；可继续改别名或手动调整。',false);
+      apRenderSources();
+    };
+    b.append(nm,pt);
+    list.append(b);
+  });
+  list.scrollTop=keep;
+}
+function apOpenForm(){
+  const m=$('apMask'); if(!m) return;
+  AP_EDIT.source='startmenu'; AP_EDIT.sources={}; AP_EDIT.filter='';
+  AP_EDIT.loading=false; AP_EDIT.confirm=null;
+  $('apForm').hidden=false; $('apConfirm').hidden=true;
+  $('apSave').hidden=false; $('apSave').disabled=false;
+  $('apConfirmBtn').hidden=true; $('apConfirmBtn').disabled=false;
+  $('apDTitle').textContent='添加应用';
+  $('apName').value=''; $('apPath').value=''; $('apAlias').value='';
+  $('apFilter').value='';
+  document.querySelectorAll('#apForm .aptab').forEach(b=>
+    b.classList.toggle('on',b.dataset.src==='startmenu'));
+  apSetNote('点上面「开始菜单 / 桌面」里的应用可自动填入名称和路径；也可以手填。',false);
+  m.hidden=false;
+  apLoadSource('startmenu');
+  setTimeout(()=>{const n=$('apName');if(n)n.focus();},0);
+}
+function apClose(){
+  const m=$('apMask'); if(m) m.hidden=true;
+  AP_EDIT.confirm=null;
+}
+function apOpenConfirm(kind,row){
+  const m=$('apMask'); if(!m) return;
+  AP_EDIT.confirm={kind:kind,row:row||null};
+  $('apForm').hidden=true; $('apConfirm').hidden=false;
+  $('apSave').hidden=true; $('apConfirmBtn').hidden=false;
+  $('apConfirmBtn').disabled=false;
+  let title='',text='',label='确认';
+  if(kind==='remove'){
+    title='移除自定义应用';
+    text='不再通过语音/按键打开「'+(row.name||'')+'」？应用本身不会被卸载。';
+    label='确认移除';
+  }else if(kind==='hide'){
+    title='隐藏内置应用';
+    text='从应用页隐藏「'+(row.name||'')+'」？应用本身不会被卸载，随时可点「恢复默认」找回。';
+    label='确认隐藏';
+  }else{
+    title='恢复默认';
+    const hidden=(APPS&&APPS.hiddenApps)||[];
+    text='把所有被隐藏的内置应用重新显示到应用页'+
+      (hidden.length?'（'+hidden.map(x=>x.name||x.id).join('、')+'）':'')+'？';
+    label='恢复默认';
+  }
+  $('apDTitle').textContent=title;
+  $('apCText').textContent=text;
+  $('apConfirmBtn').textContent=label;
+  apSetCNote('',false);
+  m.hidden=false;
+}
+function apSaveForm(){
+  const name=($('apName').value||'').trim();
+  const path=($('apPath').value||'').trim();
+  if(!name||!path){apSetNote('名称和路径都要填。',true);return;}
+  const aliases=($('apAlias').value||'').split(/[\s,，]+/).map(s=>s.trim()).filter(Boolean);
+  $('apSave').disabled=true;
+  apSetNote('正在保存…',false);
+  postObj({cmd:'appAdd',name:name,path:path,aliases:aliases});
+}
+function apConfirmSubmit(){
+  const c=AP_EDIT.confirm; if(!c) return;
+  $('apConfirmBtn').disabled=true;
+  apSetCNote('',false);
+  if(c.kind==='remove') postObj({cmd:'appRemove',name:c.row.name,path:c.row.customPath});
+  else if(c.kind==='hide') postObj({cmd:'appHide',id:c.row.id});
+  else postObj({cmd:'appRestore'});
+}
+function apOnResult(res){
+  if(!res||typeof res!=='object') return;
+  const cmd=res.cmd||'';
+  if(cmd==='appSources'){
+    if(res.source){AP_EDIT.loading=false;AP_EDIT.sources[res.source]=res;}
+    if(!$('apMask').hidden && !$('apForm').hidden && AP_EDIT.source===res.source)
+      apRenderSources();
+    return;
+  }
+  if(cmd==='appPickFile'){
+    if(res.ok&&res.path){
+      $('apPath').value=res.path;
+      if(res.name&&!($('apName').value||'').trim()) $('apName').value=res.name;
+      apSetNote('已选：'+res.path,false);
+    }
+    return;
+  }
+  if(!res.ok){
+    const msg=res.error||'操作失败';
+    if(cmd==='appAdd'){$('apSave').disabled=false;apSetNote(msg,true);}
+    else if(cmd==='appRemove'||cmd==='appHide'||cmd==='appRestore'){
+      $('apConfirmBtn').disabled=false;apSetCNote(msg,true);
+    }else apNotice(msg,true);
+    return;
+  }
+  if(cmd==='appAdd'){
+    $('apSave').disabled=false;
+    apClose();
+    apNotice('已添加「'+(res.name||'')+'」',false);
+  }else if(cmd==='appRemove'){
+    $('apConfirmBtn').disabled=false;apClose();
+    apNotice('已移除自定义应用'+(res.name?'「'+res.name+'」':''),false);
+  }else if(cmd==='appHide'){
+    $('apConfirmBtn').disabled=false;apClose();
+    apNotice('已隐藏'+(res.name?'「'+res.name+'」':'')+'，可点「恢复默认」找回',false);
+  }else if(cmd==='appRestore'){
+    $('apConfirmBtn').disabled=false;apClose();
+    apNotice('已恢复默认',false);
+  }else if(cmd==='appRescan'){
+    AP_EDIT.sources={};
+    apNotice('已重新扫描',false);
+  }
+}
+window.__setAppResult=apOnResult;
 function renderApps(){
   const a=APPS||{};
   const list=$('apList'); const keep=list.scrollTop; list.replaceChildren();
@@ -2213,6 +2491,13 @@ function renderApps(){
   const cw=list.clientWidth||list.parentElement.clientWidth||640;
   const cols=Math.max(2,Math.min(6,Math.floor((cw+10)/112)));
   list.style.columnCount=String(cols);
+  const hidden=a.hiddenApps||[];
+  const rb=$('apRestore');
+  if(rb){
+    rb.hidden=!hidden.length;
+    rb.title=hidden.length?'恢复被隐藏的内置应用：'+
+      hidden.map(x=>x.name||x.id).join('、'):'恢复被隐藏的内置应用';
+  }
   (a.rows||[]).forEach(r=>{
     const card=document.createElement('div');
     card.className='appcard'+(r.found?' on':'');
@@ -2221,14 +2506,16 @@ function renderApps(){
       const im=document.createElement('img'); im.src=r.icon; im.alt='';
       ico.append(im);
     }
+    const del=document.createElement('button'); del.className='adel';
+    del.type='button'; del.textContent='×';
     if(r.custom){
-      const del=document.createElement('button'); del.className='adel';
-      del.textContent='×';
       del.title='从自定义应用里移除（不影响应用本身）';
-      del.onclick=(e)=>{e.stopPropagation();
-        postObj({cmd:'appRemove',name:r.name,path:r.customPath});};
-      ico.append(del);
+      del.onclick=(e)=>{e.stopPropagation();apOpenConfirm('remove',r);};
+    }else{
+      del.title='从应用页隐藏（可在「恢复默认」找回）';
+      del.onclick=(e)=>{e.stopPropagation();apOpenConfirm('hide',r);};
     }
+    ico.append(del);
     const n=document.createElement('span'); n.className='aname';
     n.textContent=r.name||'';
     const s=document.createElement('span');
@@ -3459,8 +3746,19 @@ $('sysUpgrade').onclick=()=>postObj({cmd:'sysUpgrade'});
 $('sysOpenDir').onclick=()=>postObj({cmd:'sysOpenDir'});
 $('kmProfiles').onclick=()=>postObj({cmd:'keyProfiles'});
 $('kmReload').onclick=()=>postObj({cmd:'keyReload'});
-$('apAdd').onclick=()=>postObj({cmd:'appAdd'});
+$('apAdd').onclick=()=>apOpenForm();
+$('apRestore').onclick=()=>apOpenConfirm('restore');
 $('apRescan').onclick=()=>postObj({cmd:'appRescan'});
+$('apDClose').onclick=apClose;
+$('apCancel').onclick=apClose;
+$('apSave').onclick=apSaveForm;
+$('apConfirmBtn').onclick=apConfirmSubmit;
+$('apBrowse').onclick=()=>{apSetNote('正在打开本机选文件对话框…',false);postObj({cmd:'appPickFile'});};
+$('apFilter').oninput=e=>{AP_EDIT.filter=e.target.value||'';apRenderSources();};
+document.querySelectorAll('#apForm .aptab').forEach(b=>{
+  b.onclick=()=>apSetSource(b.dataset.src);
+});
+$('apMask').onclick=e=>{if(e.target===$('apMask'))apClose();};
 $('dspRefresh').onclick=()=>requestSessions(true);
 $('dspTrash').onclick=openTrash;
 $('dspBatchToggle').onclick=()=>{

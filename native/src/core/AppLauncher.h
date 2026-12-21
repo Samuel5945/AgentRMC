@@ -21,6 +21,12 @@ struct AppTarget {
     QString detail;   // 给人看的来源说明
 };
 
+// 「开始菜单 / 桌面」两个默认来源目录里的可选项（添加自定义应用时直接挑）。
+struct AppSourceItem {
+    QString name;  // 快捷方式/文件名（不带后缀）
+    QString path;  // 绝对路径（.lnk / .url / .exe …）
+};
+
 struct AppVoiceMatch {
     bool matched = false;    // 这句话是「打开某应用」的指令
     bool resolved = false;   // 找到了能启动的东西
@@ -53,6 +59,18 @@ public:
     // 目录 = 内置表 + 自定义，keymap 的应用动作下拉也会跟着带上。
     static void setCustomApps(const QVector<AppEntry> &apps);
     static QVector<AppEntry> parseCustomApps(const QJsonArray &raw);
+
+    // 内置应用的隐藏名单（ui.hidden_apps）：应用页不再显示，但应用本身没卸载，
+    // 语音/身份表（catalog）也不受影响；清空即「恢复默认」。
+    static void setHiddenApps(const QStringList &ids);
+    static QStringList hiddenApps();
+    static QStringList parseHiddenApps(const QJsonArray &raw);
+
+    // 两个默认来源目录（"startmenu" / "desktop"）：扫描里面的应用/快捷方式，
+    // 供原生应用页和 Web 端添加应用时直接挑选。roots 仅测试/特殊场景显式指定。
+    static QStringList sourceRoots(const QString &source);
+    static QVector<AppSourceItem> sourceItems(
+        const QString &source, const QStringList &roots = {});
 
     static AppTarget resolve(const QString &id);
     static AppTarget resolve(const AppEntry &entry);

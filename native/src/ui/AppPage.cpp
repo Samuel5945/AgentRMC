@@ -7,8 +7,10 @@
 #include "core/SystemControl.h"
 #include "ui/ToggleSwitch.h"
 
+#include <QAbstractItemView>
 #include <QDialog>
 #include <QBuffer>
+#include <QComboBox>
 #include <QFileDialog>
 #include <QFileIconProvider>
 #include <QFileInfo>
@@ -21,6 +23,8 @@
 #include <QLabel>
 #include <QLayout>
 #include <QLineEdit>
+#include <QListWidget>
+#include <QListWidgetItem>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPixmap>
@@ -75,6 +79,40 @@ QString appStateTip(const AppEntry &entry, const AppTarget &target) {
         return entry.customPath;
     }
     return target.detail.isEmpty() ? target.target : target.detail;
+}
+
+QStringList parseAliasList(const QJsonValue &value) {
+    QStringList out;
+    const auto add = [&out](const QString &raw) {
+        for (const QString &alias :
+             raw.split(QRegularExpression(QStringLiteral("[\\s,，]+")),
+                       Qt::SkipEmptyParts)) {
+            const QString text = alias.trimmed();
+            if (!text.isEmpty() && !out.contains(text)) {
+                out << text;
+            }
+        }
+    };
+    if (value.isString()) {
+        add(value.toString());
+    } else if (value.isArray()) {
+        for (const QJsonValue &item : value.toArray()) {
+            if (item.isString()) {
+                add(item.toString());
+            }
+        }
+    }
+    return out;
+}
+
+QString sourceLabel(const QString &source) {
+    if (source == QStringLiteral("startmenu")) {
+        return QString::fromUtf8("开始菜单");
+    }
+    if (source == QStringLiteral("desktop")) {
+        return QString::fromUtf8("桌面");
+    }
+    return {};
 }
 
 constexpr int kIconPx = 44;          // 卡片图标边长
@@ -380,9 +418,16 @@ AppPage::AppPage(ProfileStore *store, QWidget *parent)
     add->setObjectName("ghostText");
     add->setCursor(Qt::PointingHandCursor);
     add->setToolTip(QString::fromUtf8(
-        "加一个自定义应用：填名字和一个 exe/快捷方式/网址路径\n"
-        "之后说「打开 名字」就能启动"));
+        "加一个自定义应用：从开始菜单 / 桌面直接挑，或手填名字和一个 "
+        "exe/快捷方式/网址路径\n之后说「打开 名字」就能启动"));
     connect(add, &QPushButton::clicked, this, [this] { addCustomApp(); });
+    restoreBtn_ = new QPushButton(QString::fromUtf8("恢复默认"));
+    restoreBtn_->setObjectName("ghostText");
+    restoreBtn_->setCursor(Qt::PointingHandCursor);
+    restoreBtn_->setToolTip(QString::fromUtf8(
+        "把所有被隐藏的内置应用重新显示到应用页"));
+    restoreBtn_->setVisible(false);
+    connect(restoreBtn_, &QPushButton::clicked, this, [this] { restoreHidden(); });
     auto *rescan = new QPushButton(QString::fromUtf8("重新扫描"));
     rescan->setObjectName("ghostText");
     rescan->setCursor(Qt::PointingHandCursor);
@@ -390,9 +435,11 @@ AppPage::AppPage(ProfileStore *store, QWidget *parent)
     connect(rescan, &QPushButton::clicked, this, [this] {
         AppLauncher::refreshCache();
         rebuild();
+        emit changed();
     });
     head->addWidget(title);
     head->addStretch(1);
+    head->addWidget(restoreBtn_);
     head->addWidget(add);
     head->addWidget(rescan);
     lay->addLayout(head);
@@ -554,15 +601,24 @@ void AppPage::rebuild() {
         iconLabel->setPixmap(icon.pixmap(kIconPx, kIconPx));
         top->addWidget(iconLabel, 0, Qt::AlignCenter);
         top->addStretch(1);
-        if (custom) {
+        {
             auto *del = new QPushButton(QString::fromUtf8("×"));
             del->setObjectName("appDel");
             del->setCursor(Qt::PointingHandCursor);
-            del->setToolTip(QString::fromUtf8("从自定义应用里移除（不影响应用本身）"));
             const QString name = entry.name;
-            const QString path = entry.customPath;
-            connect(del, &QPushButton::clicked, this,
-                    [this, name, path] { removeCustomApp(name, path); });
+            if (custom) {
+                del->setToolTip(QString::fromUtf8(
+                    "从自定义应用里移除（不影响应用本身）"));
+                const QString path = entry.customPath;
+                connect(del, &QPushButton::clicked, this,
+                        [this, name, path] { removeCustomApp(name, path); });
+            } else {
+                del->setToolTip(QString::fromUtf8(
+                    "从应用页隐藏这个内置应用（可点「恢复默认」找回）"));
+                const QString appId = entry.id;
+                connect(del, &QPushButton::clicked, this,
+                        [this, appId, name] { hideBuiltinApp(appId, name); });
+            }
             top->addWidget(del, 0, Qt::AlignRight | Qt::AlignTop);
         }
         v->addLayout(top);
@@ -589,12 +645,80 @@ void AppPage::rebuild() {
     }
 
     summary_->setText(appSummaryText(installed, catalog.size()));
+    const QStringList hidden = AppLauncher::hiddenApps();
+    if (restoreBtn_ != nullptr) {
+        restoreBtn_->setVisible(!hidden.isEmpty());
+        QStringList names;
+        for (const QString &appId : hidden) {
+            names << AppLauncher::nameOf(appId);
+        }
+        restoreBtn_->setToolTip(
+            names.isEmpty()
+                ? QString::fromUtf8("把所有被隐藏的内置应用重新显示到应用页")
+                : QString::fromUtf8("恢复被隐藏的内置应用：%1")
+                      .arg(names.join(QString::fromUtf8("、"))));
+    }
 }
 
 void AppPage::persistCustomApps(const QJsonArray &apps) {
     store_->setUiArray(QStringLiteral("custom_apps"), apps);
     AppLauncher::setCustomApps(AppLauncher::parseCustomApps(apps));
     rebuild();
+    emit changed();
+}
+
+void AppPage::persistHiddenApps(const QStringList &ids) {
+    QJsonArray arr;
+    QStringList clean;
+    for (const QString &raw : ids) {
+        const QString id = raw.trimmed();
+        if (!id.isEmpty() && !clean.contains(id)) {
+            clean << id;
+            arr.append(id);
+        }
+    }
+    store_->setUiArray(QStringLiteral("hidden_apps"), arr);
+    AppLauncher::setHiddenApps(clean);
+    rebuild();
+    emit changed();
+}
+
+bool AppPage::addCustomEntry(const QString &rawName, const QString &rawPath,
+                             const QStringList &rawAliases, QString *error) {
+    const QString name = rawName.trimmed();
+    const QString path = rawPath.trimmed();
+    const auto fail = [error](const QString &message) {
+        if (error != nullptr) {
+            *error = message;
+        }
+        return false;
+    };
+    if (name.isEmpty() || path.isEmpty()) {
+        return fail(QString::fromUtf8("名称和路径都要填。"));
+    }
+    QJsonArray apps = store_->uiArray(QStringLiteral("custom_apps"));
+    for (const QJsonValue &value : apps) {
+        if (value.toObject().value("name").toString().compare(
+                name, Qt::CaseInsensitive) == 0) {
+            return fail(QString::fromUtf8("已经有叫这个名字的自定义应用了。"));
+        }
+    }
+    QJsonArray aliases;
+    for (const QString &raw : rawAliases) {
+        const QString alias = raw.trimmed();
+        if (!alias.isEmpty() &&
+            !aliases.contains(QJsonValue(alias))) {
+            aliases.append(alias);
+        }
+    }
+    QJsonObject entry{{QStringLiteral("name"), name},
+                      {QStringLiteral("path"), path}};
+    if (!aliases.isEmpty()) {
+        entry[QStringLiteral("aliases")] = aliases;
+    }
+    apps.append(entry);
+    persistCustomApps(apps);
+    return true;
 }
 
 void AppPage::addCustomApp() {
@@ -615,6 +739,29 @@ void AppPage::addCustomApp() {
     head->addStretch(1);
     root->addLayout(head);
 
+    // 默认来源：开始菜单 / 桌面。点一下列表项就把名称和路径自动填进去。
+    auto *sourceRow = new QHBoxLayout;
+    sourceRow->setSpacing(8);
+    auto *sourceLabelWidget = new QLabel(QString::fromUtf8("从常用位置选择"));
+    sourceLabelWidget->setObjectName("muted");
+    auto *sourceCombo = new QComboBox;
+    sourceCombo->addItem(QString::fromUtf8("开始菜单"),
+                         QStringLiteral("startmenu"));
+    sourceCombo->addItem(QString::fromUtf8("桌面"), QStringLiteral("desktop"));
+    sourceRow->addWidget(sourceLabelWidget);
+    sourceRow->addWidget(sourceCombo, 1);
+    root->addLayout(sourceRow);
+
+    auto *sourceList = new QListWidget;
+    sourceList->setObjectName("appSourceList");
+    sourceList->setFixedHeight(132);
+    sourceList->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    sourceList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    sourceList->setSelectionMode(QAbstractItemView::SingleSelection);
+    root->addWidget(sourceList);
+
+    QLineEdit *nameEdit = nullptr;
+    QLineEdit *pathEdit = nullptr;
     const auto addRow = [root](const QString &text) {
         auto *label = new QLabel(text);
         label->setObjectName("muted");
@@ -623,23 +770,57 @@ void AppPage::addCustomApp() {
         root->addWidget(edit);
         return edit;
     };
-    QLineEdit *nameEdit = addRow(QString::fromUtf8("名称（说话用）"));
+    nameEdit = addRow(QString::fromUtf8("名称（说话用）"));
     nameEdit->setPlaceholderText(QString::fromUtf8("例如：OpenSquilla"));
-    QLineEdit *pathEdit = addRow(QString::fromUtf8("路径（exe / .lnk / 网址）"));
+    pathEdit = addRow(QString::fromUtf8("路径（exe / .lnk / 网址）"));
     pathEdit->setPlaceholderText(QString::fromUtf8("C:\\Program Files\\...\\app.exe"));
     QLineEdit *aliasEdit = addRow(QString::fromUtf8("别名（可选，空格分隔）"));
     aliasEdit->setPlaceholderText(QString::fromUtf8("例如：squilla 斯齐拉"));
 
+    const auto fillSources = [sourceCombo, sourceList] {
+        sourceList->clear();
+        const QString kind = sourceCombo->currentData().toString();
+        const QVector<AppSourceItem> items = AppLauncher::sourceItems(kind);
+        if (items.isEmpty()) {
+            auto *empty = new QListWidgetItem(
+                QString::fromUtf8("这个位置没有找到应用或快捷方式"));
+            empty->setFlags(Qt::NoItemFlags);
+            sourceList->addItem(empty);
+            return;
+        }
+        for (const AppSourceItem &item : items) {
+            auto *row = new QListWidgetItem(item.name);
+            row->setData(Qt::UserRole, item.path);
+            row->setToolTip(item.path);
+            sourceList->addItem(row);
+        }
+    };
+    connect(sourceCombo, &QComboBox::currentIndexChanged, &dialog,
+            [fillSources](int) { fillSources(); });
+    connect(sourceList, &QListWidget::itemClicked, &dialog,
+            [nameEdit, pathEdit](QListWidgetItem *item) {
+                if (item == nullptr ||
+                    !(item->flags() & Qt::ItemIsEnabled)) {
+                    return;
+                }
+                nameEdit->setText(item->text());
+                pathEdit->setText(item->data(Qt::UserRole).toString());
+            });
+    fillSources();
+
     auto *browse = new QPushButton(QString::fromUtf8("浏览…"));
     browse->setObjectName("ghostSmall");
     browse->setCursor(Qt::PointingHandCursor);
-    connect(browse, &QPushButton::clicked, this, [this, pathEdit] {
+    connect(browse, &QPushButton::clicked, this, [this, pathEdit, nameEdit] {
         const QString file = QFileDialog::getOpenFileName(
             this, QString::fromUtf8("选择应用"),
             QStandardPaths::writableLocation(QStandardPaths::HomeLocation),
             QString::fromUtf8("程序/快捷方式 (*.exe *.lnk *.url *.bat *.cmd);;所有文件 (*.*)"));
         if (!file.isEmpty()) {
             pathEdit->setText(file);
+            if (nameEdit->text().trimmed().isEmpty()) {
+                nameEdit->setText(QFileInfo(file).completeBaseName());
+            }
         }
     });
     root->addWidget(browse);
@@ -666,34 +847,16 @@ void AppPage::addCustomApp() {
     root->addLayout(foot);
 
     connect(save, &QPushButton::clicked, &dialog, [&] {
-        const QString name = nameEdit->text().trimmed();
-        const QString path = pathEdit->text().trimmed();
-        if (name.isEmpty() || path.isEmpty()) {
-            note->setStyleSheet(QStringLiteral("color:%1;").arg(ThemeManager::instance().css(QStringLiteral("danger"))));
-            note->setText(QString::fromUtf8("名称和路径都要填。"));
+        QString error;
+        const QStringList aliases =
+            parseAliasList(QJsonValue(aliasEdit->text()));
+        if (!addCustomEntry(nameEdit->text(), pathEdit->text(), aliases,
+                            &error)) {
+            note->setStyleSheet(QStringLiteral("color:%1;").arg(
+                ThemeManager::instance().css(QStringLiteral("danger"))));
+            note->setText(error);
             return;
         }
-        QJsonArray apps = store_->uiArray(QStringLiteral("custom_apps"));
-        for (const QJsonValue &value : apps) {
-            if (value.toObject().value("name").toString().compare(
-                    name, Qt::CaseInsensitive) == 0) {
-                note->setStyleSheet(QStringLiteral("color:%1;").arg(ThemeManager::instance().css(QStringLiteral("danger"))));
-                note->setText(QString::fromUtf8("已经有叫这个名字的自定义应用了。"));
-                return;
-            }
-        }
-        QJsonObject entry{{"name", name}, {"path", path}};
-        QJsonArray aliases;
-        for (const QString &alias : aliasEdit->text().split(
-                 QRegularExpression(QStringLiteral("[\\s,，]+")),
-                 Qt::SkipEmptyParts)) {
-            aliases.append(alias.trimmed());
-        }
-        if (!aliases.isEmpty()) {
-            entry["aliases"] = aliases;
-        }
-        apps.append(entry);
-        persistCustomApps(apps);
         dialog.accept();
     });
     dialog.exec();
@@ -751,6 +914,60 @@ void AppPage::removeCustomApp(const QString &name, const QString &path) {
     persistCustomApps(apps);
 }
 
+void AppPage::hideBuiltinApp(const QString &id, const QString &name) {
+    // 和移除自定义应用同款深色确认框。
+    QDialog dialog(this);
+    dialog.setObjectName("voiceDialog");
+    dialog.setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint);
+    dialog.setModal(true);
+    dialog.setFixedWidth(380);
+
+    auto *root = new QVBoxLayout(&dialog);
+    root->setContentsMargins(18, 16, 18, 16);
+    root->setSpacing(12);
+
+    auto *title = new QLabel(QString::fromUtf8("隐藏内置应用"));
+    title->setObjectName("captureTitle");
+    root->addWidget(title);
+
+    auto *text = new QLabel(QString::fromUtf8(
+        "从应用页隐藏「%1」？应用本身不会被卸载，随时可以点「恢复默认」找回。")
+                                .arg(name));
+    text->setWordWrap(true);
+    root->addWidget(text);
+
+    auto *foot = new QHBoxLayout;
+    auto *cancel = new QPushButton(QString::fromUtf8("取消"));
+    cancel->setObjectName("ghostSmall");
+    cancel->setCursor(Qt::PointingHandCursor);
+    connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
+    auto *confirm = new QPushButton(QString::fromUtf8("确认隐藏"));
+    confirm->setObjectName("primary");
+    confirm->setCursor(Qt::PointingHandCursor);
+    confirm->setFixedWidth(86);
+    connect(confirm, &QPushButton::clicked, &dialog, &QDialog::accept);
+    foot->addStretch(1);
+    foot->addWidget(cancel);
+    foot->addWidget(confirm);
+    root->addLayout(foot);
+
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    QStringList hidden = AppLauncher::hiddenApps();
+    if (!hidden.contains(id)) {
+        hidden << id;
+    }
+    persistHiddenApps(hidden);
+}
+
+void AppPage::restoreHidden() {
+    if (AppLauncher::hiddenApps().isEmpty()) {
+        return;
+    }
+    persistHiddenApps({});
+}
+
 QJsonObject AppPage::webState() {
     int installed = 0;
     QJsonArray rows;
@@ -772,9 +989,20 @@ QJsonObject AppPage::webState() {
             {QStringLiteral("customPath"), entry.customPath},
         });
     }
+    QJsonArray hiddenList;
+    for (const QString &appId : AppLauncher::hiddenApps()) {
+        const AppEntry *entry = AppLauncher::findApp(appId);
+        hiddenList.append(QJsonObject{
+            {QStringLiteral("id"), appId},
+            {QStringLiteral("name"),
+             entry != nullptr ? entry->name : appId},
+        });
+    }
     return QJsonObject{
         {QStringLiteral("rows"), rows},
         {QStringLiteral("summary"), appSummaryText(installed, catalog.size())},
+        {QStringLiteral("hiddenApps"), hiddenList},
+        {QStringLiteral("hiddenCount"), hiddenList.size()},
         {QStringLiteral("voiceLaunch"),
          store_->uiBool(QStringLiteral("voice_launch"), true)},
         {QStringLiteral("systemControl"),
@@ -795,17 +1023,174 @@ void AppPage::webLaunch(const QString &id) {
     emit launched(name, ok, error);
 }
 
-void AppPage::webAddCustom() {
-    addCustomApp();
+QJsonObject AppPage::webAddApp(const QString &name, const QString &path,
+                               const QJsonValue &aliases) {
+    QString error;
+    if (!addCustomEntry(name, path, parseAliasList(aliases), &error)) {
+        return QJsonObject{{QStringLiteral("ok"), false},
+                           {QStringLiteral("code"), 400},
+                           {QStringLiteral("cmd"), QStringLiteral("appAdd")},
+                           {QStringLiteral("error"), error}};
+    }
+    return QJsonObject{
+        {QStringLiteral("ok"), true},
+        {QStringLiteral("code"), 200},
+        {QStringLiteral("cmd"), QStringLiteral("appAdd")},
+        {QStringLiteral("name"), name.trimmed()},
+    };
 }
 
-void AppPage::webRemoveCustom(const QString &name, const QString &path) {
-    removeCustomApp(name, path);
+QJsonObject AppPage::webRemoveApp(const QString &rawName,
+                                  const QString &rawPath) {
+    const QString name = rawName.trimmed();
+    const QString path = rawPath.trimmed();
+    if (name.isEmpty() && path.isEmpty()) {
+        return QJsonObject{{QStringLiteral("ok"), false},
+                           {QStringLiteral("code"), 400},
+                           {QStringLiteral("cmd"), QStringLiteral("appRemove")},
+                           {QStringLiteral("error"),
+                            QString::fromUtf8("缺少要移除的应用名称或路径")}};
+    }
+    QJsonArray apps;
+    bool removed = false;
+    QString removedName = name;
+    for (const QJsonValue &value :
+         store_->uiArray(QStringLiteral("custom_apps"))) {
+        const QJsonObject obj = value.toObject();
+        const bool matchName =
+            name.isEmpty() || obj.value(QStringLiteral("name")).toString() == name;
+        const bool matchPath =
+            path.isEmpty() || obj.value(QStringLiteral("path")).toString() == path;
+        if (matchName && matchPath) {
+            removed = true;
+            removedName = obj.value(QStringLiteral("name")).toString();
+            continue;
+        }
+        apps.append(value);
+    }
+    if (!removed) {
+        return QJsonObject{{QStringLiteral("ok"), false},
+                           {QStringLiteral("code"), 400},
+                           {QStringLiteral("cmd"), QStringLiteral("appRemove")},
+                           {QStringLiteral("error"),
+                            QString::fromUtf8("没有找到这个自定义应用")}};
+    }
+    persistCustomApps(apps);
+    return QJsonObject{{QStringLiteral("ok"), true},
+                       {QStringLiteral("code"), 200},
+                       {QStringLiteral("cmd"), QStringLiteral("appRemove")},
+                       {QStringLiteral("name"), removedName}};
 }
 
-void AppPage::webRescan() {
+QJsonObject AppPage::webHideApp(const QString &id) {
+    const AppEntry *entry = AppLauncher::findApp(id);
+    if (entry == nullptr) {
+        return QJsonObject{{QStringLiteral("ok"), false},
+                           {QStringLiteral("code"), 400},
+                           {QStringLiteral("cmd"), QStringLiteral("appHide")},
+                           {QStringLiteral("error"),
+                            QString::fromUtf8("不认识的应用")}};
+    }
+    if (!entry->customPath.isEmpty()) {
+        return QJsonObject{{QStringLiteral("ok"), false},
+                           {QStringLiteral("code"), 400},
+                           {QStringLiteral("cmd"), QStringLiteral("appHide")},
+                           {QStringLiteral("error"),
+                            QString::fromUtf8("自定义应用请直接移除")}};
+    }
+    QStringList hidden = AppLauncher::hiddenApps();
+    if (!hidden.contains(id)) {
+        hidden << id;
+        persistHiddenApps(hidden);
+    }
+    return QJsonObject{{QStringLiteral("ok"), true},
+                       {QStringLiteral("code"), 200},
+                       {QStringLiteral("cmd"), QStringLiteral("appHide")},
+                       {QStringLiteral("id"), id},
+                       {QStringLiteral("name"), entry->name}};
+}
+
+QJsonObject AppPage::webRestoreHidden(const QString &id) {
+    const QString target = id.trimmed();
+    QStringList hidden = AppLauncher::hiddenApps();
+    if (hidden.isEmpty()) {
+        return QJsonObject{{QStringLiteral("ok"), true},
+                           {QStringLiteral("code"), 200},
+                           {QStringLiteral("cmd"), QStringLiteral("appRestore")},
+                           {QStringLiteral("restored"), 0}};
+    }
+    QStringList remain;
+    int restored = 0;
+    for (const QString &appId : hidden) {
+        if (target.isEmpty() || appId == target) {
+            ++restored;
+            continue;
+        }
+        remain << appId;
+    }
+    if (restored > 0) {
+        persistHiddenApps(remain);
+    }
+    return QJsonObject{{QStringLiteral("ok"), true},
+                       {QStringLiteral("code"), 200},
+                       {QStringLiteral("cmd"), QStringLiteral("appRestore")},
+                       {QStringLiteral("restored"), restored}};
+}
+
+QJsonObject AppPage::webRescan() {
     AppLauncher::refreshCache();
     rebuild();
+    emit changed();
+    return QJsonObject{{QStringLiteral("ok"), true},
+                       {QStringLiteral("code"), 200},
+                       {QStringLiteral("cmd"), QStringLiteral("appRescan")}};
+}
+
+QJsonObject AppPage::webSources(const QString &rawSource) {
+    const QString source = rawSource.trimmed().toLower();
+    const QString label = sourceLabel(source);
+    if (label.isEmpty()) {
+        return QJsonObject{{QStringLiteral("ok"), false},
+                           {QStringLiteral("code"), 400},
+                           {QStringLiteral("cmd"), QStringLiteral("appSources")},
+                           {QStringLiteral("source"), source},
+                           {QStringLiteral("error"),
+                            QString::fromUtf8("不支持的来源目录")}};
+    }
+    QJsonArray items;
+    for (const AppSourceItem &item : AppLauncher::sourceItems(source)) {
+        items.append(QJsonObject{{QStringLiteral("name"), item.name},
+                                 {QStringLiteral("path"), item.path}});
+    }
+    return QJsonObject{
+        {QStringLiteral("ok"), true},
+        {QStringLiteral("code"), 200},
+        {QStringLiteral("cmd"), QStringLiteral("appSources")},
+        {QStringLiteral("source"), source},
+        {QStringLiteral("label"), label},
+        {QStringLiteral("items"), items},
+    };
+}
+
+QJsonObject AppPage::webPickFile() {
+    const QString file = QFileDialog::getOpenFileName(
+        this, QString::fromUtf8("选择应用"),
+        QStandardPaths::writableLocation(QStandardPaths::HomeLocation),
+        QString::fromUtf8(
+            "程序/快捷方式 (*.exe *.lnk *.url *.bat *.cmd);;所有文件 (*.*)"));
+    if (file.isEmpty()) {
+        return QJsonObject{{QStringLiteral("ok"), false},
+                           {QStringLiteral("code"), 200},
+                           {QStringLiteral("cmd"), QStringLiteral("appPickFile")},
+                           {QStringLiteral("cancelled"), true}};
+    }
+    return QJsonObject{
+        {QStringLiteral("ok"), true},
+        {QStringLiteral("code"), 200},
+        {QStringLiteral("cmd"), QStringLiteral("appPickFile")},
+        {QStringLiteral("path"), file},
+        {QStringLiteral("name"), QFileInfo(file).completeBaseName()},
+    };
 }
 
 void AppPage::webSetVoiceLaunch(bool on) {

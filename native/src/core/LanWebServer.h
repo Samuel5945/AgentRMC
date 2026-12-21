@@ -25,9 +25,10 @@ class QTcpSocket;
 //   GET  /m/state       → 裁剪版外壳状态 JSON（work/health/events/theme/dispatch/meta）
 //   GET  /m/sessions    → 最近会话目录（按 Agent 分组，手机派发页用）
 //   GET  /m/session     ?exe=&session=&offset=&limit= → 任意会话聊天记录
-//   POST /m/action      {"cmd":"ack|dispatch|dispatchSession|open|…",…}
-//                       → 白名单校验后转主窗 handleWebAction（与桌面外壳同一入口，
-//                         页面里不另起状态机；做完桌面外壳自动跟着刷新）
+//   POST /m/action      {"cmd":"ack|dispatch|dispatchSession|open|app…",…}
+//                       → 白名单校验后转主窗 handleWebAction / handleAppAction
+//                         （与桌面外壳同一入口，页面里不另起状态机；做完桌面
+//                         外壳自动跟着刷新；应用页编辑直接回结果 JSON）
 //   GET  /m/theme/<rel> → 主题素材（仅 png/jpg/jpeg/webp/gif，禁路径越界）
 // 安全：配对码 128-bit 随机、10 分钟有效；设备令牌存 SHA-256 哈希、可吊销；
 // 每 IP 配对失败 5 次锁 15 分钟；POST 一律要自定义头（CSRF 闸）；不开 CORS；

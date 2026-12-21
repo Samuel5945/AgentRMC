@@ -734,8 +734,10 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
  /* 下拉/输入框跟 Qt 侧一套：半透明底 + 细描边。原来用 --raised（不透明
     #161d2a）+ --line（浅板岩灰），在美术主题的半透明卡片上是一块块实心
     黑砖，2026-11-10 用户反馈「下拉颜色太重」。 */
+ /* select 与 .btn 统一高度/圆角/垂直居中（跟随字号倍率），同行不再一高一矮。 */
  select{font-size:var(--f11);color:var(--text);background:var(--w8);
-   border:1px solid var(--w14);border-radius:8px;padding:3px 6px}
+   border:1px solid var(--w14);border-radius:9px;padding:0 8px;
+   height:calc(var(--f11) + 18px);box-sizing:border-box}
  select:hover{background:var(--w10);border-color:var(--w30)}
  select:focus{outline:none;background:var(--w10);border-color:var(--accent)}
  /* 原生 select 展开层（WebView2/Chromium）：底用 applyTheme 算出的实色 --panel，
@@ -749,6 +751,10 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
  .ghost{border:0;background:transparent;color:var(--text-dim);
    font-size:var(--f11);padding:2px 6px;cursor:default}
  .ghost:hover{color:var(--accent)}
+ /* 待办头部 #filter select 与右侧 .ghost 文字按钮同一行：高度对齐。 */
+ .head .ghost{height:calc(var(--f11) + 18px);padding:0 8px;
+   display:inline-flex;align-items:center;justify-content:center;
+   box-sizing:border-box}
  .health{flex:0 0 auto;color:var(--muted);font-size:var(--f11);margin-top:6px}
  .list{flex:1 1 auto;min-height:0;overflow-y:auto;margin-top:6px;
    scrollbar-width:none}
@@ -1034,7 +1040,8 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
  .hair{height:1px;background:var(--w10)}
  .hint{font-size:var(--f11);color:var(--ghost);margin-right:auto}
  .btn{border:1px solid var(--w18);background:transparent;color:var(--text-dim);
-   font-size:var(--f11);border-radius:9px;padding:6px 12px;cursor:default}
+   font-size:var(--f11);border-radius:9px;padding:6px 12px;cursor:default;
+   height:calc(var(--f11) + 18px);box-sizing:border-box}
  .btn:hover{color:var(--text);background:var(--w8)}
  .btn.primary{background:var(--accent);border-color:transparent;color:var(--on-accent);
    font-weight:600;padding:6px 14px}
@@ -1547,7 +1554,7 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
  .vempty{flex:1 1 auto;display:flex;align-items:center;justify-content:center;
    color:var(--muted);font-size:var(--f11);text-align:center}
  .vdock{display:flex;flex-direction:column;gap:6px;flex:0 0 auto}
- .vrow{display:flex;gap:6px}
+ .vrow{display:flex;align-items:center;gap:6px}
  /* 输入框和下拉同一套：半透明底 + 细描边，悬停加深一档、聚焦换主题色。
     原来用 --raised（不透明 #161d2a）+ --line（浅板岩灰），在美术主题的
     半透明卡片上就是一块实心黑砖（2026-11-10 用户反馈「就重在下拉/输入框」）。 */

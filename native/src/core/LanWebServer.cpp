@@ -1917,7 +1917,8 @@ QString LanWebServer::mobileHtml() const {
  /* 手机页若有原生 select（以及未来新增）：展开层同样跟主题实色面板+主题字色，
     配合 applyTheme 设置的 color-scheme，深色主题下不会白底浅字。 */
  select{font-size:13px;color:var(--text);background:var(--w8);
-   border:1px solid var(--w14);border-radius:8px;padding:6px 8px}
+   border:1px solid var(--w14);border-radius:10px;padding:0 10px;
+   min-height:44px;box-sizing:border-box}
  select option, select optgroup{background-color:var(--panel,var(--surface));
    color:var(--text)}
  select option:checked, select option:hover{

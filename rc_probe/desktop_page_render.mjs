@@ -527,6 +527,63 @@ async function runSelectShots(browser, tmp) {
     ok(info.all.length >= 2 && bad.length === 0,
       `桌面 ${themeName} 所有 select option 都跟随主题`,
       bad.map((s) => s.id).join(',') + `（共 ${info.all.length} 个）`);
+    const geo = await page.evaluate(() => {
+      const measure = (ids) => ids.map((id) => {
+        const el = document.getElementById(id);
+        if (!el) return { id, h: 0, top: 0, bottom: 0 };
+        const b = el.getBoundingClientRect();
+        return { id, h: +b.height.toFixed(2), top: +b.top.toFixed(2),
+          bottom: +b.bottom.toFixed(2) };
+      });
+      return { keyhead: measure(['kmScene', 'kmProfiles', 'kmReload']) };
+    });
+    const kh = geo.keyhead;
+    const khHs = kh.map((x) => x.h);
+    ok(kh.every((x) => x.h > 0) && Math.max(...khHs) - Math.min(...khHs) < 0.6,
+      `桌面 ${themeName} 按键映射头部 select 与按钮同高`,
+      JSON.stringify(kh));
+    ok(kh.every((x) => Math.abs(x.top - kh[0].top) <= 1),
+      `桌面 ${themeName} 按键映射头部 select 与按钮顶部齐平`,
+      JSON.stringify(kh.map((x) => ({ id: x.id, top: x.top }))));
+  }
+  // 其它 select 与按钮同行的位置（待办头部、左栏语音主界面底行）也量高度。
+  await page.goto('file://' + tmp.replace(/\\/g, '/'));
+  await page.waitForTimeout(120);
+  await page.evaluate((s) => {
+    window.__setState(s);
+    const btns = [...document.querySelectorAll('.tab')];
+    if (btns[0]) btns[0].click();
+  }, stateFor('inbox', 'light'));
+  await page.waitForTimeout(180);
+  const others = await page.evaluate(() => {
+    const measure = (ids) => ids.map((id) => {
+      const el = document.getElementById(id);
+      if (!el) return { id, h: 0, top: 0, bottom: 0 };
+      const b = el.getBoundingClientRect();
+      return { id, h: +b.height.toFixed(2), top: +b.top.toFixed(2),
+        bottom: +b.bottom.toFixed(2) };
+    });
+    const workHead = measure(['filter', 'multi', 'clear']);
+    const lv = document.getElementById('lvoice');
+    const lr = document.getElementById('lremote');
+    const oldH = lv.hidden;
+    lv.hidden = false;
+    lr.hidden = true;
+    const vrow = measure(['vBackend2', 'chatBtn', 'ttsBtn', 'vSettings2']);
+    lv.hidden = oldH;
+    lr.hidden = false;
+    return { workHead, vrow };
+  });
+  for (const [name, arr, what] of [
+    ['待办头部', others.workHead, 'select #filter 与 .ghost 按钮'],
+    ['语音主界面底行', others.vrow, 'select #vBackend2 与 .btn 按钮'],
+  ]) {
+    const hs = arr.map((x) => x.h);
+    ok(arr.every((x) => x.h > 0) && Math.max(...hs) - Math.min(...hs) < 0.6,
+      `桌面 ${name} ${what} 同高`, JSON.stringify(arr));
+    ok(arr.every((x) => Math.abs(x.top - arr[0].top) <= 1),
+      `桌面 ${name} ${what} 顶部齐平`,
+      JSON.stringify(arr.map((x) => ({ id: x.id, top: x.top }))));
   }
   return fails;
 }

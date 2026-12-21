@@ -1804,7 +1804,12 @@ async function runFlow() {
       ['跟随前台', 'Qoder', 'ZCode'].forEach((t) => {
         const o = document.createElement('option'); o.textContent = t; sel.append(o);
       });
-      document.body.append(sel);
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;align-items:center;gap:8px';
+      const probeBtn = document.createElement('button');
+      probeBtn.className = 'btn'; probeBtn.textContent = '对照按钮';
+      row.append(sel, probeBtn);
+      document.body.append(row);
       const parse = (s) => {
         const m = /rgba?\(([^)]+)\)/.exec(String(s || ''));
         if (!m) return null;
@@ -1829,7 +1834,12 @@ async function runFlow() {
           lum: bg ? rel(bg) : -1, isSolid: !!(bg && bg.a === 1),
         };
       }
-      sel.remove();
+      const sb = sel.getBoundingClientRect(), bb = probeBtn.getBoundingClientRect();
+      out.geo = {
+        selectH: +sb.height.toFixed(2), btnH: +bb.height.toFixed(2),
+        selectTop: +sb.top.toFixed(2), btnTop: +bb.top.toFixed(2),
+      };
+      row.remove();
       applyTheme(STATE && STATE.theme ? STATE.theme : themes.light);
       return out;
     }, { light: LIGHT, dark: DARK, artDark: ART_DARK, artLight: ART_LIGHT });
@@ -1842,6 +1852,9 @@ async function runFlow() {
       ok(expect[k] === 'dark' ? r.lum < 0.12 : r.lum > 0.7,
         `手机页 select ${k} option 底明暗与主题一致`, r.lum.toFixed(3));
     }
+    const g = selInfo.geo || {};
+    ok(Math.abs(g.selectH - g.btnH) < 0.6 && Math.abs(g.selectTop - g.btnTop) <= 1,
+      '手机页 select 与同行 .btn 同高齐平', JSON.stringify(g));
   }
 
   // —— 设备标识与重复配对：localStorage 生成/发送 deviceId、重复扫码不新增、

@@ -210,10 +210,12 @@ void KeymapPage::buildUi() {
     left->addLayout(state);
     headLayout->addLayout(left, 1);
 
+    // 场景下拉与右侧「高级配置」「重新加载」统一 30px 高，头部一行齐平。
+    constexpr int kHeadControlHeight = 30;
     combo_ = new QComboBox;
     combo_->setObjectName("combo");
     combo_->setCursor(Qt::PointingHandCursor);
-    combo_->setFixedWidth(104);
+    combo_->setFixedSize(104, kHeadControlHeight);
     combo_->setToolTip(QStringLiteral(
         "跟随前台：切窗口自动换映射\n选具体场景：固定预览这个场景"));
     connect(combo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
@@ -224,12 +226,14 @@ void KeymapPage::buildUi() {
 
     auto *advanced = new QPushButton(QStringLiteral("高级配置"));
     advanced->setObjectName("ghostSmall");
+    advanced->setFixedHeight(kHeadControlHeight);
     advanced->setCursor(Qt::PointingHandCursor);
     advanced->setToolTip(QStringLiteral("直接编辑 profiles.json"));
     connect(advanced, &QPushButton::clicked, this, &KeymapPage::openProfiles);
 
     auto *reload = new QPushButton(QStringLiteral("重新加载"));
     reload->setObjectName("ghostSmall");
+    reload->setFixedHeight(kHeadControlHeight);
     reload->setCursor(Qt::PointingHandCursor);
     connect(reload, &QPushButton::clicked, this, &KeymapPage::reloadProfiles);
 

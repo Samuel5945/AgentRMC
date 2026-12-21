@@ -395,6 +395,64 @@ bool LanWebServer::revokeDevice(const QString &id) {
     return false;
 }
 
+int LanWebServer::dedupeDevices() {
+    // 同名重复合并：每个规范化设备名只留最近有效（lastSeen 最新，缺失时退回
+    // pairedAt）的一条。只按同名合并——不同手机自动生成的「Android 手机」本来
+    // 就同名，所以这个动作只由用户在系统页显式触发，不在配对时偷偷做。
+    const auto timeOf = [](const QJsonObject &device, const char *key) {
+        const QString raw =
+            device.value(QString::fromLatin1(key)).toString();
+        QDateTime t = QDateTime::fromString(raw, Qt::ISODateWithMs);
+        if (!t.isValid()) {
+            t = QDateTime::fromString(raw, Qt::ISODate);
+        }
+        return t;
+    };
+    QHash<QString, int> keepIndex;
+    QHash<QString, QDateTime> keepTime;
+    QStringList keys(devices_.size());
+    for (int i = 0; i < devices_.size(); ++i) {
+        const QJsonObject device = devices_.at(i).toObject();
+        QString name = device.value(QStringLiteral("name"))
+                           .toString()
+                           .simplified();
+        if (name.isEmpty()) {
+            name = QString::fromUtf8("手机");
+        }
+        const QString key = name.toCaseFolded();
+        keys[i] = key;
+        QDateTime seen = timeOf(device, "lastSeen");
+        if (!seen.isValid()) {
+            seen = timeOf(device, "pairedAt");
+        }
+        if (!seen.isValid()) {
+            seen = QDateTime::fromSecsSinceEpoch(0, Qt::UTC);
+        }
+        const auto it = keepIndex.constFind(key);
+        if (it == keepIndex.constEnd()) {
+            keepIndex.insert(key, i);
+            keepTime.insert(key, seen);
+        } else if (seen > keepTime.value(key)) {
+            keepIndex[key] = i;
+            keepTime[key] = seen;
+        }
+    }
+    QJsonArray kept;
+    int removed = 0;
+    for (int i = 0; i < devices_.size(); ++i) {
+        if (keepIndex.value(keys.at(i)) == i) {
+            kept.append(devices_.at(i));
+        } else {
+            ++removed;
+        }
+    }
+    if (removed > 0) {
+        devices_ = kept;
+        emit devicesChanged(devices_);
+    }
+    return removed;
+}
+
 bool LanWebServer::isAllowedAction(const QString &cmd) {
     // 白名单制：手机上点了会在 PC 弹 Qt 对话框或改本机配置的命令一律不进。
     // tts 会弹 TtsSettingsDialog，readLast 只是让 PC 念最近转写，可以进。
@@ -1170,23 +1228,60 @@ void LanWebServer::routePair(QTcpSocket *socket,
         return;
     }
     fail = PairFail{};
-    QString name =
+    const QString providedName =
         obj.value(QStringLiteral("name")).toString().simplified().left(40);
-    if (name.isEmpty()) {
-        name = QString::fromUtf8("手机");
+    const QString name =
+        providedName.isEmpty() ? QString::fromUtf8("手机") : providedName;
+    // 同一个浏览器带着有效设备 cookie 再来配对（重复扫码 / 刷新带码链接 /
+    // 已配对手机再次打开二维码）：复用原设备记录，只换新令牌，不再 append
+    // 一条新的。只认有效令牌，绝不按设备名合并——不同手机的默认名可能一样。
+    QByteArray existingToken = headerValue(headerLines, "x-agentrmc-token");
+    if (existingToken.isEmpty()) {
+        existingToken = cookieToken(headerLines);
+    }
+    int existingIndex = -1;
+    if (!existingToken.isEmpty()) {
+        const QByteArray existingHash =
+            QCryptographicHash::hash(existingToken, QCryptographicHash::Sha256)
+                .toHex();
+        for (int i = 0; i < devices_.size(); ++i) {
+            if (constantTimeEqual(
+                    existingHash,
+                    devices_.at(i)
+                        .toObject()
+                        .value(QStringLiteral("tokenHash"))
+                        .toString()
+                        .toUtf8())) {
+                existingIndex = i;
+                break;
+            }
+        }
     }
     const QByteArray token = randomBytes(16).toHex();
-    const QJsonObject device{
-        {QStringLiteral("id"), QString::fromLatin1(randomBytes(4).toHex())},
-        {QStringLiteral("name"), name},
-        {QStringLiteral("tokenHash"),
-         QString::fromLatin1(
-             QCryptographicHash::hash(token, QCryptographicHash::Sha256)
-                 .toHex())},
-        {QStringLiteral("pairedAt"), isoNow()},
-        {QStringLiteral("lastSeen"), isoNow()},
-    };
-    devices_.append(device);
+    const QString tokenHash = QString::fromLatin1(
+        QCryptographicHash::hash(token, QCryptographicHash::Sha256).toHex());
+    if (existingIndex >= 0) {
+        QJsonObject updated = devices_.at(existingIndex).toObject();
+        if (!providedName.isEmpty()) {
+            updated.insert(QStringLiteral("name"), providedName);
+        }
+        updated.insert(QStringLiteral("tokenHash"), tokenHash);
+        if (!updated.contains(QStringLiteral("pairedAt"))) {
+            updated.insert(QStringLiteral("pairedAt"), isoNow());
+        }
+        updated.insert(QStringLiteral("lastSeen"), isoNow());
+        devices_.replace(existingIndex, updated);
+    } else {
+        const QJsonObject device{
+            {QStringLiteral("id"),
+             QString::fromLatin1(randomBytes(4).toHex())},
+            {QStringLiteral("name"), name},
+            {QStringLiteral("tokenHash"), tokenHash},
+            {QStringLiteral("pairedAt"), isoNow()},
+            {QStringLiteral("lastSeen"), isoNow()},
+        };
+        devices_.append(device);
+    }
     lastPersist_ = now;
     emit devicesChanged(devices_);
     // 配对码/令牌不落日志。cookie 限 /m 路径，HttpOnly 防脚本偷，Strict 防跨站带。
@@ -5291,11 +5386,26 @@ document.querySelectorAll('#apForm .aptab').forEach(b=>{
  b.onclick=()=>apSetSource(b.dataset.src);
 });
 $('apMask').onclick=e=>{if(e.target===$('apMask'))apClose();};
+async function pairFromLink(c){
+ // 已配对浏览器（有效设备 cookie）再带配对码打开：直接进应用并清掉地址栏的码，
+ // 不再 POST /m/pair 新增一条记录（重复扫码/刷新是重复项的主要来源）。
+ let paired=false;
+ try{
+  const r=await fetch('/m/state',{cache:'no-store',signal:timeoutSignal(8000)});
+  paired=r.ok;
+ }catch(e){}
+ if(paired){
+  try{history.replaceState(null,'',location.pathname);}catch(e){pairTech('replaceState: '+errText(e));}
+  startPoll();
+ }else{
+  doPair(c);
+ }
+}
 (function(){
  $('pairName').value=autoName();
  const m=location.hash.match(/pair=([^&]+)/);
  if(m){let c=m[1];try{c=decodeURIComponent(c);}catch(e){}
-  $('pairCode').value=c;doPair(c);}
+  $('pairCode').value=c;pairFromLink(c);}
  else{startPoll();}
 })();
 </script></body></html>)HTML");

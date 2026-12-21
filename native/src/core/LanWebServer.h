@@ -21,7 +21,8 @@ class QTcpSocket;
 // 桥是无鉴权本机 IPC（hooks/插件专用，保持回环不动）；这个口暴露给局域网，
 // 除静态页与配对外全路由要设备令牌。方案见 docs/mobile-lan-web-plan.md。
 //   GET  /m/            → 手机页（静态 HTML，免鉴权；数据全走下面的路由）
-//   POST /m/pair        {"code":"配对码","name":"设备名"} → 换设备令牌（Set-Cookie）
+//   POST /m/pair        {"code":"配对码","name":"设备名"} → 换设备令牌（Set-Cookie）；
+//                        请求已带有效设备令牌时复用原记录并轮换令牌，不新增条目
 //   GET  /m/state       → 裁剪版外壳状态 JSON（work/health/events/theme/dispatch/meta）
 //   GET  /m/sessions    → 最近会话目录（按 Agent 分组，手机派发页用）
 //   GET  /m/session     ?exe=&session=&offset=&limit= → 任意会话聊天记录
@@ -146,6 +147,8 @@ public:
     // 给 UI 的设备列表（不含哈希）：[{id,name,pairedAt,lastSeen}]。
     QJsonArray devices() const;
     bool revokeDevice(const QString &id);
+    // 清理同名重复设备：每名只保留最近访问（lastSeen 最新）的一条，返回删除数。
+    int dedupeDevices();
 
     // 本机局域网 IPv4 → http://<ip>:<port>/m/（192.168 段优先，多网卡都列出来）。
     static QStringList lanUrls(quint16 port);

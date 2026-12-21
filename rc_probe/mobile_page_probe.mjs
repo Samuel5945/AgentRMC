@@ -310,6 +310,14 @@ function APPS() {
 
 let CURRENT_THEME = 'light';
 const ACK = new Set();
+// 配对流程夹具（重复配对用例用；平时 on=false，/m/state 不鉴权，不影响其他场景）。
+// 行为对齐 LanWebServer：有效设备 cookie 再配对复用原记录并轮换令牌，无 cookie
+// 的新设备才新增一条。
+const PAIR = { on: false, code: '测试配对码', devices: [], next: 1, calls: 0 };
+function pairCookie(req) {
+  const m = /(?:^|;\s*)armc_dev=([^;]+)/.exec(req.headers.cookie || '');
+  return m ? m[1] : '';
+}
 const UPLOADS = [];  // /m/upload 收到的定位参数 + 文件名/字节数，附件断言用
 const FILES = [];    // /m/files、/m/file 收到的 query，电脑文件面板断言用
 const REFUSED = [];  // /m/file 回「类型不许下」的请求（方法 + query）
@@ -429,8 +437,51 @@ function startServer() {
       const url = new URL(req.url, 'http://127.0.0.1');
       const theme = url.searchParams.get('theme') || CURRENT_THEME;
       if (url.pathname === '/m/state') {
+        if (PAIR.on) {
+          const dev = PAIR.devices.find((d) => d.token === pairCookie(req));
+          if (!dev) {
+            res.writeHead(401, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+            return res.end('{"ok":false}');
+          }
+          dev.lastSeen = iso(Date.now());
+        }
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         return res.end(JSON.stringify(state(theme)));
+      }
+      if (url.pathname === '/m/pair') {
+        let body = '';
+        req.on('data', (c) => (body += c));
+        req.on('end', () => {
+          PAIR.calls++;
+          let obj = {};
+          try { obj = JSON.parse(body || '{}'); } catch { /* 坏请求按错码处理 */ }
+          if (!PAIR.on || String(obj.code || '').trim() !== PAIR.code) {
+            res.writeHead(401, { 'Content-Type': 'application/json' });
+            return res.end('{"ok":false}');
+          }
+          const token = pairCookie(req);
+          let dev = PAIR.devices.find((d) => d.token === token);
+          if (dev) {
+            const nm = String(obj.name || '').trim();
+            if (nm) dev.name = nm;
+            dev.lastSeen = iso(Date.now());
+          } else {
+            dev = {
+              id: 'd' + (PAIR.next++),
+              name: String(obj.name || '手机').trim() || '手机',
+              pairedAt: iso(Date.now()), lastSeen: iso(Date.now()),
+              token: 'tok-' + (PAIR.next++),
+            };
+            PAIR.devices.push(dev);
+          }
+          if (dev.token === token) dev.token = 'tok-' + (PAIR.next++);
+          res.writeHead(200, {
+            'Content-Type': 'application/json',
+            'Set-Cookie': 'armc_dev=' + dev.token + '; Path=/m; HttpOnly; SameSite=Strict; Max-Age=31536000',
+          });
+          res.end('{"ok":true}');
+        });
+        return;
       }
       if (url.pathname === '/m/sessions') {
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -1684,6 +1735,54 @@ async function runFlow() {
     'rgbaOf 按字节读十六进制通道（3 / 6 / 8 位）', JSON.stringify(hexPanel));
   ok(hexPanel.panel === 'rgb(23,29,38)', 'dark 主题（十六进制卡片色）的面板是深蓝灰、不发绿',
     hexPanel.panel);
+
+  // —— 重复配对：带 #pair= 打开不重复新增、同设备再配对复用、新设备仍能配对 ——
+  {
+    const base = 'http://127.0.0.1:4600/m/?theme=light';
+    const mk = () => browser.newContext({
+      viewport: { width: 390, height: 844 }, deviceScaleFactor: 2,
+      isMobile: true, hasTouch: true,
+      userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Mobile Safari/537.36'
+    });
+    PAIR.on = true; PAIR.code = '测试配对码';
+    PAIR.devices = []; PAIR.next = 1; PAIR.calls = 0;
+    const c1 = await mk();
+    const p1 = await c1.newPage();
+    p1.on('pageerror', (e) => console.log('[pair pageerror]', e.message));
+    await p1.goto(base + '#pair=' + encodeURIComponent(PAIR.code), { waitUntil: 'networkidle' });
+    await p1.waitForSelector('#list .card');
+    await p1.waitForTimeout(150);
+    ok(PAIR.calls === 1, '新设备带配对码打开只配对一次', String(PAIR.calls));
+    ok(PAIR.devices.length === 1, '新设备配对生成一条记录', String(PAIR.devices.length));
+    ok(!(await p1.evaluate(() => location.hash)), '配对成功后清掉地址栏配对码');
+    // 已配对 cookie 的浏览器再次带配对码打开（重复扫码 / 刷新带码链接）：不新增。
+    await p1.evaluate((c) => { location.hash = 'pair=' + encodeURIComponent(c); }, PAIR.code);
+    await p1.reload({ waitUntil: 'networkidle' });
+    await p1.waitForSelector('#list .card');
+    await p1.waitForTimeout(150);
+    ok(PAIR.calls === 1, '已配对 cookie 再带码打开不再 POST /m/pair', String(PAIR.calls));
+    ok(PAIR.devices.length === 1, '已配对 cookie 再带码打开不新增条目',
+      String(PAIR.devices.length));
+    ok(!(await p1.evaluate(() => location.hash)), '已配对打开也会清掉地址栏配对码');
+    // 同一浏览器手动再配对：复用原记录、只轮换令牌。
+    await p1.evaluate((c) => doPair(c), PAIR.code);
+    await p1.waitForTimeout(400);
+    ok(PAIR.calls === 2 && PAIR.devices.length === 1,
+      '同设备重复配对复用原记录不新增',
+      `calls=${PAIR.calls} devices=${PAIR.devices.length}`);
+    // 另一台新设备（无 cookie）仍能正常配对，不误合并。
+    const c2 = await mk();
+    const p2 = await c2.newPage();
+    await p2.goto(base + '#pair=' + encodeURIComponent(PAIR.code), { waitUntil: 'networkidle' });
+    await p2.waitForSelector('#list .card');
+    await p2.waitForTimeout(150);
+    ok(PAIR.calls === 3 && PAIR.devices.length === 2,
+      '正常新设备配对仍成功且不误合并',
+      `calls=${PAIR.calls} devices=${PAIR.devices.length}`);
+    await c2.close();
+    await c1.close();
+    PAIR.on = false;
+  }
 
   console.log(fails ? `\n${fails} 项失败` : '\n全部通过');
   await ctx.close();

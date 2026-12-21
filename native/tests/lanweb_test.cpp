@@ -335,7 +335,12 @@ int main(int argc, char **argv) {
     });
 
     QByteArray token;       // 配对成功后拿到的设备令牌
+    QByteArray retiredToken;  // 重复配对前的旧令牌，轮换后必须失效
     QString deviceId;
+    QString firstPairedAt;
+    QString otherDeviceId;
+    QString dupFirstId;
+    QString dupSecondId;
     QByteArray pairingCode;
 
     Seq seq;
@@ -464,6 +469,12 @@ int main(int argc, char **argv) {
               "GET /m/ AbortSignal.timeout only inside shim", resp);
         check(resp.count("timeoutSignal(") >= 3, "GET /m/ all fetches use shim", resp);
         check(resp.contains("pairTech"), "GET /m/ pair diagnostics line", resp);
+        // 重复配对：带 #pair= 打开时先探 /m/state，已有有效设备 cookie 就直接
+        // 进应用并清掉 hash，不再发 /m/pair 新增记录。
+        check(resp.contains("function pairFromLink"), "GET /m/ paired-link guard", resp);
+        check(resp.contains("pairFromLink(c)"), "GET /m/ paired-link guard wired", resp);
+        check(resp.contains("const r=await fetch('/m/state'"),
+              "GET /m/ paired-link probes state first", resp);
         // 停止/插话（2026-11-20）：手机页也要有同一颗键的两副面孔。
         // cRunning 必须按**会话 id** 判（chatSession），别用工单 id——桌面端
         // 就是这么写错的，症状是「插话在、停止没有」。
@@ -537,6 +548,8 @@ int main(int argc, char **argv) {
                     check(!persisted.isEmpty(), "devices persisted");
                     const QJsonObject dev = persisted.at(0).toObject();
                     deviceId = dev.value(QStringLiteral("id")).toString();
+                    firstPairedAt =
+                        dev.value(QStringLiteral("pairedAt")).toString();
                     check(dev.value(QStringLiteral("name")).toString() ==
                               QString::fromUtf8("测试手机"),
                           "device name");
@@ -569,11 +582,201 @@ int main(int argc, char **argv) {
         const QByteArray body =
             QByteArray("{\"code\":\"") + noSpace.toUtf8() + "\"}";
         request(app, port, post("/m/pair", body, csrf()),
-                [](const QByteArray &resp) {
+                [&](const QByteArray &resp) {
                     check(resp.startsWith("HTTP/1.1 200"),
                           "pair no-space normalized 200", resp);
+                    const QJsonArray devs = lan.devices();
+                    check(devs.size() == 2, "new unnamed device appended",
+                          QByteArray::number(devs.size()));
+                    check(devs.last().toObject()
+                                  .value(QStringLiteral("name"))
+                                  .toString() == QString::fromUtf8("手机"),
+                          "unnamed device falls back to 手机");
                 },
                 next);
+    });
+    // 9b2. 同一浏览器（有效设备 cookie）再次配对：复用原记录不新增，令牌轮换，
+    // 旧 cookie 立即失效，首次配对时间保留、lastSeen 刷新。
+    seq.add([&](std::function<void()> next) {
+        const QByteArray oldToken = token;
+        retiredToken = oldToken;
+        const QString code = lan.beginPairing();
+        const QByteArray body = QByteArray("{\"code\":\"") + code.toUtf8() +
+                                "\",\"name\":\"测试手机\"}";
+        request(app, port,
+                post("/m/pair", body, csrf() + cookieHeader(oldToken)),
+                [&, oldToken](const QByteArray &resp) {
+                    check(resp.startsWith("HTTP/1.1 200"),
+                          "re-pair same cookie 200", resp);
+                    const QByteArray newToken = tokenFromResponse(resp);
+                    check(!newToken.isEmpty(), "re-pair returns new token", resp);
+                    check(newToken != oldToken, "re-pair rotates token");
+                    check(lan.devices().size() == 2,
+                          "re-pair does not append device",
+                          QByteArray::number(lan.devices().size()));
+                    const QJsonObject first =
+                        lan.devices().at(0).toObject();
+                    check(first.value(QStringLiteral("id")).toString() ==
+                              deviceId,
+                          "re-pair keeps device id");
+                    check(first.value(QStringLiteral("pairedAt")).toString() ==
+                              firstPairedAt,
+                          "re-pair keeps original pairedAt");
+                    check(first.value(QStringLiteral("lastSeen")).toString() >=
+                              firstPairedAt,
+                          "re-pair refreshes lastSeen");
+                    const QByteArray persistedDump =
+                        QJsonDocument(persisted).toJson();
+                    const QByteArray oldHash =
+                        QCryptographicHash::hash(oldToken,
+                                                 QCryptographicHash::Sha256)
+                            .toHex();
+                    const QByteArray newHash =
+                        QCryptographicHash::hash(newToken,
+                                                 QCryptographicHash::Sha256)
+                            .toHex();
+                    check(!persistedDump.contains(oldHash),
+                          "old token hash dropped", persistedDump);
+                    check(persistedDump.contains(newHash),
+                          "new token hash stored");
+                    token = newToken;
+                },
+                next);
+    });
+    // 9b3. 新令牌可用、旧令牌失效。
+    seq.add([&](std::function<void()> next) {
+        request(app, port, get("/m/state", cookieHeader(token)),
+                [](const QByteArray &resp) {
+                    check(resp.startsWith("HTTP/1.1 200"),
+                          "re-paired new token works", resp);
+                },
+                next);
+    });
+    seq.add([&](std::function<void()> next) {
+        request(app, port, get("/m/state", cookieHeader(retiredToken)),
+                [](const QByteArray &resp) {
+                    check(resp.startsWith("HTTP/1.1 401"),
+                          "re-paired old token revoked", resp);
+                },
+                next);
+    });
+    // 9b4. 真正不同的设备（没带 cookie）仍正常配对新增，绝不按同名误合并。
+    seq.add([&](std::function<void()> next) {
+        const QString code = lan.beginPairing();
+        const QByteArray body = QByteArray("{\"code\":\"") + code.toUtf8() +
+                                "\",\"name\":\"另一台手机\"}";
+        request(app, port, post("/m/pair", body, csrf()),
+                [&](const QByteArray &resp) {
+                    check(resp.startsWith("HTTP/1.1 200"),
+                          "separate new device pair 200", resp);
+                    const QByteArray newToken = tokenFromResponse(resp);
+                    check(!newToken.isEmpty(), "separate new device token", resp);
+                    const QJsonArray devs = lan.devices();
+                    check(devs.size() == 3, "separate new device appended",
+                          QByteArray::number(devs.size()));
+                    const QJsonObject last = devs.last().toObject();
+                    otherDeviceId =
+                        last.value(QStringLiteral("id")).toString();
+                    check(!otherDeviceId.isEmpty() &&
+                              otherDeviceId != deviceId,
+                          "separate new device has its own id");
+                    check(last.value(QStringLiteral("name")).toString() ==
+                              QString::fromUtf8("另一台手机"),
+                          "separate new device name kept");
+                },
+                next);
+    });
+    // 9b5. 现有重复数据清理：同名两条只保留最近访问的一条；不同名设备不动。
+    seq.add([&](std::function<void()> next) {
+        const QString code = lan.beginPairing();
+        const QByteArray body = QByteArray("{\"code\":\"") + code.toUtf8() +
+                                "\",\"name\":\"Android 手机\"}";
+        request(app, port, post("/m/pair", body, csrf()),
+                [&](const QByteArray &resp) {
+                    check(resp.startsWith("HTTP/1.1 200"),
+                          "duplicate fixture pair 1", resp);
+                    const QJsonArray devs = lan.devices();
+                    check(devs.size() == 4, "duplicate fixture count 4",
+                          QByteArray::number(devs.size()));
+                    dupFirstId =
+                        devs.last().toObject().value(QStringLiteral("id"))
+                            .toString();
+                },
+                next);
+    });
+    seq.add([&](std::function<void()> next) {
+        const QString code = lan.beginPairing();
+        const QByteArray body = QByteArray("{\"code\":\"") + code.toUtf8() +
+                                "\",\"name\":\"Android 手机\"}";
+        request(app, port, post("/m/pair", body, csrf()),
+                [&](const QByteArray &resp) {
+                    check(resp.startsWith("HTTP/1.1 200"),
+                          "duplicate fixture pair 2", resp);
+                    const QJsonArray devs = lan.devices();
+                    check(devs.size() == 5, "duplicate fixture count 5",
+                          QByteArray::number(devs.size()));
+                    dupSecondId =
+                        devs.last().toObject().value(QStringLiteral("id"))
+                            .toString();
+                    check(dupSecondId != dupFirstId,
+                          "duplicate fixtures have distinct ids");
+                },
+                next);
+    });
+    seq.add([&](std::function<void()> next) {
+        // 秒级时间戳可能撞在同一秒：显式安排两条同名记录的 lastSeen，验「留最近」。
+        QJsonArray arranged = persisted;
+        bool firstFound = false, secondFound = false;
+        for (int i = 0; i < arranged.size(); ++i) {
+            QJsonObject d = arranged.at(i).toObject();
+            const QString id = d.value(QStringLiteral("id")).toString();
+            if (id == dupFirstId) {
+                d.insert(QStringLiteral("lastSeen"),
+                         QStringLiteral("2026-01-01T00:00:00Z"));
+                firstFound = true;
+            } else if (id == dupSecondId) {
+                d.insert(QStringLiteral("lastSeen"),
+                         QStringLiteral("2026-01-02T00:00:00Z"));
+                secondFound = true;
+            }
+            arranged.replace(i, d);
+        }
+        check(firstFound && secondFound, "dedupe fixtures located");
+        lan.setDevices(arranged);
+        const int removed = lan.dedupeDevices();
+        check(removed == 1, "dedupe removes one duplicate",
+              QByteArray::number(removed));
+        const QJsonArray after = lan.devices();
+        check(after.size() == 4, "dedupe leaves one record per name",
+              QByteArray::number(after.size()));
+        bool firstGone = true, secondKept = false, otherKept = false;
+        int androidCount = 0;
+        for (const QJsonValue &value : after) {
+            const QJsonObject d = value.toObject();
+            const QString id = d.value(QStringLiteral("id")).toString();
+            if (id == dupFirstId) {
+                firstGone = false;
+            }
+            if (id == dupSecondId) {
+                secondKept = true;
+            }
+            if (id == otherDeviceId) {
+                otherKept = true;
+            }
+            if (d.value(QStringLiteral("name")).toString() ==
+                QString::fromUtf8("Android 手机")) {
+                ++androidCount;
+            }
+        }
+        check(firstGone, "dedupe drops older duplicate");
+        check(secondKept, "dedupe keeps most recently seen duplicate");
+        check(otherKept, "dedupe leaves other devices untouched");
+        check(androidCount == 1, "dedupe leaves exactly one Android 手机",
+              QByteArray::number(androidCount));
+        check(persisted.size() == 4, "dedupe persists cleaned list",
+              QByteArray::number(persisted.size()));
+        check(lan.dedupeDevices() == 0, "dedupe is idempotent");
+        next();
     });
     // 9c. 推荐地址排序：192.168 段（若有）必须排在其它网卡前面。
     {

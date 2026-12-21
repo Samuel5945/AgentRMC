@@ -798,8 +798,10 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
  #lanQr svg{display:block;width:200px;height:200px;border-radius:8px}
  #lanDevices{margin-top:6px}
  .landev{display:flex;align-items:center;gap:8px;padding:3px 0;font-size:var(--f11)}
- .landev .dn{color:var(--text)}
- .landev .dm{color:var(--muted2);font-size:var(--f10);margin-right:auto}
+ .landev .dn{color:var(--text);flex:0 0 auto;max-width:45%;overflow:hidden;
+   text-overflow:ellipsis;white-space:nowrap}
+ .landev .dm{color:var(--muted2);font-size:var(--f10);margin-right:auto;
+   min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
  /* 按键映射：场景行 + 键位/手势表 + 底部提示和接管开关。 */
  .keyhead{flex:0 0 auto;display:flex;align-items:flex-start;gap:8px}
  .scene{display:flex;align-items:baseline;gap:6px;min-width:0;flex:1}
@@ -1722,6 +1724,11 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
         <div id="lanQr"></div>
         <div class="mutedline" id="lanCode" style="flex:1;min-width:0;word-break:break-all"></div>
       </div>
+      <div class="lanrow" id="lanDevRow">
+        <span class="mutedline" id="lanDevSummary"></span>
+        <span class="spacer"></span>
+        <button class="btn" id="lanCleanBtn" hidden title="同名设备只保留最近访问的一条，其余删除">清理同名重复</button>
+      </div>
       <div id="lanDevices"></div>
     </div>
   </div>
@@ -2068,6 +2075,12 @@ function staleText(it){
 function hhmm(iso){const t=Date.parse(iso||'');if(isNaN(t)) return '';
   const d=new Date(t);
   return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');}
+// 设备列表的时间：今天只给 HH:mm，跨天补上 M/D，免得只看到一个钟点分不清哪天配的。
+function hhmmD(iso){const t=Date.parse(iso||'');if(isNaN(t)) return '—';
+  const d=new Date(t),n=new Date();
+  const hm=String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
+  return d.toDateString()===n.toDateString()?hm:(d.getMonth()+1)+'/'+d.getDate()+' '+hm;}
+function devKey(name){return String(name||'手机').trim().replace(/\s+/g,' ').toLowerCase();}
 function rank(s){return s==='needs-me'?0:s==='review'?1:s==='working'?2:3;}
 // 必须 post 对象：postMessage(JSON.stringify(obj)) 传的是字符串，
 // C++ 侧 get_WebMessageAsJson 拿到的是带引号的字符串字面量，.object() 解出空，
@@ -2340,19 +2353,32 @@ function renderLan(l){
   }else{
     wrap.hidden=true;$('lanQr').dataset.sig='';
   }
+  const devs=l.devices||[];
+  const nameCounts={};
+  devs.forEach(d=>{const k=devKey(d.name);nameCounts[k]=(nameCounts[k]||0)+1;});
+  const dupCount=devs.length-Object.keys(nameCounts).length;
+  $('lanDevSummary').textContent=devs.length
+    ?('已配对 '+devs.length+' 台'+(dupCount?('（同名重复 '+dupCount+' 条）'):'')):'';
+  const clean=$('lanCleanBtn');
+  clean.hidden=dupCount<=0;
+  clean.textContent=dupCount?('清理同名重复（'+dupCount+'）'):'清理同名重复';
+  clean.onclick=()=>postObj({cmd:'lanDedupe'});
   const dv=$('lanDevices');dv.replaceChildren();
-  (l.devices||[]).forEach(d=>{
+  devs.forEach(d=>{
     const row=document.createElement('div');row.className='landev';
     const n=document.createElement('span');n.className='dn';n.textContent=d.name||'手机';
     const m=document.createElement('span');m.className='dm';
-    m.textContent='配对 '+hhmm(d.pairedAt)+' · 最近 '+hhmm(d.lastSeen);
+    m.textContent='配对 '+hhmmD(d.pairedAt)+' · 最近 '+hhmmD(d.lastSeen)
+      +(d.id?' · 编号 '+String(d.id).slice(0,6):'');
+    m.title='首次配对 '+(d.pairedAt||'—')+' · 最近访问 '+(d.lastSeen||'—')
+      +(d.id?' · 设备编号 '+d.id:'');
     const rev=document.createElement('button');rev.className='btn';
     rev.textContent='吊销';rev.style.padding='2px 8px';
     rev.title='吊销后这台手机的令牌立即失效，要重新配对';
     rev.onclick=()=>postObj({cmd:'lanRevoke',id:d.id});
     row.append(n,m,rev);dv.append(row);
   });
-  if(!(l.devices||[]).length){
+  if(!devs.length){
     const none=document.createElement('div');none.className='mutedline';
     none.textContent='还没有配对过的手机';dv.append(none);
   }

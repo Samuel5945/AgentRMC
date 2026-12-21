@@ -6309,6 +6309,16 @@ void MainWindow::handleWebAction(const QJsonObject &action) {
             appendEvent(QStringLiteral("status"), QString(), QString(),
                         QString::fromUtf8("已吊销一台手机的访问令牌"), 0);
         }
+    } else if (cmd == QStringLiteral("lanDedupe")) {
+        if (lan_ != nullptr) {
+            const int removed = lan_->dedupeDevices();
+            if (removed > 0) {
+                appendEvent(QStringLiteral("status"), QString(), QString(),
+                            QString::fromUtf8("已清理 %1 条同名的重复设备记录")
+                                .arg(removed),
+                            0);
+            }
+        }
     } else if (cmd == QStringLiteral("chatOpen")) {
         // 点待办进聊天页：打开即最新一页（读取器从末尾切），旧记录上翻再加载。
         chatItemId_ = id;
@@ -6803,9 +6813,16 @@ void MainWindow::showLanDialog() {
     codeLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
     pairRow->addWidget(codeLabel, 1);
     lay->addLayout(pairRow);
+    auto *devHead = new QHBoxLayout;
     auto *devTitle = new QLabel(QString::fromUtf8("已配对设备"));
     devTitle->setObjectName("cardTitle");
-    lay->addWidget(devTitle);
+    devHead->addWidget(devTitle, 1);
+    auto *cleanBtn = new QPushButton(QString::fromUtf8("清理同名重复"));
+    cleanBtn->setObjectName("ghostSmall");
+    cleanBtn->setToolTip(QString::fromUtf8(
+        "同名设备只保留最近访问的一条，其余重复记录删除"));
+    devHead->addWidget(cleanBtn);
+    lay->addLayout(devHead);
     auto *devBox = new QVBoxLayout;
     lay->addLayout(devBox);
     auto *closeBtn = new QPushButton(QString::fromUtf8("关闭"));
@@ -6814,7 +6831,8 @@ void MainWindow::showLanDialog() {
     lay->addWidget(closeBtn);
 
     auto refresh = std::make_shared<std::function<void()>>();
-    *refresh = [this, toggle, urls, pairBtn, codeLabel, devBox, refresh] {
+    *refresh = [this, toggle, urls, pairBtn, codeLabel, devBox, cleanBtn,
+                refresh] {
         const QJsonObject lan = lanState();
         const bool enabled = lan.value(QStringLiteral("enabled")).toBool();
         const bool running = lan.value(QStringLiteral("running")).toBool();
@@ -6849,6 +6867,40 @@ void MainWindow::showLanDialog() {
         }
         const QJsonArray devices =
             lan.value(QStringLiteral("devices")).toArray();
+        // 同名重复计数与 LanWebServer::dedupeDevices 同一口径（trim + 折叠空白 +
+        // 忽略大小写）：只按同名合并，不同手机即使同叫「Android 手机」也要用户
+        // 明确点「清理同名重复」才合并。
+        QHash<QString, int> nameCounts;
+        for (const QJsonValue &value : devices) {
+            const QString raw = value.toObject()
+                                    .value(QStringLiteral("name"))
+                                    .toString()
+                                    .simplified();
+            const QString key =
+                (raw.isEmpty() ? QString::fromUtf8("手机") : raw)
+                    .toCaseFolded();
+            ++nameCounts[key];
+        }
+        const int dupCount = devices.size() - nameCounts.size();
+        cleanBtn->setVisible(dupCount > 0);
+        cleanBtn->setText(
+            dupCount > 0
+                ? QString::fromUtf8("清理同名重复（%1）").arg(dupCount)
+                : QString::fromUtf8("清理同名重复"));
+        const auto fmtTime = [](const QJsonValue &value) {
+            const QString raw = value.toString();
+            QDateTime t = QDateTime::fromString(raw, Qt::ISODateWithMs);
+            if (!t.isValid()) {
+                t = QDateTime::fromString(raw, Qt::ISODate);
+            }
+            if (!t.isValid()) {
+                return QString::fromUtf8("—");
+            }
+            t = t.toLocalTime();
+            return t.date() == QDate::currentDate()
+                       ? t.toString(QStringLiteral("HH:mm"))
+                       : t.toString(QStringLiteral("MM-dd HH:mm"));
+        };
         if (devices.isEmpty()) {
             auto *none = new QLabel(QString::fromUtf8("还没有配对过的手机"));
             none->setObjectName("muted");
@@ -6859,12 +6911,28 @@ void MainWindow::showLanDialog() {
             auto *row = new QWidget;
             auto *rl = new QHBoxLayout(row);
             rl->setContentsMargins(0, 0, 0, 0);
+            auto *col = new QVBoxLayout;
+            col->setContentsMargins(0, 0, 0, 0);
+            col->setSpacing(0);
             auto *name = new QLabel(
                 device.value(QStringLiteral("name")).toString());
-            rl->addWidget(name, 1);
+            col->addWidget(name);
+            const QString id = device.value(QStringLiteral("id")).toString();
+            auto *meta = new QLabel(
+                QString::fromUtf8("配对 %1 · 最近 %2 · 编号 %3")
+                    .arg(fmtTime(device.value(QStringLiteral("pairedAt"))),
+                         fmtTime(device.value(QStringLiteral("lastSeen"))),
+                         id.left(6)));
+            meta->setObjectName("muted");
+            meta->setToolTip(
+                QString::fromUtf8("首次配对：%1\n最近访问：%2\n设备编号：%3")
+                    .arg(device.value(QStringLiteral("pairedAt")).toString(),
+                         device.value(QStringLiteral("lastSeen")).toString(),
+                         id));
+            col->addWidget(meta);
+            rl->addLayout(col, 1);
             auto *revoke = new QPushButton(QString::fromUtf8("吊销"));
             revoke->setObjectName("ghostSmall");
-            const QString id = device.value(QStringLiteral("id")).toString();
             connect(revoke, &QPushButton::clicked, this,
                     [this, id, refresh] {
                         if (lan_ != nullptr) {
@@ -6876,6 +6944,18 @@ void MainWindow::showLanDialog() {
             devBox->addWidget(row);
         }
     };
+    connect(cleanBtn, &QPushButton::clicked, this, [this, refresh] {
+        if (lan_ != nullptr) {
+            const int removed = lan_->dedupeDevices();
+            if (removed > 0) {
+                appendEvent(QStringLiteral("status"), QString(), QString(),
+                            QString::fromUtf8("已清理 %1 条同名的重复设备记录")
+                                .arg(removed),
+                            0);
+            }
+        }
+        (*refresh)();
+    });
     connect(toggle, &QCheckBox::toggled, this, [this, refresh](bool on) {
         setLanEnabled(on);
         (*refresh)();

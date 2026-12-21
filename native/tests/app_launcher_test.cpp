@@ -375,8 +375,8 @@ int main(int argc, char *argv[]) {
         savedCustom->keys.value(QStringLiteral("93")).toString()).toObject();
     ok &= check(writtenCustom.value("type").toString() ==
                     QStringLiteral("launch") &&
-                    writtenCustom.value("app").toString() ==
-                        QStringLiteral("custom:我的工具"),
+                writtenCustom.value("app").toString() ==
+                    QStringLiteral("custom:我的工具"),
                 "custom app action written to profiles");
 
     if (!ok) {

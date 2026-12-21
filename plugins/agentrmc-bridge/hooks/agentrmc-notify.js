@@ -52,6 +52,10 @@ const {
 const readVersion = require('../lib/version');
 
 const PORT = Number(process.env.AGENTRMC_PORT || 45915);
+// 主通知的硬预算：宿主给 hook 的总超时里还要算进程启动。脚本最迟 1.6 秒退，
+// 1.2 秒没回应就先落盘（原生端 5 秒 watchdog 补投），别让会话等到宿主超时。
+const NOTIFY_TIMEOUT_MS = 1200;
+const NOTIFY_DEADLINE_MS = 1600;
 // AgentRMC 没开时不能把提醒丢掉：先落盘，原生端启动/定时扫描时补投。
 const SPOOL_DIR = process.env.AGENTRMC_SPOOL_DIR ||
   path.join(process.env.APPDATA || os.tmpdir(), 'LIG', 'AgentRMCNative');
@@ -842,32 +846,41 @@ function spool(payload) {
   }
 }
 
-const req = http.request(
+  let finished = false;
+  let gotResponse = false;
+  const finishNotify = (shouldSpool) => {
+    if (finished) return;
+    finished = true;
+    if (shouldSpool) spool(payload);
+    process.exit(0);
+  };
+
+  const req = http.request(
     {
       host: '127.0.0.1',
       port: PORT,
       path: '/notify',
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) },
-      timeout: 1500,
+      timeout: NOTIFY_TIMEOUT_MS,
     },
     (res) => {
+      gotResponse = true;
       res.resume();
-      res.on('end', () => {
-        if (res.statusCode >= 500) spool(payload);
-        process.exit(0);
-      });
+      res.on('end', () => finishNotify(res.statusCode >= 500));
+      // 兼容响应流只发 close、不补 end 的运行时：complete=true 说明响应已完整，
+      // 不重复补投；半截断才落盘。原来只靠 end，可能一路挂到宿主超时被强杀。
+      res.on('close', () => finishNotify(!res.complete));
+      res.on('error', () => finishNotify(true));
     },
   );
   req.on('timeout', () => {
-    spool(payload);
+    if (finished) return;
     req.destroy();
+    finishNotify(true);
   });
-  req.on('error', () => {
-    spool(payload);
-    process.exit(0);
-  }); // AgentRMC 没开：落到 spool，等下次补投
+  req.on('error', () => finishNotify(true));  // AgentRMC 没开：落到 spool，等下次补投
   req.end(payload);
-  // 兜底：任何情况 2.5 秒内必退，hook 阻塞会拖住会话。
-  setTimeout(() => process.exit(0), 2500);
+  // 兜底：任何情况 1.6 秒内必退。已经收到响应就只收尾，别重复补投。
+  setTimeout(() => finishNotify(!gotResponse), NOTIFY_DEADLINE_MS);
 });

@@ -8,7 +8,7 @@
             "type": "command",
             "command": "\"${QODER_PLUGIN_ROOT}/hooks/agentrmc-launch.cmd\" turn-start",
             "name": "agentrmc-notify-turn-start",
-            "timeout": 3
+            "timeout": 10
           }
         ]
       }
@@ -21,7 +21,7 @@
             "type": "command",
             "command": "\"${QODER_PLUGIN_ROOT}/hooks/agentrmc-launch.cmd\" permission",
             "name": "agentrmc-notify-permission",
-            "timeout": 3
+            "timeout": 10
           }
         ]
       }
@@ -35,7 +35,7 @@
             "type": "command",
             "command": "\"${QODER_PLUGIN_ROOT}/hooks/agentrmc-launch.cmd\" question",
             "name": "agentrmc-notify-question",
-            "timeout": 3
+            "timeout": 10
           }
         ]
       }
@@ -48,7 +48,7 @@
             "type": "command",
             "command": "\"${QODER_PLUGIN_ROOT}/hooks/agentrmc-launch.cmd\" stop",
             "name": "agentrmc-notify-stop",
-            "timeout": 3
+            "timeout": 10
           }
         ]
       }
@@ -61,7 +61,7 @@
             "type": "command",
             "command": "\"${QODER_PLUGIN_ROOT}/hooks/agentrmc-launch.cmd\" error",
             "name": "agentrmc-notify-error",
-            "timeout": 3
+            "timeout": 10
           }
         ]
       }

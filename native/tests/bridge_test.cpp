@@ -147,6 +147,13 @@ void runCommandTests(QCoreApplication &app, AgentBridge &bridge,
 
 }  // namespace
 
+bool taskPendingGot = false;
+QString taskPendingExe = QStringLiteral("<unset>");
+QJsonObject lastTaskAck;
+bool taskAckGot = false;
+QJsonObject lastTaskCatalog;
+bool taskCatalogGot = false;
+
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     if (argc > 1) {
@@ -169,6 +176,20 @@ int main(int argc, char **argv) {
     bridge.setModelsHandler([](const QJsonObject &payload) {
         lastModels = payload;
         modelsGot = true;
+    });
+    bridge.setTaskPendingProvider([](const QString &exe) {
+        taskPendingGot = true;
+        taskPendingExe = exe;
+        return QStringLiteral("[]");
+    });
+    bridge.setTaskAckHandler([](const QJsonObject &payload) {
+        lastTaskAck = payload;
+        taskAckGot = true;
+        return true;
+    });
+    bridge.setTaskCatalogHandler([](const QJsonObject &payload) {
+        lastTaskCatalog = payload;
+        taskCatalogGot = true;
     });
     bridge.setAnswerPendingProvider([](const QString &exe, const QString &session) {
         answerProviderExe = exe;
@@ -370,12 +391,48 @@ request(app,
         }
     },
     [&] {
+request(app,
+    "GET /task/pending?exe=DeepSeek%20Harness.exe HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+    [&](const QByteArray &resp) {
+        expectStatus("HTTP/1.1 200", resp);
+        if (!taskPendingGot || taskPendingExe != "DeepSeek Harness.exe" ||
+            !resp.contains("[]")) {
+            fail("task pending provider exe", resp);
+        }
+    },
+    [&] {
+request(app,
+    withLength("POST /task/ack HTTP/1.1\r\n",
+        R"({"task_id":"t-1","ok":true,"session_id":"session-x"})"),
+    [&](const QByteArray &resp) {
+        expectStatus("HTTP/1.1 204", resp);
+        if (!taskAckGot || lastTaskAck.value("task_id").toString() != "t-1" ||
+            lastTaskAck.value("session_id").toString() != "session-x") {
+            fail("task ack handler payload", resp);
+        }
+    },
+    [&] {
+request(app,
+    withLength("POST /task/catalog HTTP/1.1\r\n",
+        R"({"exe":"DeepSeek Harness.exe","presets":[{"id":"standard"}],"mcp":[],"workspaces":[],"capabilities":{"create":true}})"),
+    [&](const QByteArray &resp) {
+        expectStatus("HTTP/1.1 204", resp);
+        if (!taskCatalogGot ||
+            lastTaskCatalog.value("presets").toArray().size() != 1 ||
+            !lastTaskCatalog.value("capabilities").toObject().value("create").toBool()) {
+            fail("task catalog handler payload", resp);
+        }
+    },
+    [&] {
 runCommandTests(app, bridge, [] {
                                                                                             // 正面通过标记：原来只在失败时打印，空输出分不清「全过」和「没跑完」。
                                                                                             std::printf(ok ? "ALL PASS bridge\n" : "FAIL bridge\n");
                                                                                             std::fflush(stdout);
                                                                                             QCoreApplication::exit(ok ? 0 : 1);
                                                                                         });
+                                                                                     });
+                                                                                     });
+                                                                                     });
                                                                                      });
                                                                                      });
                                                                                      });

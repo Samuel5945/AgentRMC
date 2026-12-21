@@ -113,6 +113,8 @@ pnpm add "link:D:\githubrepos\Agentrmc\plugins\deepseek-harness"
 | `approvalHoldTimeoutMs` | `180000` | hold 授权的兜底时长；到点 `next()` 放行给桌面 GUI |
 | `questionInline` | `false` | 提问独占应答：抢在 GUI 转发器前 hold，RMC 选完**当轮**回给工具调用（见下节） |
 | `questionHoldTimeoutMs` | `180000` | hold 提问的兜底时长；到点 `next()` 放行给桌面 GUI，绝不挂死工具调用 |
+| `newTask` | `true` | 宿主任务通道：轮询 `/task/pending`，建会话 / 列技能 / MCP 开关·测试·重启 / 列目录；推 `/task/catalog` |
+| `taskReportMs` | `30000` | 任务目录兜底重推周期（事件驱动即时重推） |
 | `dryRun` | `false` | 只打印将要发送的 payload，不真发（也可用 `AGENTRMC_DRY_RUN=1`） |
 
 本包**没有导出 `Config`**，所以插件管理页不会给这几个字段生成表单（配置状态显示为
@@ -172,6 +174,29 @@ CLI：原生端把派发排进队列（`GET /dispatch/pending?exe=…` 取件）
   不再让插件守卫回一句人看不懂的「不在活表里」。
 - 聊天页：`running` 里有它就切「停止/插话」。
 - 账 15s 过期（宿主关了/插件没加载）：过期一律不做判断，退回旧行为。
+
+## 宿主任务通道（`newTask`，2026-12-20）
+
+参考 dsh-go 的「新建任务 / 选 MCP / 选技能」：原生端把活放队列，本插件每 1.5s
+`GET /task/pending?exe=` 取件，在**进程内**调宿主服务执行后 `POST /task/ack`。
+全程不碰 DSH 的窗口和前台焦点（桌面端语音「新建任务」原来靠界面自动化点按钮）。
+四类任务：
+
+| kind | 入参 | 做什么 | ack 带回 |
+|---|---|---|---|
+| `create` | `{cwd 或 workspaceId, agentPreset?, text?, model?}` | `sessionController.create()` 建会话（与 DSH 自己的「新建会话」同一条路）；有 `model` 先 `agent.model.select()`（不碰默认模型），有 `text` 再 `agent.followup()` 发首条消息 | `session_id` / `agent_preset` / `cwd` / `warning?` |
+| `skills` | `{cwd?}` | `skills.list({cwd})` 按目录列技能（技能没有启停；用法是把 `/名字` 写进消息） | `skills:[{name,description,whenToUse,modelInvocable,userInvocable,source}]` |
+| `mcp` | `{action:'enable'\|'disable'\|'probe'\|'restart', name}` | 开关走 `settings.mutate('mcp-manager', [{op:'set',path:['servers',name,'enabled'],value}], revision)`（**主机级**：对 DSH 里所有会话生效，立即生效）；测试/重启走 `mcpManager.probe/restart` | `enabled` / `probe:{ok,durationMs,toolNames,message}` / `restarted` |
+| `browse` | `{path?, action?:'mkdir', parent?, name?}` | 宿主选择器是 browse 后端时走 `directoryPickerController.list`；桌面端实际组合的是 native 后端（只弹系统框，`list` 会报 `directory-picker/unavailable`，2026-12-20 手机截图实锤），这时插件用 Node `fs` 同进程列目录 / `mkdir`（同口径：只列目录、按名排序、`.` 开头算隐藏、单层 1000 条截断；另带 `drives` 盘符根列表） | `listing:{path,home,crumbs,entries,truncated,drives}` / `path` |
+
+另：每 30s 与 `mcp-manager/status`、`settings/document-updated` 事件时把目录
+`POST /task/catalog {exe, presets, mcp:[{name,state,toolCount,error,toggleable}], workspaces, capabilities:{create,mcpToggle,mcpProbe,skills,browse}}`
+推给原生端（`STATE.dispatch.dshTask`）。MCP 列表合并两处：`mcpManager.list()`
+的运行时状态 + Settings 里配置了但没起来/停着的（补成 `disabled`，也能开关）。
+服务缺失（DSH 版本不匹配）时逐项降级并在 `capabilities` 里标出来（`browse` 恒可用——靠 fs 兜底）。
+
+配置：`newTask`（默认 `true`）、`taskReportMs`（默认 30000）。
+
 
 ## 当轮应答（questionInline / approvalInline，2026-11-16）
 

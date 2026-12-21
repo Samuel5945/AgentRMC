@@ -357,6 +357,10 @@ const dshCheck = await page.evaluate(() => {
   out.levelDefault = mpCtx('dchat').sel && mpCtx('dchat').sel.level;
   out.sliderVisible = !document.querySelector('#dchatMpThought').hidden;
   out.commitAfterPick = !document.querySelector('#dchatMpCommit').hidden;
+  // 点「设为这条会话的模型」：应发 switchModel（DSH 会话级 + 档位）。
+  window.__posted.length = 0;
+  document.querySelector('#dchatMpCommit').onclick();
+  out.commitMsg = window.__posted.find((m) => m.cmd === 'switchModel') || null;
   // 换回 ZCode：同一套面板不该再出提交键（那是 DSH 专属语义）
   DSCHAT.agent.exe = 'ZCode.exe';
   mpReset('dchat'); const c2 = mpCtx('dchat');
@@ -377,6 +381,11 @@ check(dshCheck.sliderVisible, '有档位时滑杆出现');
 check(dshCheck.rowText === 'GLM 5.3 Flash', '模型行显示 details.name 而不是裸 id', dshCheck.rowText);
 check(!dshCheck.commitBefore && !dshCheck.commitAtModels && dshCheck.commitAfterPick,
   '提交键只在「选中模型后」出现', dshCheck);
+check(dshCheck.commitMsg && dshCheck.commitMsg.exe === 'DeepSeek Harness.exe' &&
+      dshCheck.commitMsg.providerId === 'tr' &&
+      dshCheck.commitMsg.modelId === 'glm-5.3-flash' &&
+      dshCheck.commitMsg.level === 'high' && !!dshCheck.commitMsg.session,
+  '桌面 DSH 换模型提交发 switchModel（会话+模型+档位）', dshCheck.commitMsg);
 check(dshCheck.zcodeCommit === false, 'ZCode 面板不出提交键（会话级切换是 DSH 专属）');
 
 // 展形箭头垂直居中：原来用「⌄」字符（YaHei 基线沉底），用户 2026-11-19 报

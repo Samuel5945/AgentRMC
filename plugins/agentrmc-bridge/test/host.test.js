@@ -801,7 +801,7 @@ check('hooks-qoder 注册了 PreToolUse + matcher=AskUserQuestion', () => {
   assert.strictEqual(group.matcher, 'AskUserQuestion');
   assert.strictEqual(group.async, true);
   assert.match(group.hooks[0].command, /agentrmc-launch\.cmd" question$/);
-  assert.strictEqual(group.hooks[0].timeout, 3);
+  assert.strictEqual(group.hooks[0].timeout, 10);
 });
 
 check('hooks 注册 UserPromptSubmit: 新一轮对话清旧验收', () => {
@@ -823,7 +823,7 @@ check('hooks(ZCode) 注册了 PreToolUse + matcher=AskUserQuestion', () => {
   const group = h.hooks.PreToolUse[0];
   assert.strictEqual(group.matcher, 'AskUserQuestion');
   assert.match(group.hooks[0].command, /agentrmc-launch\.cmd" question$/);
-  assert.strictEqual(group.hooks[0].timeout, 3);
+  assert.strictEqual(group.hooks[0].timeout, 10);
 });
 
 check('turn-start DRY_RUN: 带 session 且不出声', () => {
@@ -843,7 +843,7 @@ check('hooks-workbuddy 注册了 PreToolUse + matcher=AskUserQuestion（清单�
   const group = h.hooks.PreToolUse[0];
   assert.strictEqual(group.matcher, 'AskUserQuestion');
   assert.match(group.hooks[0].command, /agentrmc-launch\.cmd" question$/);
-  assert.strictEqual(group.hooks[0].timeout, 3);
+  assert.strictEqual(group.hooks[0].timeout, 10);
   const manifest = JSON.parse(
     fs.readFileSync(path.join(PLUGIN_ROOT, '.codebuddy-plugin', 'plugin.json'), 'utf8'),
   );
@@ -910,7 +910,7 @@ check('清单: StopFailure 只注册在 hooks-qoder，命令指向 error', () =>
   assert.strictEqual(group.async, true);
   assert.match(group.hooks[0].command, /agentrmc-launch\.cmd" error$/);
   assert.strictEqual(group.hooks[0].name, 'agentrmc-notify-error');
-  assert.strictEqual(group.hooks[0].timeout, 3);
+  assert.strictEqual(group.hooks[0].timeout, 10);
   for (const rel of [['hooks', 'hooks.json'], ['hooks-workbuddy', 'hooks.json']]) {
     const h = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, ...rel), 'utf8'));
     assert.strictEqual(h.hooks.StopFailure, undefined, rel.join('/') + ' 不该注册 StopFailure');

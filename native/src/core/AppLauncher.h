@@ -60,9 +60,8 @@ public:
     // 目录 = 内置表 + 自定义，keymap 的应用动作下拉也会跟着带上。
     static void setCustomApps(const QVector<AppEntry> &apps);
     static QVector<AppEntry> parseCustomApps(const QJsonArray &raw);
-
-    // 内置应用的隐藏名单（ui.hidden_apps）：应用页不再显示，但应用本身没卸载，
-    // 语音/身份表（catalog）也不受影响；清空即「恢复默认」。
+    // 应用页手动移除的内置应用（ui.hidden_apps，存 app id）。只影响应用页可见列表，
+    // 语音识别 / 按键预设仍按完整 catalog() 走——这是「从页面删掉」，不是卸载/禁用。
     static void setHiddenApps(const QStringList &ids);
     static QStringList hiddenApps();
     static QStringList parseHiddenApps(const QJsonArray &raw);

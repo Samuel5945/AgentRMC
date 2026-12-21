@@ -125,6 +125,19 @@
   （问题在完整性级别，不在 DACL）。对策：**构建 / 出包 / 装机这类要写工作区的命令
   必须在「完全权限」下跑**；只在只读或受限模式下排查代码没问题。
 
+## DSH 新建任务 / MCP / 技能通道
+
+- 手机派发页的「＋ 新建任务」与底层 `hostTask` 通道（2026-12-20，参考 dsh-go）：
+  `MainWindow::runHostTask` → `HostTasks` 队列 → `AgentBridge` `/task/pending` →
+  `plugins/deepseek-harness` 进程内调宿主服务（`sessionController.create` /
+  `skills.list` / `settings.mutate` 改 MCP / `directoryPickerController`）→
+  `/task/ack`；插件推目录 `/task/catalog`（预设 / MCP / 工作区 / 能力表）。
+  完整接口与边界见 `docs/dsh-new-task-channel.md`。
+- **MCP 是主机级**（开关对所有会话立即生效），**技能没有启停**（`/名字` 写进消息），
+  **模型用 `agent.model.select` 不碰默认**（不要换回 `sessionController.selectModel`）。
+- 改了插件任务通道跑 `node plugins\deepseek-harness\test\plugin.test.js` +
+  `AgentRMCBridgeTest` + `AgentRMCTranscriptTest` + `mobile_page_probe.mjs flow`。
+
 ## 版本号：Native 与插件同号同步升
 
 - **升版必须等用户明确说「升版」**（用户 2026-11-02 强调）：无论改了什么，都**不要**

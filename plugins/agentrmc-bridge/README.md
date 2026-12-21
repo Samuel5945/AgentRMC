@@ -254,3 +254,5 @@ Qoder 同时导出 `${QODER_PLUGIN_ROOT}` 和 `${CLAUDE_PLUGIN_ROOT}`，也认 m
 - `skills/agentrmc-pet/SKILL.md`：模型使用指南；
 - `test/host.test.js`：`node test/host.test.js`，11 个用例覆盖四种宿主 + 两个 Qoder 变体的
   端到端判定（会把插件树复制到假装的 `~/.qoder` / `~/.qoder-cn` 里跑真脚本）。
+- `test/hook_timeout.test.js`：`node test/hook_timeout.test.js`，回归通知 hook 在快桥 / 慢桥 /
+  断桥下都能在宿主 3 秒超时前退出，慢桥与断桥会把通知落盘待补投。

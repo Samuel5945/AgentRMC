@@ -2313,61 +2313,108 @@ body.dling #toast{bottom:calc(132px + env(safe-area-inset-bottom))}
    justify-content:center;padding:0}
  .appcard .adel:active{background:var(--danger);color:var(--on-accent)}
  /* 应用页编辑：工具条 + 添加/移除弹层。颜色走主题 token；弹层和来源列表
-    各自内部滚，不出现可见滚动条。 */
+    各自内部滚，不出现可见滚动条；来源列表固定高度 + 底部渐隐提示可滚。 */
  #papps .apbar{flex:0 0 auto;display:flex;gap:7px;padding:8px 14px 4px}
  .apbar .hbtn{flex:1 1 0;min-height:40px;font-size:12.5px;padding:6px 8px}
  .apmask{position:fixed;inset:0;z-index:2147483000;background:rgba(0,0,0,.5);
-   display:flex;align-items:flex-end;justify-content:center;padding:12px}
+   display:flex;align-items:flex-end;justify-content:center;padding:10px}
  .apbox{width:100%;max-width:520px;max-height:88dvh;display:flex;flex-direction:column;
-   gap:8px;padding:14px;border-radius:16px;border:1px solid var(--w18);
+   gap:8px;padding:12px 14px;border-radius:16px;border:1px solid var(--w18);
    background:var(--panel,var(--surface));
    box-shadow:0 12px 34px var(--w18)}
  .aphead{flex:0 0 auto;display:flex;align-items:center;gap:8px;
-   font-size:15px;color:var(--text)}
- .apx{margin-left:auto;min-width:40px;min-height:40px;border:0;border-radius:10px;
+   min-height:28px;font-size:15px;color:var(--text)}
+ .apx{margin-left:auto;min-width:36px;min-height:36px;border:0;border-radius:10px;
    background:transparent;color:var(--muted);font-size:20px;line-height:1}
  .apx:active{background:var(--w10)}
- .apbody{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;gap:8px;
+ .apbody{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;gap:7px;
    overflow-y:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
  .apbody::-webkit-scrollbar{width:0;height:0}
- .aptabs{display:flex;gap:7px}
- .aptab{flex:1 1 0;min-height:38px;border:1px solid var(--w14);
-   background:var(--w6);color:var(--text-dim);font-size:13px;border-radius:10px;
-   font-family:inherit}
- .aptab.on{border-color:var(--a64);background:var(--a26);color:var(--accent);
-   font-weight:600}
- .apfilter{width:100%;font-size:14px;color:var(--text);background:var(--w8);
-   border:1px solid var(--w14);border-radius:10px;padding:9px 10px;
-   font-family:inherit}
- .apfilter:focus{outline:none;border-color:var(--accent)}
- .apsrc{max-height:180px;overflow-y:auto;scrollbar-width:none;
+ .apsrcbar{display:flex;align-items:center;gap:7px;min-width:0}
+ .aptabs{display:inline-flex;align-items:center;gap:2px;padding:2px;
    border:1px solid var(--w14);border-radius:10px;background:var(--w6);
-   padding:3px;-webkit-overflow-scrolling:touch}
+   flex:0 0 auto}
+ .aptab{border:0;background:transparent;color:var(--muted);font-size:12px;
+   border-radius:8px;padding:7px 8px;font-family:inherit;white-space:nowrap;
+   display:inline-flex;align-items:center;gap:4px}
+ .aptab.on{background:var(--a26);color:var(--accent);font-weight:600}
+ .aptab .apcount{font-size:9px;color:var(--faint);font-weight:400;
+   font-variant-numeric:tabular-nums}
+ .aptab.on .apcount{color:var(--accent)}
+ .apsearch{position:relative;flex:1 1 auto;min-width:0}
+ .apfilter{width:100%;height:38px;font-size:13px;color:var(--text);
+   background:var(--w6);border:1px solid var(--w14);border-radius:10px;
+   padding:0 32px 0 10px;font-family:inherit;box-sizing:border-box}
+ .apfilter:focus{outline:none;border-color:var(--a64);background:var(--w8)}
+ .apfilter::placeholder{color:var(--muted2)}
+ .apclear{position:absolute;right:4px;top:50%;transform:translateY(-50%);
+   width:30px;height:30px;border:0;border-radius:8px;background:transparent;
+   color:var(--muted2);font-size:16px;line-height:1;display:flex;
+   align-items:center;justify-content:center;padding:0}
+ .apclear:active{background:var(--w10)}
+ .apclear[hidden]{display:none !important}
+ .apsrcwrap{position:relative}
+ .apsrc{height:190px;overflow-y:auto;scrollbar-width:none;
+   border:1px solid var(--w14);border-radius:10px;background:var(--w6);
+   padding:3px;-webkit-overflow-scrolling:touch;box-sizing:border-box}
  .apsrc::-webkit-scrollbar{width:0;height:0}
- .apitem{width:100%;display:flex;flex-direction:column;gap:1px;
-   align-items:flex-start;border:0;border-radius:8px;background:transparent;
-   color:var(--text-dim);padding:7px 8px;text-align:left;font-family:inherit}
+ .apfade{position:absolute;left:1px;right:1px;bottom:1px;height:22px;
+   border-radius:0 0 9px 9px;pointer-events:none;opacity:0;
+   background:linear-gradient(to bottom,transparent,var(--panel,var(--surface)));
+   transition:opacity .12s ease}
+ .apsrcwrap.can-scroll:not(.at-end) .apfade{opacity:1}
+ .apitem{width:100%;display:grid;grid-template-columns:minmax(0,1fr) auto;
+   grid-template-areas:"nm tag" "pt sel";align-items:center;column-gap:7px;
+   border:0;border-radius:8px;background:transparent;color:var(--text-dim);
+   padding:6px 8px;text-align:left;font-family:inherit;min-height:44px;
+   box-sizing:border-box}
+ .apitem + .apitem{margin-top:2px}
  .apitem:active{background:var(--w10)}
- .apitem.on{background:var(--a26);color:var(--accent)}
- .apitem .nm{font-size:13.5px;font-weight:600}
- .apitem .pt{font-size:11px;color:var(--muted2);max-width:100%;overflow:hidden;
-   text-overflow:ellipsis;white-space:nowrap}
- .apsrcempty{padding:10px 8px;font-size:12.5px;color:var(--muted2)}
- .apfield{display:flex;flex-direction:column;gap:4px;font-size:11.5px;
-   color:var(--muted2)}
- .apfield input{width:100%;font-size:14px;color:var(--text);background:var(--w8);
-   border:1px solid var(--w14);border-radius:10px;padding:9px 10px;
-   font-family:inherit}
- .apfield input:focus{outline:none;border-color:var(--accent);
-   background:var(--w10)}
- .apnote{min-height:18px;font-size:12px;line-height:1.5;color:var(--muted2);
+ .apitem.on{background:var(--a26);box-shadow:inset 0 0 0 1px var(--a64)}
+ .apitem .nm{grid-area:nm;font-size:13px;font-weight:600;color:var(--text);
+   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .apitem .tag{grid-area:tag;font-size:9.5px;color:var(--muted2);
+   background:var(--w6);border:1px solid var(--w14);border-radius:5px;
+   padding:0 5px;max-width:92px;overflow:hidden;text-overflow:ellipsis;
+   white-space:nowrap;line-height:1.5}
+ .apitem .pt{grid-area:pt;font-size:10.5px;color:var(--muted2);
+   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .apitem .sel{grid-area:sel;font-size:10px;font-weight:600;
+   color:var(--accent);white-space:nowrap;display:none}
+ .apitem.on .sel{display:block}
+ .apitem.on .tag{border-color:var(--a64);color:var(--accent);
+   background:transparent}
+ .apsrcempty{padding:16px 8px;font-size:12.5px;color:var(--muted2);
+   text-align:center}
+ .appicked{min-height:16px;font-size:11px;line-height:16px;color:var(--muted2);
+   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .appicked.on{color:var(--accent)}
+ .apgrid{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);
+   gap:7px}
+ .apfield{display:flex;flex-direction:column;gap:3px;font-size:11px;
+   color:var(--muted2);min-width:0}
+ .aplabel{display:flex;align-items:center;gap:4px;font-size:11px;
+   color:var(--muted2);white-space:nowrap}
+ .aplabel i{font-style:normal;color:var(--warn)}
+ .aplabel em{font-style:normal;color:var(--faint);font-size:10px}
+ .apfield input{width:100%;height:40px;font-size:14px;color:var(--text);
+   background:var(--w6);border:1px solid var(--w14);border-radius:10px;
+   padding:0 10px;font-family:inherit;box-sizing:border-box}
+ .apfield input:focus{outline:none;border-color:var(--a64);background:var(--w8)}
+ .apfield input::placeholder{color:var(--faint)}
+ .aperr{font-size:11px;line-height:15px;color:var(--warn)}
+ .aperr[hidden]{display:none !important}
+ .apnote{font-size:11.5px;line-height:1.45;color:var(--muted2);
    word-break:break-word}
  .apnote.bad{color:var(--warn)}
+ .apnote[hidden]{display:none !important}
  .apctext{font-size:13.5px;line-height:1.65;color:var(--text-dim);
    word-break:break-word}
- .apfoot{flex:0 0 auto;display:flex;gap:8px;justify-content:flex-end;
-   padding-top:4px}
- .apfoot .btn{min-height:44px;padding:8px 14px}
+ .apfoot{flex:0 0 auto;display:flex;align-items:center;gap:8px;padding-top:2px}
+ .apfoot .spacer{flex:1 1 auto}
+ .apfoot .btn{min-height:42px;padding:8px 14px}
+ .apfoot .btn.primary:disabled{background:var(--w8);color:var(--faint);
+   border-color:transparent}
  /* 底部页签 */
  #tabbar{flex:0 0 auto;display:flex;border-top:1px solid var(--w14);
    background:linear-gradient(180deg,var(--surface),var(--surface2));
@@ -2442,25 +2489,41 @@ body.dling #toast{bottom:calc(132px + env(safe-area-inset-bottom))}
     <div class="apbox" role="dialog" aria-modal="true" aria-labelledby="apTitle">
      <div class="aphead"><b id="apTitle">添加应用</b><button class="apx" id="apClose" aria-label="关闭">×</button></div>
      <div id="apForm" class="apbody">
-      <div class="aptabs">
-       <button type="button" class="aptab on" data-src="startmenu">开始菜单</button>
-       <button type="button" class="aptab" data-src="desktop">桌面</button>
+      <div class="apsrcbar">
+       <div class="aptabs">
+        <button type="button" class="aptab on" data-src="startmenu">开始菜单<span class="apcount" id="apCountStart"></span></button>
+        <button type="button" class="aptab" data-src="desktop">桌面<span class="apcount" id="apCountDesk"></span></button>
+       </div>
+       <div class="apsearch">
+        <input class="apfilter" id="apFilter" placeholder="搜索名称或路径…" autocomplete="off" spellcheck="false">
+        <button type="button" class="apclear" id="apFilterClear" title="清空筛选" aria-label="清空筛选" hidden>×</button>
+       </div>
       </div>
-      <input class="apfilter" id="apFilter" placeholder="筛选应用…" autocomplete="off" spellcheck="false">
-      <div class="apsrc" id="apSrcList"></div>
-      <label class="apfield">名称（说话用）<input id="apName" placeholder="例如：OpenSquilla" autocomplete="off" spellcheck="false"></label>
-      <label class="apfield">路径（exe / .lnk / 网址）<input id="apPath" placeholder="C:\Program Files\...\app.exe" autocomplete="off" spellcheck="false"></label>
-      <label class="apfield">别名（可选，空格分隔）<input id="apAlias" placeholder="例如：squilla 斯齐拉" autocomplete="off" spellcheck="false"></label>
-      <div class="apnote" id="apNote"></div>
+      <div class="apsrcwrap" id="apSrcWrap">
+       <div class="apsrc" id="apSrcList"></div>
+       <div class="apfade"></div>
+      </div>
+      <div class="appicked" id="apPicked"></div>
+      <div class="apgrid">
+       <label class="apfield"><span class="aplabel">名称 <i>*</i></span><input id="apName" placeholder="说话用，如 OpenSquilla" autocomplete="off" spellcheck="false"><span class="aperr" id="apNameErr" hidden></span></label>
+       <label class="apfield"><span class="aplabel">别名 <em>可选 · 空格分隔</em></span><input id="apAlias" placeholder="如 squilla 斯齐拉" autocomplete="off" spellcheck="false"></label>
+      </div>
+      <div class="apfield">
+       <label class="aplabel" for="apPath">路径 <i>*</i></label>
+       <input id="apPath" placeholder="C:\Program Files\...\app.exe" autocomplete="off" spellcheck="false">
+       <span class="aperr" id="apPathErr" hidden></span>
+      </div>
+      <div class="apnote" id="apNote" hidden></div>
      </div>
      <div id="apConfirm" class="apbody" hidden>
       <div class="apctext" id="apCText"></div>
-      <div class="apnote" id="apCNote"></div>
+      <div class="apnote" id="apCNote" hidden></div>
      </div>
      <div class="apfoot">
       <button class="btn" id="apCancel">取消</button>
+      <span class="spacer"></span>
       <button class="btn primary" id="apConfirmBtn" hidden>确认</button>
-      <button class="btn primary" id="apSave">保存</button>
+      <button class="btn primary" id="apSave" disabled>保存</button>
      </div>
     </div>
    </div>
@@ -4765,22 +4828,80 @@ if(archTotal){
 }
  list.scrollTop=keep;
 }
-const AP_EDIT={source:'startmenu',sources:{},filter:'',loading:false,confirm:null};
+const AP_EDIT={source:'startmenu',sources:{},filter:'',loading:false,saving:false,confirm:null};
 function apSetNote(text,bad){
  const el=$('apNote');if(!el)return;
- el.textContent=text||'';el.classList.toggle('bad',!!bad);
+ el.textContent=text||'';el.classList.toggle('bad',!!bad);el.hidden=!text;
 }
 function apSetCNote(text,bad){
  const el=$('apCNote');if(!el)return;
- el.textContent=text||'';el.classList.toggle('bad',!!bad);
+ el.textContent=text||'';el.classList.toggle('bad',!!bad);el.hidden=!text;
+}
+function apSetFieldError(id,msg){
+ const el=$(id);if(!el)return;
+ el.textContent=msg||'';el.hidden=!msg;
+}
+function apClearErrors(){
+ apSetFieldError('apNameErr','');
+ apSetFieldError('apPathErr','');
+ apSetNote('',false);
+}
+function apValidate(){
+ const name=(($('apName')&&$('apName').value)||'').trim();
+ const path=(($('apPath')&&$('apPath').value)||'').trim();
+ const ready=!!(name&&path)&&!AP_EDIT.saving;
+ const save=$('apSave');if(save)save.disabled=!ready;
+ return ready;
+}
+function apSourceFolder(it){
+ if(it&&it.folder)return it.folder;
+ return AP_EDIT.source==='desktop'?'桌面':'开始菜单';
+}
+function apSetCounts(){
+ const cs=$('apCountStart');const cd=$('apCountDesk');
+ const s=AP_EDIT.sources['startmenu'];const d=AP_EDIT.sources['desktop'];
+ if(cs)cs.textContent=s?String((s.items||[]).length):'';
+ if(cd)cd.textContent=d?String((d.items||[]).length):'';
+}
+function apUpdateFade(){
+ const wrap=$('apSrcWrap');const list=$('apSrcList');if(!wrap||!list)return;
+ const scrollable=list.scrollHeight>list.clientHeight+1;
+ wrap.classList.toggle('can-scroll',scrollable);
+ wrap.classList.toggle('at-end',!scrollable||
+  list.scrollTop+list.clientHeight>=list.scrollHeight-2);
+}
+function apUpdatePicked(){
+ const el=$('apPicked');if(!el)return;
+ const path=(($('apPath')&&$('apPath').value)||'').trim();
+ if(!path){el.textContent='';el.classList.remove('on');return;}
+ const data=AP_EDIT.sources[AP_EDIT.source];
+ const hit=((data&&data.items)||[]).find(it=>
+  String(it.path||'').toLowerCase()===path.toLowerCase());
+ if(hit){
+  el.textContent='✓ 已选：'+(hit.name||'')+
+   (hit.folder?' · '+apSourceFolder(hit):'');
+  el.classList.add('on');
+ }else{
+  el.textContent='手动填写路径（未从列表选择）';
+  el.classList.remove('on');
+ }
+}
+function apUpdateSelection(){
+ const curPath=(($('apPath')&&$('apPath').value)||'').trim().toLowerCase();
+ document.querySelectorAll('#apSrcList .apitem').forEach(b=>{
+  const match=!!curPath&&String(b.dataset.path||'').toLowerCase()===curPath;
+  b.classList.toggle('on',match);
+ });
 }
 function apSetSource(src){
  AP_EDIT.source=src;
  document.querySelectorAll('#apForm .aptab').forEach(b=>
   b.classList.toggle('on',b.dataset.src===src));
+ const list=$('apSrcList');if(list)list.scrollTop=0;
  apLoadSource(src);
 }
 async function apLoadSource(src){
+ apSetCounts();
  if(AP_EDIT.sources[src]){apRenderSources();return;}
  AP_EDIT.loading=true;apRenderSources();
  try{
@@ -4791,62 +4912,94 @@ async function apLoadSource(src){
  }catch(e){AP_EDIT.sources[src]={items:[],error:'读取失败'};}
  AP_EDIT.loading=false;apRenderSources();
 }
+async function apPrefetchSource(src){
+ if(AP_EDIT.sources[src])return;
+ try{
+  const res=await postResult({cmd:'appSources',source:src});
+  const d=res&&res.data?res.data:null;
+  if(d&&d.cmd==='appSources'&&d.ok&&!AP_EDIT.sources[src]) AP_EDIT.sources[src]=d;
+ }catch(e){}
+ apSetCounts();
+ if(!$('apMask').hidden&&!$('apForm').hidden&&AP_EDIT.source===src&&AP_EDIT.sources[src])
+  apRenderSources();
+}
 function apRenderSources(){
  const list=$('apSrcList');if(!list)return;
  const keep=list.scrollTop;
+ const clearBtn=$('apFilterClear');
+ if(clearBtn)clearBtn.hidden=!(AP_EDIT.filter||'').length;
+ apSetCounts();
  list.replaceChildren();
  const data=AP_EDIT.sources[AP_EDIT.source];
  if(!data){
   const d=document.createElement('div');d.className='apsrcempty';
   d.textContent=AP_EDIT.loading?'正在读取…':'请选择来源目录';
-  list.append(d);return;
+  list.append(d);apUpdateFade();apUpdatePicked();return;
  }
  if(data.error&&!(data.items||[]).length){
   const d=document.createElement('div');d.className='apsrcempty';
-  d.textContent=data.error;list.append(d);return;
+  d.textContent=data.error;list.append(d);apUpdateFade();apUpdatePicked();return;
  }
  const q=(AP_EDIT.filter||'').trim().toLowerCase();
  const items=(data.items||[]).filter(it=>!q||
   String(it.name||'').toLowerCase().includes(q)||
-  String(it.path||'').toLowerCase().includes(q));
+  String(it.path||'').toLowerCase().includes(q)||
+  String(it.folder||'').toLowerCase().includes(q));
  if(!items.length){
   const d=document.createElement('div');d.className='apsrcempty';
   d.textContent=q?'没有匹配的应用':'这个位置没有找到应用或快捷方式';
-  list.append(d);return;
+  list.append(d);apUpdateFade();apUpdatePicked();return;
  }
  const curPath=(($('apPath')&&$('apPath').value)||'').trim().toLowerCase();
  items.forEach(it=>{
   const b=document.createElement('button');b.type='button';b.className='apitem';
+  b.dataset.path=it.path||'';
   if(curPath&&String(it.path||'').toLowerCase()===curPath)b.classList.add('on');
   const nm=document.createElement('span');nm.className='nm';
   nm.textContent=it.name||'';
+  const tag=document.createElement('span');tag.className='tag';
+  tag.textContent=apSourceFolder(it);
   const pt=document.createElement('span');pt.className='pt';
   pt.textContent=it.path||'';
+  const sel=document.createElement('span');sel.className='sel';
+  sel.textContent='✓ 已选';
+  b.title=(it.path||'')+(it.folder?'\n'+it.folder:'');
   b.onclick=()=>{
    $('apName').value=it.name||'';
    $('apPath').value=it.path||'';
-   apSetNote('已填入「'+(it.name||'')+'」；可继续改别名或手动调整。',false);
-   apRenderSources();
+   apClearErrors();
+   AP_EDIT.saving=false;
+   apValidate();
+   apUpdateSelection();
+   apUpdatePicked();
   };
-  b.append(nm,pt);list.append(b);
+  b.append(nm,tag,pt,sel);list.append(b);
  });
  list.scrollTop=keep;
+ apUpdateFade();
+ apUpdatePicked();
+ setTimeout(apUpdateFade,0);
 }
 function apOpenForm(){
  const m=$('apMask');if(!m)return;
  AP_EDIT.source='startmenu';AP_EDIT.sources={};AP_EDIT.filter='';
- AP_EDIT.loading=false;AP_EDIT.confirm=null;
+ AP_EDIT.loading=false;AP_EDIT.saving=false;AP_EDIT.confirm=null;
  $('apForm').hidden=false;$('apConfirm').hidden=true;
- $('apSave').hidden=false;$('apSave').disabled=false;
- $('apConfirmBtn').hidden=true;$('apConfirmBtn').disabled=false;
+ $('apSave').hidden=false;$('apConfirmBtn').hidden=true;
+ $('apConfirmBtn').disabled=false;
  $('apTitle').textContent='添加应用';
  $('apName').value='';$('apPath').value='';$('apAlias').value='';
  $('apFilter').value='';
+ const clearBtn=$('apFilterClear');if(clearBtn)clearBtn.hidden=true;
  document.querySelectorAll('#apForm .aptab').forEach(b=>
   b.classList.toggle('on',b.dataset.src==='startmenu'));
- apSetNote('点上面「开始菜单 / 桌面」里的应用可自动填入名称和路径；也可以手填。',false);
+ apClearErrors();
+ apSetCNote('',false);
+ apValidate();
+ apUpdatePicked();
  m.hidden=false;
  apLoadSource('startmenu');
+ apPrefetchSource('desktop');
 }
 function apClose(){
  const m=$('apMask');if(m)m.hidden=true;
@@ -4883,16 +5036,28 @@ function apOpenConfirm(kind,row){
 async function apSaveForm(){
  const name=($('apName').value||'').trim();
  const path=($('apPath').value||'').trim();
- if(!name||!path){apSetNote('名称和路径都要填。',true);return;}
+ apClearErrors();
+ if(!name)apSetFieldError('apNameErr','请填写名称');
+ if(!path)apSetFieldError('apPathErr','请填写路径');
+ if(!name||!path)return;
+ if(AP_EDIT.saving)return;
+ AP_EDIT.saving=true;
+ apValidate();
  const aliases=($('apAlias').value||'').split(/[\s,，]+/).map(s=>s.trim()).filter(Boolean);
- $('apSave').disabled=true;apSetNote('正在保存…',false);
+ apSetNote('正在保存…',false);
  const res=await postResult({cmd:'appAdd',name:name,path:path,aliases:aliases});
- $('apSave').disabled=false;
+ AP_EDIT.saving=false;
+ apValidate();
  const d=res&&res.data?res.data:null;
  if(res&&res.ok&&d&&d.ok){
   apClose();toast('已添加「'+(d.name||name)+'」');load();
  }else{
-  apSetNote((d&&d.error)||'保存失败',true);
+  const msg=(d&&d.error)||'保存失败';
+  if(msg.includes('名字'))apSetFieldError('apNameErr',msg);
+  else if(msg.includes('名称')&&msg.includes('路径')){
+   if(!($('apName').value||'').trim())apSetFieldError('apNameErr','必填');
+   if(!($('apPath').value||'').trim())apSetFieldError('apPathErr','必填');
+  }else apSetNote(msg,true);
  }
 }
 async function apConfirmSubmit(){
@@ -4921,6 +5086,7 @@ async function apConfirmSubmit(){
 async function apRescan(){
  const res=await postResult({cmd:'appRescan'});
  AP_EDIT.sources={};
+ apSetCounts();
  const d=res&&res.data?res.data:null;
  toast(res&&res.ok&&d&&d.ok?'已重新扫描':'重新扫描失败');
  load();
@@ -5029,7 +5195,22 @@ $('apClose').onclick=apClose;
 $('apCancel').onclick=apClose;
 $('apSave').onclick=apSaveForm;
 $('apConfirmBtn').onclick=apConfirmSubmit;
-$('apFilter').oninput=e=>{AP_EDIT.filter=e.target.value||'';apRenderSources();};
+$('apFilter').oninput=e=>{
+ AP_EDIT.filter=e.target.value||'';
+ const c=$('apFilterClear');if(c)c.hidden=!AP_EDIT.filter;
+ apRenderSources();
+};
+$('apFilterClear').onclick=()=>{
+ AP_EDIT.filter='';$('apFilter').value='';
+ $('apFilterClear').hidden=true;
+ apRenderSources();$('apFilter').focus();
+};
+$('apName').oninput=()=>{apSetFieldError('apNameErr','');apValidate();};
+$('apPath').oninput=()=>{
+ apSetFieldError('apPathErr','');apValidate();
+ apUpdateSelection();apUpdatePicked();
+};
+$('apSrcList').onscroll=apUpdateFade;
 document.querySelectorAll('#apForm .aptab').forEach(b=>{
  b.onclick=()=>apSetSource(b.dataset.src);
 });

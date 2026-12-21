@@ -266,8 +266,13 @@ int main(int argc, char *argv[]) {
     ok &= check(menuItems.size() == 2 &&
                     menuItems.at(0).name == QStringLiteral("MyTool") &&
                     menuItems.at(0).path.endsWith(QStringLiteral("MyTool.url")) &&
-                    menuItems.at(1).name == QStringLiteral("Zed App"),
-                "start menu items carry name + absolute path, sorted");
+                    menuItems.at(0).folder == QStringLiteral("工具") &&
+                    menuItems.at(1).name == QStringLiteral("Zed App") &&
+                    menuItems.at(1).folder == QStringLiteral("开始菜单"),
+                "start menu items carry name + native path + folder tag, sorted");
+    ok &= check(menuItems.size() == 2 &&
+                    !menuItems.at(0).path.contains(QLatin1Char('/')),
+                "source paths use native Windows separators");
     const QVector<AppSourceItem> deskItems =
         AppLauncher::sourceItems(QStringLiteral("desktop"), {deskRoot});
     QStringList deskNames;

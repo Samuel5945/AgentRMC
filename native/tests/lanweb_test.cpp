@@ -165,7 +165,9 @@ int main(int argc, char **argv) {
                  QJsonArray{QJsonObject{
                      {QStringLiteral("name"), QStringLiteral("TestApp")},
                      {QStringLiteral("path"),
-                      QStringLiteral("C:/Test/TestApp.lnk")}}}}};
+                      QStringLiteral("C:\\Test\\TestApp.lnk")},
+                     {QStringLiteral("folder"),
+                      QStringLiteral("工具")}}}}};
         }
         return QJsonObject{{QStringLiteral("ok"), true},
                            {QStringLiteral("code"), 200},
@@ -388,6 +390,21 @@ int main(int argc, char **argv) {
         check(resp.contains("data-src=\"desktop\""), "GET /m/ source desktop", resp);
         check(resp.contains("开始菜单") && resp.contains("桌面"),
               "GET /m/ source labels", resp);
+        // 弹层 UI/UX 打磨：紧凑页签+数量、搜索清空、行内分组/选中反馈、
+        // 底部渐隐、就近错误提示、必填未齐时保存禁用。
+        check(resp.contains("id=\"apFilterClear\""), "GET /m/ filter clear button", resp);
+        check(resp.contains("id=\"apPicked\""), "GET /m/ picked status line", resp);
+        check(resp.contains("id=\"apNameErr\"") && resp.contains("id=\"apPathErr\""),
+              "GET /m/ inline field errors", resp);
+        check(resp.contains("id=\"apCountStart\"") && resp.contains("id=\"apCountDesk\""),
+              "GET /m/ source count badges", resp);
+        check(resp.contains("class=\"apfade\""), "GET /m/ list bottom fade", resp);
+        check(resp.contains("tag.className='tag'"), "GET /m/ source folder tag", resp);
+        check(resp.contains("sel.className='sel'"), "GET /m/ selected row feedback", resp);
+        check(resp.contains("id=\"apSave\" disabled"), "GET /m/ save disabled by default", resp);
+        check(resp.contains("function apUpdateFade"), "GET /m/ scroll fade helper", resp);
+        check(resp.contains("function apUpdatePicked"), "GET /m/ picked helper", resp);
+        check(resp.contains("function apValidate"), "GET /m/ validation helper", resp);
         check(resp.contains("function apOpenForm"), "GET /m/ apps add form handler", resp);
         check(resp.contains("function apOpenConfirm"), "GET /m/ apps confirm handler", resp);
         check(resp.contains("cmd:'appAdd'"), "GET /m/ apps add wiring", resp);
@@ -1313,8 +1330,9 @@ int main(int argc, char **argv) {
                               QStringLiteral("startmenu"),
                           "appSources source passthrough");
                     check(resp.contains("TestApp") &&
-                              resp.contains("C:/Test/TestApp.lnk"),
-                          "appSources items passthrough", resp);
+                              resp.contains("TestApp.lnk") &&
+                              resp.contains("工具"),
+                          "appSources items+folder passthrough", resp);
                     check(actionCalls == 6, "appSources call count");
                 },
                 next);

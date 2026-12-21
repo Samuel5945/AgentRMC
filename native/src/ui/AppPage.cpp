@@ -10,10 +10,11 @@
 #include <QAbstractItemView>
 #include <QDialog>
 #include <QBuffer>
-#include <QComboBox>
+#include <QDir>
 #include <QFileDialog>
 #include <QFileIconProvider>
 #include <QFileInfo>
+#include <QFontMetrics>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QIcon>
@@ -32,6 +33,8 @@
 #include <QRegularExpression>
 #include <QScrollArea>
 #include <QStandardPaths>
+#include <QStyledItemDelegate>
+#include <QStyleOptionViewItem>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QVector>
@@ -114,6 +117,132 @@ QString sourceLabel(const QString &source) {
     }
     return {};
 }
+
+// 原生添加对话框的来源列表行：名称主行 + 小字截断路径 + 分组标签；选中行
+// 高亮并显示「✓ 已选」，与 Web 端弹层保持同一套信息层级。
+class AppSourceDelegate final : public QStyledItemDelegate {
+public:
+    explicit AppSourceDelegate(QObject *parent = nullptr)
+        : QStyledItemDelegate(parent) {}
+
+    static QFont nameFont(const QFont &base) {
+        QFont f = base;
+        f.setPixelSize(qMax(10, ThemeManager::scaledPx(11)));
+        f.setWeight(QFont::DemiBold);
+        return f;
+    }
+    static QFont smallFont(const QFont &base) {
+        QFont f = base;
+        f.setPixelSize(qMax(9, ThemeManager::scaledPx(9.5)));
+        return f;
+    }
+    static int rowHeight(const QFont &base) {
+        return 8 + QFontMetrics(nameFont(base)).height() +
+               QFontMetrics(smallFont(base)).height() + 2;
+    }
+
+    QSize sizeHint(const QStyleOptionViewItem &option,
+                   const QModelIndex &index) const override {
+        Q_UNUSED(index);
+        return QSize(220, rowHeight(option.font));
+    }
+
+    void paint(QPainter *painter, const QStyleOptionViewItem &option,
+               const QModelIndex &index) const override {
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing, true);
+        const auto tok = [](const QString &name, const QColor &fallback) {
+            const QColor color = ThemeManager::instance().color(name);
+            return color.isValid() ? color : fallback;
+        };
+        const bool selected = option.state & QStyle::State_Selected;
+        const bool hover = option.state & QStyle::State_MouseOver;
+        const QRect r = option.rect.adjusted(2, 1, -2, -1);
+        if (selected) {
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(tok(QStringLiteral("a26"),
+                                  QColor(79, 140, 255, 26)));
+            painter->drawRoundedRect(r, 7, 7);
+            painter->setBrush(Qt::NoBrush);
+            painter->setPen(QPen(tok(QStringLiteral("a64"),
+                                     QColor(79, 140, 255, 64)),
+                                 1.0));
+            painter->drawRoundedRect(QRectF(r).adjusted(0.5, 0.5, -0.5, -0.5),
+                                     7, 7);
+        } else if (hover) {
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(tok(QStringLiteral("w6"),
+                                  QColor(128, 128, 128, 20)));
+            painter->drawRoundedRect(r, 7, 7);
+        }
+        const QString name = index.data(Qt::DisplayRole).toString();
+        const QString path = index.data(Qt::UserRole).toString();
+        const QString folder = index.data(Qt::UserRole + 1).toString();
+        const QColor text =
+            tok(QStringLiteral("text"), option.palette.color(QPalette::Text));
+        const QColor muted =
+            tok(QStringLiteral("muted2"), option.palette.color(QPalette::Text));
+        const QColor accent =
+            tok(QStringLiteral("accent"), QColor(79, 140, 255));
+        const QFont nf = nameFont(option.font);
+        const QFont sf = smallFont(option.font);
+        const QFontMetrics nfm(nf);
+        const QFontMetrics sfm(sf);
+        const int padX = 8;
+        const int right = r.right() - padX;
+        int nameRight = right;
+        if (!folder.isEmpty()) {
+            const int tagW = qMin(sfm.horizontalAdvance(folder) + 12,
+                                  qMax(40, r.width() / 2));
+            const QRect tr(right - tagW, r.top() + 4, tagW,
+                           sfm.height() + 2);
+            painter->setPen(QPen(selected
+                                     ? tok(QStringLiteral("a64"),
+                                           QColor(79, 140, 255, 64))
+                                     : tok(QStringLiteral("w14"),
+                                           QColor(128, 128, 128, 28)),
+                                 1.0));
+            painter->setBrush(selected
+                                  ? Qt::NoBrush
+                                  : tok(QStringLiteral("w6"),
+                                        QColor(128, 128, 128, 16)));
+            painter->drawRoundedRect(QRectF(tr).adjusted(0.5, 0.5, -0.5, -0.5),
+                                     5, 5);
+            painter->setFont(sf);
+            painter->setPen(selected ? accent : muted);
+            painter->drawText(tr.adjusted(5, 0, -5, 0),
+                              Qt::AlignVCenter | Qt::AlignLeft,
+                              sfm.elidedText(folder, Qt::ElideRight,
+                                             qMax(0, tr.width() - 10)));
+            nameRight = tr.left() - 6;
+        }
+        const QRect nr(r.left() + padX, r.top() + 4,
+                       qMax(0, nameRight - (r.left() + padX)), nfm.height());
+        painter->setFont(nf);
+        painter->setPen(text);
+        painter->drawText(nr, Qt::AlignVCenter | Qt::AlignLeft,
+                          nfm.elidedText(name, Qt::ElideRight, nr.width()));
+        int pathRight = right;
+        if (selected) {
+            const QString sel = QString::fromUtf8("✓ 已选");
+            const int sw = sfm.horizontalAdvance(sel);
+            const QRect sr(right - sw, r.bottom() - sfm.height() - 4, sw,
+                           sfm.height());
+            painter->setFont(sf);
+            painter->setPen(accent);
+            painter->drawText(sr, Qt::AlignVCenter | Qt::AlignRight, sel);
+            pathRight = sr.left() - 6;
+        }
+        const QRect pr(r.left() + padX, r.bottom() - sfm.height() - 4,
+                       qMax(0, pathRight - (r.left() + padX)), sfm.height());
+        painter->setFont(sf);
+        painter->setPen(muted);
+        painter->drawText(pr, Qt::AlignVCenter | Qt::AlignLeft,
+                          sfm.elidedText(QDir::toNativeSeparators(path),
+                                         Qt::ElideMiddle, pr.width()));
+        painter->restore();
+    }
+};
 
 constexpr int kIconPx = 44;          // 卡片图标边长
 constexpr int kCardMinWidth = 96;    // 瀑布流单卡最小宽（决定列数）
@@ -722,15 +851,15 @@ bool AppPage::addCustomEntry(const QString &rawName, const QString &rawPath,
 }
 
 void AppPage::addCustomApp() {
-    // 语音设置同款深色小对话框。
+    // 语音设置同款深色小对话框（布局/信息层级与 Web 端添加弹层保持一致）。
     QDialog dialog(this);
     dialog.setObjectName("voiceDialog");
     dialog.setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint);
-    dialog.setFixedWidth(460);
+    dialog.setFixedWidth(500);
 
     auto *root = new QVBoxLayout(&dialog);
-    root->setContentsMargins(18, 16, 18, 16);
-    root->setSpacing(10);
+    root->setContentsMargins(16, 14, 16, 14);
+    root->setSpacing(8);
 
     auto *head = new QHBoxLayout;
     auto *title = new QLabel(QString::fromUtf8("添加自定义应用"));
@@ -739,126 +868,294 @@ void AppPage::addCustomApp() {
     head->addStretch(1);
     root->addLayout(head);
 
-    // 默认来源：开始菜单 / 桌面。点一下列表项就把名称和路径自动填进去。
-    auto *sourceRow = new QHBoxLayout;
-    sourceRow->setSpacing(8);
-    auto *sourceLabelWidget = new QLabel(QString::fromUtf8("从常用位置选择"));
-    sourceLabelWidget->setObjectName("muted");
-    auto *sourceCombo = new QComboBox;
-    sourceCombo->addItem(QString::fromUtf8("开始菜单"),
-                         QStringLiteral("startmenu"));
-    sourceCombo->addItem(QString::fromUtf8("桌面"), QStringLiteral("desktop"));
-    sourceRow->addWidget(sourceLabelWidget);
-    sourceRow->addWidget(sourceCombo, 1);
-    root->addLayout(sourceRow);
+    // 紧凑来源栏：开始菜单 / 桌面页签 + 搜索框（清空按钮）+ 计数。
+    auto *sourceBar = new QHBoxLayout;
+    sourceBar->setSpacing(6);
+    auto *startBtn = new QPushButton(QString::fromUtf8("开始菜单"));
+    auto *deskBtn = new QPushButton(QString::fromUtf8("桌面"));
+    for (QPushButton *btn : {startBtn, deskBtn}) {
+        btn->setObjectName("ghostSmall");
+        btn->setCursor(Qt::PointingHandCursor);
+        btn->setCheckable(true);
+        btn->setFixedHeight(30);
+    }
+    startBtn->setChecked(true);
+    auto *filterEdit = new QLineEdit;
+    filterEdit->setPlaceholderText(QString::fromUtf8("搜索名称或路径…"));
+    filterEdit->setClearButtonEnabled(true);
+    filterEdit->setFixedHeight(30);
+    sourceBar->addWidget(startBtn);
+    sourceBar->addWidget(deskBtn);
+    sourceBar->addWidget(filterEdit, 1);
+    root->addLayout(sourceBar);
 
     auto *sourceList = new QListWidget;
     sourceList->setObjectName("appSourceList");
-    sourceList->setFixedHeight(132);
     sourceList->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     sourceList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     sourceList->setSelectionMode(QAbstractItemView::SingleSelection);
+    sourceList->setVerticalScrollMode(QAbstractItemView::ScrollPerItem);
+    sourceList->setMouseTracking(true);
+    sourceList->setFrameShape(QFrame::NoFrame);
+    sourceList->setItemDelegate(new AppSourceDelegate(sourceList));
+    const int rowH = AppSourceDelegate::rowHeight(sourceList->font());
+    sourceList->setFixedHeight(rowH * 4 + 8);
     root->addWidget(sourceList);
 
-    QLineEdit *nameEdit = nullptr;
-    QLineEdit *pathEdit = nullptr;
-    const auto addRow = [root](const QString &text) {
-        auto *label = new QLabel(text);
-        label->setObjectName("muted");
-        root->addWidget(label);
-        auto *edit = new QLineEdit;
-        root->addWidget(edit);
-        return edit;
-    };
-    nameEdit = addRow(QString::fromUtf8("名称（说话用）"));
-    nameEdit->setPlaceholderText(QString::fromUtf8("例如：OpenSquilla"));
-    pathEdit = addRow(QString::fromUtf8("路径（exe / .lnk / 网址）"));
-    pathEdit->setPlaceholderText(QString::fromUtf8("C:\\Program Files\\...\\app.exe"));
-    QLineEdit *aliasEdit = addRow(QString::fromUtf8("别名（可选，空格分隔）"));
-    aliasEdit->setPlaceholderText(QString::fromUtf8("例如：squilla 斯齐拉"));
+    auto *pickedLabel = new QLabel(QString::fromUtf8(
+        "可从上表挑选，也可手动填写名称和路径"));
+    pickedLabel->setObjectName("dialogNote");
+    pickedLabel->setFixedHeight(16);
+    root->addWidget(pickedLabel);
 
-    const auto fillSources = [sourceCombo, sourceList] {
-        sourceList->clear();
-        const QString kind = sourceCombo->currentData().toString();
-        const QVector<AppSourceItem> items = AppLauncher::sourceItems(kind);
-        if (items.isEmpty()) {
-            auto *empty = new QListWidgetItem(
-                QString::fromUtf8("这个位置没有找到应用或快捷方式"));
-            empty->setFlags(Qt::NoItemFlags);
-            sourceList->addItem(empty);
-            return;
-        }
-        for (const AppSourceItem &item : items) {
-            auto *row = new QListWidgetItem(item.name);
-            row->setData(Qt::UserRole, item.path);
-            row->setToolTip(item.path);
-            sourceList->addItem(row);
-        }
-    };
-    connect(sourceCombo, &QComboBox::currentIndexChanged, &dialog,
-            [fillSources](int) { fillSources(); });
-    connect(sourceList, &QListWidget::itemClicked, &dialog,
-            [nameEdit, pathEdit](QListWidgetItem *item) {
-                if (item == nullptr ||
-                    !(item->flags() & Qt::ItemIsEnabled)) {
-                    return;
-                }
-                nameEdit->setText(item->text());
-                pathEdit->setText(item->data(Qt::UserRole).toString());
-            });
-    fillSources();
+    // 名称 + 别名同排；路径 + 浏览同排，输入框与按钮等高。
+    auto *nameCol = new QVBoxLayout;
+    nameCol->setSpacing(3);
+    auto *nameLabel = new QLabel(QString::fromUtf8("名称（说话用）*"));
+    nameLabel->setObjectName("muted");
+    auto *nameEdit = new QLineEdit;
+    nameEdit->setPlaceholderText(QString::fromUtf8("说话用，如 OpenSquilla"));
+    nameEdit->setFixedHeight(32);
+    nameCol->addWidget(nameLabel);
+    nameCol->addWidget(nameEdit);
 
+    auto *aliasCol = new QVBoxLayout;
+    aliasCol->setSpacing(3);
+    auto *aliasLabel =
+        new QLabel(QString::fromUtf8("别名（可选，空格分隔）"));
+    aliasLabel->setObjectName("muted");
+    auto *aliasEdit = new QLineEdit;
+    aliasEdit->setPlaceholderText(QString::fromUtf8("如 squilla 斯齐拉"));
+    aliasEdit->setFixedHeight(32);
+    aliasCol->addWidget(aliasLabel);
+    aliasCol->addWidget(aliasEdit);
+
+    auto *formRow = new QHBoxLayout;
+    formRow->setSpacing(8);
+    formRow->addLayout(nameCol, 1);
+    formRow->addLayout(aliasCol, 1);
+    root->addLayout(formRow);
+
+    auto *pathLabel =
+        new QLabel(QString::fromUtf8("路径（exe / .lnk / 网址）*"));
+    pathLabel->setObjectName("muted");
+    root->addWidget(pathLabel);
+    auto *pathRow = new QHBoxLayout;
+    pathRow->setSpacing(6);
+    auto *pathEdit = new QLineEdit;
+    pathEdit->setPlaceholderText(
+        QString::fromUtf8("C:\\Program Files\\...\\app.exe"));
+    pathEdit->setFixedHeight(32);
     auto *browse = new QPushButton(QString::fromUtf8("浏览…"));
     browse->setObjectName("ghostSmall");
     browse->setCursor(Qt::PointingHandCursor);
-    connect(browse, &QPushButton::clicked, this, [this, pathEdit, nameEdit] {
-        const QString file = QFileDialog::getOpenFileName(
-            this, QString::fromUtf8("选择应用"),
-            QStandardPaths::writableLocation(QStandardPaths::HomeLocation),
-            QString::fromUtf8("程序/快捷方式 (*.exe *.lnk *.url *.bat *.cmd);;所有文件 (*.*)"));
-        if (!file.isEmpty()) {
-            pathEdit->setText(file);
-            if (nameEdit->text().trimmed().isEmpty()) {
-                nameEdit->setText(QFileInfo(file).completeBaseName());
-            }
-        }
-    });
-    root->addWidget(browse);
+    browse->setFixedHeight(32);
+    browse->setMinimumWidth(72);
+    pathRow->addWidget(pathEdit, 1);
+    pathRow->addWidget(browse);
+    root->addLayout(pathRow);
 
-    auto *note = new QLabel(QString::fromUtf8(
-        "保存后说「打开 名称」即可启动；名字也会出现在按键映射的"
-        "「打开 xx」动作里。"));
-    note->setObjectName("dialogNote");
-    note->setWordWrap(true);
-    root->addWidget(note);
+    auto *errorLabel = new QLabel;
+    errorLabel->setObjectName("dialogNote");
+    errorLabel->setWordWrap(true);
+    errorLabel->hide();
+    root->addWidget(errorLabel);
 
     auto *foot = new QHBoxLayout;
+    foot->setSpacing(8);
+    auto *hint = new QLabel(QString::fromUtf8(
+        "保存后说「打开 名称」即可启动"));
+    hint->setObjectName("dialogNote");
     auto *cancel = new QPushButton(QString::fromUtf8("取消"));
     cancel->setObjectName("ghostSmall");
     cancel->setCursor(Qt::PointingHandCursor);
-    connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
+    cancel->setFixedHeight(34);
     auto *save = new QPushButton(QString::fromUtf8("保存"));
     save->setObjectName("primary");
     save->setCursor(Qt::PointingHandCursor);
+    save->setFixedHeight(34);
     save->setFixedWidth(86);
+    save->setEnabled(false);
+    foot->addWidget(hint);
     foot->addStretch(1);
     foot->addWidget(cancel);
     foot->addWidget(save);
     root->addLayout(foot);
 
+    // 两个来源都扫一遍；计数上页签，切换即时。
+    QHash<QString, QVector<AppSourceItem>> sourceCache;
+    sourceCache.insert(QStringLiteral("startmenu"),
+                       AppLauncher::sourceItems(QStringLiteral("startmenu")));
+    sourceCache.insert(QStringLiteral("desktop"),
+                       AppLauncher::sourceItems(QStringLiteral("desktop")));
+    QVector<AppSourceItem> currentItems;
+
+    const auto clearError = [&] {
+        errorLabel->clear();
+        errorLabel->hide();
+    };
+    const auto updateSave = [&] {
+        save->setEnabled(!nameEdit->text().trimmed().isEmpty() &&
+                         !pathEdit->text().trimmed().isEmpty());
+    };
+    const auto refreshCounts = [&] {
+        startBtn->setText(QString::fromUtf8("开始菜单 · %1")
+                              .arg(sourceCache.value(QStringLiteral("startmenu"))
+                                       .size()));
+        deskBtn->setText(QString::fromUtf8("桌面 · %1")
+                             .arg(sourceCache.value(QStringLiteral("desktop"))
+                                      .size()));
+    };
+    const auto updatePicked = [&] {
+        const QString path = pathEdit->text().trimmed();
+        if (path.isEmpty()) {
+            pickedLabel->setStyleSheet(QString());
+            pickedLabel->setText(QString::fromUtf8(
+                "可从上表挑选，也可手动填写名称和路径"));
+            return;
+        }
+        for (const AppSourceItem &item : currentItems) {
+            if (item.path.compare(path, Qt::CaseInsensitive) == 0) {
+                pickedLabel->setStyleSheet(
+                    QStringLiteral("color:%1;").arg(
+                        ThemeManager::instance().css(QStringLiteral("accent"))));
+                pickedLabel->setText(
+                    QString::fromUtf8("✓ 已选：%1 · %2")
+                        .arg(item.name, item.folder));
+                return;
+            }
+        }
+        pickedLabel->setStyleSheet(QString());
+        pickedLabel->setText(
+            QString::fromUtf8("手动填写路径（未从列表选择）"));
+    };
+    const auto syncSelection = [&] {
+        const QString path = pathEdit->text().trimmed();
+        QListWidgetItem *match = nullptr;
+        for (int i = 0; i < sourceList->count(); ++i) {
+            QListWidgetItem *row = sourceList->item(i);
+            if (row != nullptr && !path.isEmpty() &&
+                row->data(Qt::UserRole).toString().compare(
+                    path, Qt::CaseInsensitive) == 0) {
+                match = row;
+                break;
+            }
+        }
+        if (match != nullptr) {
+            sourceList->setCurrentItem(match);
+        } else {
+            sourceList->clearSelection();
+            sourceList->setCurrentItem(nullptr);
+        }
+        updatePicked();
+    };
+    const auto renderList = [&] {
+        sourceList->clear();
+        const QString q = filterEdit->text().trimmed();
+        const QString path = pathEdit->text().trimmed();
+        for (const AppSourceItem &item : currentItems) {
+            if (!q.isEmpty() &&
+                !item.name.contains(q, Qt::CaseInsensitive) &&
+                !item.path.contains(q, Qt::CaseInsensitive) &&
+                !item.folder.contains(q, Qt::CaseInsensitive)) {
+                continue;
+            }
+            auto *row = new QListWidgetItem(item.name);
+            row->setData(Qt::UserRole, item.path);
+            row->setData(Qt::UserRole + 1, item.folder);
+            row->setToolTip(item.path + QStringLiteral("\n") + item.folder);
+            sourceList->addItem(row);
+            if (!path.isEmpty() &&
+                item.path.compare(path, Qt::CaseInsensitive) == 0) {
+                sourceList->setCurrentItem(row);
+            }
+        }
+        if (sourceList->count() == 0) {
+            auto *empty = new QListWidgetItem(
+                q.isEmpty() ? QString::fromUtf8(
+                                  "这个位置没有找到应用或快捷方式")
+                            : QString::fromUtf8("没有匹配的应用"));
+            empty->setFlags(Qt::NoItemFlags);
+            sourceList->addItem(empty);
+        }
+    };
+    const auto fillSource = [&](const QString &kind) {
+        startBtn->setChecked(kind == QStringLiteral("startmenu"));
+        deskBtn->setChecked(kind == QStringLiteral("desktop"));
+        currentItems = sourceCache.value(kind);
+        renderList();
+        updatePicked();
+    };
+
+    connect(startBtn, &QPushButton::clicked, &dialog,
+            [fillSource] { fillSource(QStringLiteral("startmenu")); });
+    connect(deskBtn, &QPushButton::clicked, &dialog,
+            [fillSource] { fillSource(QStringLiteral("desktop")); });
+    connect(filterEdit, &QLineEdit::textChanged, &dialog,
+            [renderList](const QString &) { renderList(); });
+    connect(sourceList, &QListWidget::itemClicked, &dialog,
+            [&](QListWidgetItem *item) {
+                if (item == nullptr ||
+                    !(item->flags() & Qt::ItemIsEnabled)) {
+                    return;
+                }
+                clearError();
+                nameEdit->setText(item->text());
+                pathEdit->setText(item->data(Qt::UserRole).toString());
+                updateSave();
+                syncSelection();
+            });
+    connect(nameEdit, &QLineEdit::textChanged, &dialog,
+            [&](const QString &) {
+                clearError();
+                updateSave();
+            });
+    connect(pathEdit, &QLineEdit::textChanged, &dialog,
+            [&](const QString &) {
+                clearError();
+                updateSave();
+                syncSelection();
+            });
+    connect(browse, &QPushButton::clicked, this, [this, pathEdit, nameEdit] {
+        const QString file = QFileDialog::getOpenFileName(
+            this, QString::fromUtf8("选择应用"),
+            QStandardPaths::writableLocation(QStandardPaths::HomeLocation),
+            QString::fromUtf8(
+                "程序/快捷方式 (*.exe *.lnk *.url *.bat *.cmd);;所有文件 (*.*)"));
+        if (!file.isEmpty()) {
+            pathEdit->setText(QDir::toNativeSeparators(file));
+            if (nameEdit->text().trimmed().isEmpty()) {
+                nameEdit->setText(QFileInfo(file).completeBaseName());
+            }
+        }
+    });
+    connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
     connect(save, &QPushButton::clicked, &dialog, [&] {
+        const QString name = nameEdit->text().trimmed();
+        const QString path = pathEdit->text().trimmed();
+        if (name.isEmpty() || path.isEmpty()) {
+            errorLabel->setStyleSheet(QStringLiteral("color:%1;").arg(
+                ThemeManager::instance().css(QStringLiteral("danger"))));
+            errorLabel->setText(QString::fromUtf8("名称和路径都要填。"));
+            errorLabel->show();
+            return;
+        }
         QString error;
         const QStringList aliases =
             parseAliasList(QJsonValue(aliasEdit->text()));
-        if (!addCustomEntry(nameEdit->text(), pathEdit->text(), aliases,
-                            &error)) {
-            note->setStyleSheet(QStringLiteral("color:%1;").arg(
+        if (!addCustomEntry(name, path, aliases, &error)) {
+            errorLabel->setStyleSheet(QStringLiteral("color:%1;").arg(
                 ThemeManager::instance().css(QStringLiteral("danger"))));
-            note->setText(error);
+            errorLabel->setText(error);
+            errorLabel->show();
             return;
         }
         dialog.accept();
     });
+
+    refreshCounts();
+    fillSource(QStringLiteral("startmenu"));
+    updateSave();
     dialog.exec();
 }
 
@@ -1160,7 +1457,8 @@ QJsonObject AppPage::webSources(const QString &rawSource) {
     QJsonArray items;
     for (const AppSourceItem &item : AppLauncher::sourceItems(source)) {
         items.append(QJsonObject{{QStringLiteral("name"), item.name},
-                                 {QStringLiteral("path"), item.path}});
+                                 {QStringLiteral("path"), item.path},
+                                 {QStringLiteral("folder"), item.folder}});
     }
     return QJsonObject{
         {QStringLiteral("ok"), true},

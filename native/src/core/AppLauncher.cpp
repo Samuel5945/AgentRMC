@@ -780,13 +780,28 @@ QVector<AppSourceItem> AppLauncher::sourceItems(const QString &source,
                 looksLikeUninstall(AppLauncher::normalize(name))) {
                 continue;
             }
-            const QString abs = fi.absoluteFilePath();
+            // 统一用 Windows 原生分隔符：展示和自动填进路径框时别一个是 C:/、
+            // 一个是 C:\（用户在弹层里看到的路径要跟资源管理器一致）。
+            const QString abs = QDir::toNativeSeparators(fi.absoluteFilePath());
             const QString dedupe = abs.toLower();
             if (seen.contains(dedupe)) {
                 continue;
             }
             seen << dedupe;
-            out.append(AppSourceItem{name, abs});
+            // 同名快捷方式（如两条 7-Zip File Manager）靠所在子目录区分；
+            // 根目录下的直接标来源（开始菜单 / 桌面）。
+            const QString relDir = QDir(QDir::toNativeSeparators(dir))
+                                       .relativeFilePath(
+                                           QDir::toNativeSeparators(fi.absolutePath()));
+            QString folder = (relDir == QStringLiteral(".") || relDir.isEmpty())
+                                 ? QString()
+                                 : relDir;
+            if (folder.isEmpty()) {
+                folder = key == QStringLiteral("startmenu")
+                             ? QString::fromUtf8("开始菜单")
+                             : QString::fromUtf8("桌面");
+            }
+            out.append(AppSourceItem{name, abs, folder});
         }
     }
     std::sort(out.begin(), out.end(),
@@ -795,6 +810,11 @@ QVector<AppSourceItem> AppLauncher::sourceItems(const QString &source,
                       QString::compare(a.name, b.name, Qt::CaseInsensitive);
                   if (byName != 0) {
                       return byName < 0;
+                  }
+                  const int byFolder =
+                      QString::compare(a.folder, b.folder, Qt::CaseInsensitive);
+                  if (byFolder != 0) {
+                      return byFolder < 0;
                   }
                   return QString::compare(a.path, b.path,
                                           Qt::CaseInsensitive) < 0;

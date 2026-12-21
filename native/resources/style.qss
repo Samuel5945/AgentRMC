@@ -692,6 +692,25 @@ QDialog#voiceDialog QLineEdit {
     selection-background-color: @a120@;
 }
 
+QDialog#voiceDialog QLineEdit:focus {
+    border: 1px solid @a64@;
+    background: @w8@;
+}
+
+QDialog#voiceDialog QLineEdit:disabled {
+    color: @faint@;
+    background: @w4@;
+    border-color: @w10@;
+}
+
+QListWidget#appSourceList {
+    background: @w6@;
+    border: 1px solid @w14@;
+    border-radius: 9px;
+    padding: 3px;
+    outline: none;
+}
+
 /* 输入框全局跟主题：此前只有 voiceDialog 有规则，语音主界面打字行
    在深色下白框黑底、placeholder 看不见（2026-11-03 真机）。 */
 QLineEdit {
@@ -844,6 +863,11 @@ QPushButton#primary:hover {
 
 QPushButton#primary:pressed {
     background: @accent.2@;
+}
+
+QPushButton#primary:disabled {
+    color: @faint@;
+    background: @w8@;
 }
 
 QListWidget#logList {

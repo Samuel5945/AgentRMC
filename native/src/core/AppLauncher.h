@@ -23,8 +23,9 @@ struct AppTarget {
 
 // 「开始菜单 / 桌面」两个默认来源目录里的可选项（添加自定义应用时直接挑）。
 struct AppSourceItem {
-    QString name;  // 快捷方式/文件名（不带后缀）
-    QString path;  // 绝对路径（.lnk / .url / .exe …）
+    QString name;    // 快捷方式/文件名（不带后缀）
+    QString path;    // 绝对路径（.lnk / .url / .exe …）
+    QString folder;  // 来源目录里的分组（如 7-Zip / 开始菜单 / 桌面），用来区分同名项
 };
 
 struct AppVoiceMatch {

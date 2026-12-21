@@ -54,6 +54,8 @@ QLabel#dot {
     border-radius: 3px;
 }
 
+/* 卡片表面：classic 的 card.bg/card.bg2 收成同一平面色，这里两停同色=平涂；
+   美术主题仍可在 theme.json 里单独覆写 card.bg/card.bg2 保留半透明渐变。 */
 QFrame#card {
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
                                 stop:0 @card.bg@, stop:1 @card.bg2@);
@@ -1009,8 +1011,8 @@ QWidget#voiceWindow {
     background: @bg@;
 }
 
-/* 嵌入主窗左栏的语音页：与 QFrame#card 完全相同的表面（半透明渐变卡），
-   美术主题下透出背景图；页眉透明只留分隔线。 */
+/* 嵌入主窗左栏的语音页：与 QFrame#card 完全相同的表面（classic 平涂；
+   美术主题用 card.bg/card.bg2 半透明渐变透出背景图）；页眉透明只留分隔线。 */
 QWidget#voiceWindowEmbedded {
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
                                 stop:0 @card.bg@, stop:1 @card.bg2@);
@@ -1029,7 +1031,7 @@ QWidget#voiceHeader {
 }
 
 /* 底部控制区：嵌入态页面本身已是卡片，dock 透明不套娃；
-   独立态铺同款卡片渐变，灰字/控件不直接坐在亮插画上。 */
+   独立态铺同款卡片表面（classic 平涂，美术主题透出插画），灰字/控件不直接坐在亮插画上。 */
 QWidget#voiceDock {
     background: transparent;
     border: none;

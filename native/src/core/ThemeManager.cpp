@@ -137,9 +137,10 @@ QHash<QString, QString> ThemeManager::classicPalette() {
     m_.insert(QStringLiteral("bubble.border"), QStringLiteral("rgba(255, 255, 255, 30)"));
     m_.insert(QStringLiteral("bubble.accent"), QStringLiteral("rgba(255, 255, 255, 30)"));
     m_.insert(QStringLiteral("card.bg"), QStringLiteral("#121722"));
-    // 卡片渐变第二停：主题想给卡片做半透明时单独改它；raised 还被
+    // 卡片第二停：classic 默认收平成与 card.bg 同一平面色（去掉灰白渐变）；
+    // 美术主题想给卡片做半透明/渐变时在 theme.json 里单独覆写它；raised 还被
     // QMenu/QToolTip/下拉弹出层当顶层窗口底色用，不能跟着变透明。
-    m_.insert(QStringLiteral("card.bg2"), QStringLiteral("#161d2a"));
+    m_.insert(QStringLiteral("card.bg2"), QStringLiteral("#121722"));
     m_.insert(QStringLiteral("danger"), QStringLiteral("#e5484d"));
     m_.insert(QStringLiteral("dialog.bg"), QStringLiteral("#0f141d"));
     m_.insert(QStringLiteral("faint"), QStringLiteral("#46505e"));
@@ -187,7 +188,8 @@ QHash<QString, QString> ThemeManager::classicLightPalette() {
     m_.insert(QStringLiteral("bg"), QStringLiteral("#f3f5f8"));
     m_.insert(QStringLiteral("dialog.bg"), QStringLiteral("#f3f5f8"));
     m_.insert(QStringLiteral("card.bg"), QStringLiteral("#ffffff"));
-    m_.insert(QStringLiteral("card.bg2"), QStringLiteral("#eef1f5"));
+    // classic 浅色同样收平：白卡就是白卡，不再从 #ffffff 往下渐成灰。
+    m_.insert(QStringLiteral("card.bg2"), QStringLiteral("#ffffff"));
     m_.insert(QStringLiteral("raised"), QStringLiteral("#ffffff"));
     m_.insert(QStringLiteral("msgbox.bg"), QStringLiteral("#ffffff"));
     m_.insert(QStringLiteral("bubble.bg"),
@@ -219,8 +221,8 @@ QHash<QString, QString> ThemeManager::classicLightPalette() {
     m_.insert(QStringLiteral("accent.text"), QStringLiteral("#2f6bdb"));
     m_.insert(QStringLiteral("accent.link"), QStringLiteral("#2f6bdb"));
     // 状态色浅色版：深色值（#3fb950/#f0883e/#58a6ff/#e5484d/#d29922）在白底
-    // 只有 2.3~3.9:1，正文级文字必须压深。这五个值在 #ffffff 与卡片渐变
-    // 第二停 #eef1f5 上都 ≥4.5:1（2026-11-08 实测）。
+    // 只有 2.3~3.9:1，正文级文字必须压深。这五个值在 #ffffff 上都 ≥4.5:1
+    // （卡片已收平成纯白，2026-11-08 实测）。
     m_.insert(QStringLiteral("ok"), QStringLiteral("#15702c"));
     m_.insert(QStringLiteral("pending"), QStringLiteral("#b04600"));
     m_.insert(QStringLiteral("info"), QStringLiteral("#0969da"));

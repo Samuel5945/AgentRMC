@@ -47,6 +47,14 @@ int main(int argc, char *argv[]) {
     check(classic.value(QStringLiteral("bubble.bg2")) ==
               classic.value(QStringLiteral("bubble.bg")),
           "classic bubble gradient stays flat");
+    // 默认主题表面收平：classic 深浅两套的卡片两停同色（Web/Qt 的面板渐变
+    // 仍走 card.bg/card.bg2 两个 token，美术主题覆写 card.bg2 时照旧生效）。
+    check(classic.value(QStringLiteral("card.bg2")) ==
+              classic.value(QStringLiteral("card.bg")),
+          "classic dark card surface is flat");
+    check(ThemeManager::classicLightPalette().value(QStringLiteral("card.bg2")) ==
+              ThemeManager::classicLightPalette().value(QStringLiteral("card.bg")),
+          "classic light card surface is flat");
     check(classic.value(QStringLiteral("bubble.border")) ==
               classic.value(QStringLiteral("w30")),
           "classic bubble border follows w30");

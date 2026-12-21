@@ -693,7 +693,8 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
 <style>
  :root{
   --bg:#f3f5f8;
-  --surface:#ffffff;--surface2:#eef1f5;
+  /* classic 浅色两停同色（平涂）；美术主题由 state.theme 覆写为各自的 card.bg/card.bg2。 */
+  --surface:#ffffff;--surface2:#ffffff;
   --text:#171e2a;--text-soft:#1c2331;--text-dim:#2a323f;--muted:#48525f;--muted2:#5a6472;
   --ghost:#4a5361;--faint:#8f98a3;--line:#c9d0d9;--raised:#ffffff;--accent:#4f8cff;
   --accent-hover:#6299ff;--on-accent:#ffffff;--danger:#e5484d;--warn:#d29922;

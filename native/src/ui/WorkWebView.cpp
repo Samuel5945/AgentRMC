@@ -875,17 +875,17 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
 /* 头部动作改用纯图标按钮：添加应用（+）为主按钮，编辑/重新扫描/恢复默认
    是轻量图标键；hover 淡底反馈，tooltip / aria-label 给完整说明。 */
 .apacts{display:flex;align-items:center;gap:2px}
-.iconbtn{width:28px;height:28px;padding:0;display:inline-flex;
+.iconbtn{width:30px;height:30px;padding:0;display:inline-flex;
   align-items:center;justify-content:center;border:1px solid transparent;
-  border-radius:7px;background:transparent;color:var(--muted);cursor:default;
+  border-radius:8px;background:transparent;color:var(--muted);cursor:default;
   font-family:inherit}
-.iconbtn svg{width:15px;height:15px;display:block;pointer-events:none}
+.iconbtn svg{width:17px;height:17px;display:block;pointer-events:none}
 .iconbtn:hover{background:var(--w8);color:var(--text)}
 .iconbtn:active{background:var(--w14)}
 .iconbtn[hidden]{display:none !important}
 .iconbtn.on{border-color:var(--a64);background:var(--a26);color:var(--accent)}
-.iconbtn.apadd{width:30px;height:30px;background:var(--accent);
-  color:var(--on-accent);border-color:transparent;border-radius:8px}
+.iconbtn.apadd{width:32px;height:32px;background:var(--accent);
+  color:var(--on-accent);border-color:transparent;border-radius:9px}
 .iconbtn.apadd:hover{background:var(--accent-hover);color:var(--on-accent)}
 .iconbtn.apadd:active{background:var(--accent)}
 #apSummary{flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;
@@ -1766,11 +1766,11 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
     <span class="sectitle">应用启动</span>
     <span class="spacer"></span>
     <div class="apacts">
-      <button type="button" class="iconbtn" id="apRestore" hidden title="恢复默认：显示被隐藏的内置应用" aria-label="恢复默认"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 12a8.5 8.5 0 1 0 2.5-6L3 9"/><path d="M3 3v6h6"/></svg></button>
-      <button type="button" class="iconbtn" id="apRescan" title="重新扫描开始菜单" aria-label="重新扫描"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 12a8.5 8.5 0 1 1-2.5-6L21 9"/><path d="M21 3v6h-6"/></svg></button>
-      <button type="button" class="iconbtn apedit" id="apEdit" aria-pressed="false" title="编辑应用：进入后可移除自定义应用或隐藏内置应用" aria-label="编辑应用"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l4.2-1 10.2-10.2a2.1 2.1 0 0 0-3-3L5.2 16 4 20Z"/><path d="M13.8 5.8l3 3"/></svg></button>
+      <button type="button" class="iconbtn" id="apRestore" hidden title="恢复默认：显示被隐藏的内置应用" aria-label="恢复默认"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 12a8.5 8.5 0 1 0 2.5-6L3 9"/><path d="M3 3v6h6"/></svg></button>
+      <button type="button" class="iconbtn" id="apRescan" title="重新扫描开始菜单" aria-label="重新扫描"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 12a8.5 8.5 0 1 1-2.5-6L21 9"/><path d="M21 3v6h-6"/></svg></button>
+      <button type="button" class="iconbtn apedit" id="apEdit" aria-pressed="false" title="编辑应用：进入后可移除自定义应用或隐藏内置应用" aria-label="编辑应用"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l4.2-1 10.2-10.2a2.1 2.1 0 0 0-3-3L5.2 16 4 20Z"/><path d="M13.8 5.8l3 3"/></svg></button>
     </div>
-    <button type="button" class="iconbtn apadd" id="apAdd" title="添加应用：从开始菜单 / 桌面直接挑，或手填名字和 exe/快捷方式/网址路径" aria-label="添加应用"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+    <button type="button" class="iconbtn apadd" id="apAdd" title="添加应用：从开始菜单 / 桌面直接挑，或手填名字和 exe/快捷方式/网址路径" aria-label="添加应用"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
   </div>
   <div class="hair" style="margin-top:6px"></div>
   <div class="apnotice" id="apNotice" hidden></div>
@@ -1918,8 +1918,8 @@ let evSeen = 0;
 let SYSTEM = {}, KEYMAP = {}, APPS = {}, GUIDE = {};
 // 应用页：普通态点卡即启动，不出现删除入口；进「编辑」态才显示 × 且点卡不启动。
 let APPS_EDITING = false;
-const AP_ICON_EDIT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l4.2-1 10.2-10.2a2.1 2.1 0 0 0-3-3L5.2 16 4 20Z"/><path d="M13.8 5.8l3 3"/></svg>';
-const AP_ICON_DONE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"/></svg>';
+const AP_ICON_EDIT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l4.2-1 10.2-10.2a2.1 2.1 0 0 0-3-3L5.2 16 4 20Z"/><path d="M13.8 5.8l3 3"/></svg>';
+const AP_ICON_DONE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"/></svg>';
 let HEADER = {}, LEFT = {};
 const LABEL = {'needs-me':'等你处理','review':'待验收','working':'进行中'};
 const TABS = ['待我处理','派发','事件流','系统','按键映射','应用','使用引导'];

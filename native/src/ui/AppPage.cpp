@@ -52,19 +52,24 @@ QString appSummaryText(int installed, int total) {
     return QString::fromUtf8("找到 %1 / %2 个").arg(installed).arg(total);
 }
 
-// 头部纯图标按钮的线性图标（16px 网格，1.7 描边、圆头圆角，和页面其它
-// inline SVG 图标同一套笔触）；颜色跟主题 token，切主题/编辑态都会重取。
-QIcon appHeaderIcon(const QString &kind, const QColor &color) {
-    const int px = 16;
+// 头部纯图标按钮的线性图标（16px 网格按 size 缩放，线宽随尺寸放大、圆头
+// 圆角，和页面其它 inline SVG 图标同一套笔触）；颜色跟主题 token，切主题/
+// 编辑态都会重取。
+QIcon appHeaderIcon(const QString &kind, const QColor &color, int size = 18) {
+    const int px = qMax(12, size);
     QPixmap pm(px * 2, px * 2);
     pm.setDevicePixelRatio(2.0);
     pm.fill(Qt::transparent);
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing, true);
     p.scale(px / 16.0, px / 16.0);
-    p.setPen(QPen(color, 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.setPen(QPen(color, px * 0.115, Qt::SolidLine, Qt::RoundCap,
+                  Qt::RoundJoin));
     p.setBrush(Qt::NoBrush);
     if (kind == QStringLiteral("add")) {
+        // 加号略粗一档：主按钮上的图标要在小尺寸里也压得住。
+        p.setPen(QPen(color, px * 0.135, Qt::SolidLine, Qt::RoundCap,
+                      Qt::RoundJoin));
         p.drawLine(QPointF(8.0, 3.4), QPointF(8.0, 12.6));
         p.drawLine(QPointF(3.4, 8.0), QPointF(12.6, 8.0));
     } else if (kind == QStringLiteral("check")) {
@@ -639,7 +644,7 @@ AppPage::AppPage(ProfileStore *store, QWidget *parent)
     restoreBtn_ = new QPushButton;
     restoreBtn_->setObjectName("appIconBtn");
     restoreBtn_->setCursor(Qt::PointingHandCursor);
-    restoreBtn_->setFixedSize(28, 28);
+    restoreBtn_->setFixedSize(30, 30);
     restoreBtn_->setToolTip(QString::fromUtf8(
         "恢复默认：把所有被隐藏的内置应用重新显示到应用页"));
     restoreBtn_->setAccessibleName(QString::fromUtf8("恢复默认"));
@@ -648,7 +653,7 @@ AppPage::AppPage(ProfileStore *store, QWidget *parent)
     rescanBtn_ = new QPushButton;
     rescanBtn_->setObjectName("appIconBtn");
     rescanBtn_->setCursor(Qt::PointingHandCursor);
-    rescanBtn_->setFixedSize(28, 28);
+    rescanBtn_->setFixedSize(30, 30);
     rescanBtn_->setToolTip(QString::fromUtf8("重新扫描开始菜单"));
     rescanBtn_->setAccessibleName(QString::fromUtf8("重新扫描"));
     connect(rescanBtn_, &QPushButton::clicked, this, [this] {
@@ -659,7 +664,7 @@ AppPage::AppPage(ProfileStore *store, QWidget *parent)
     addBtn_ = new QPushButton;
     addBtn_->setObjectName("appPrimaryIconBtn");
     addBtn_->setCursor(Qt::PointingHandCursor);
-    addBtn_->setFixedSize(28, 28);
+    addBtn_->setFixedSize(32, 32);
     addBtn_->setToolTip(QString::fromUtf8(
         "添加应用：从开始菜单 / 桌面直接挑，或手填名字和一个 "
         "exe/快捷方式/网址路径\n之后说「打开 名字」就能启动"));
@@ -669,7 +674,7 @@ AppPage::AppPage(ProfileStore *store, QWidget *parent)
     editBtn_->setObjectName("appIconBtn");
     editBtn_->setCheckable(true);
     editBtn_->setCursor(Qt::PointingHandCursor);
-    editBtn_->setFixedSize(28, 28);
+    editBtn_->setFixedSize(30, 30);
     editBtn_->setToolTip(
         QString::fromUtf8("编辑应用：进入后可移除自定义应用或隐藏内置应用"));
     editBtn_->setAccessibleName(QString::fromUtf8("编辑"));
@@ -769,23 +774,23 @@ void AppPage::updateHeaderIcons() {
         tokenColor(QStringLiteral("on.accent"), QColor(255, 255, 255));
     if (restoreBtn_ != nullptr) {
         restoreBtn_->setIcon(
-            appHeaderIcon(QStringLiteral("restore"), muted));
-        restoreBtn_->setIconSize(QSize(16, 16));
+            appHeaderIcon(QStringLiteral("restore"), muted, 18));
+        restoreBtn_->setIconSize(QSize(18, 18));
     }
     if (rescanBtn_ != nullptr) {
         rescanBtn_->setIcon(
-            appHeaderIcon(QStringLiteral("refresh"), muted));
-        rescanBtn_->setIconSize(QSize(16, 16));
+            appHeaderIcon(QStringLiteral("refresh"), muted, 18));
+        rescanBtn_->setIconSize(QSize(18, 18));
     }
     if (addBtn_ != nullptr) {
-        addBtn_->setIcon(appHeaderIcon(QStringLiteral("add"), onAccent));
-        addBtn_->setIconSize(QSize(16, 16));
+        addBtn_->setIcon(appHeaderIcon(QStringLiteral("add"), onAccent, 18));
+        addBtn_->setIconSize(QSize(18, 18));
     }
     if (editBtn_ != nullptr) {
         editBtn_->setIcon(appHeaderIcon(
             editing_ ? QStringLiteral("check") : QStringLiteral("edit"),
-            editing_ ? accent : muted));
-        editBtn_->setIconSize(QSize(16, 16));
+            editing_ ? accent : muted, 18));
+        editBtn_->setIconSize(QSize(18, 18));
         editBtn_->setAccessibleName(
             editing_ ? QString::fromUtf8("完成编辑") : QString::fromUtf8("编辑"));
         editBtn_->setToolTip(

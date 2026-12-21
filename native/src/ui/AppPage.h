@@ -41,6 +41,7 @@ signals:
 
 private:
     void rebuild();
+    void updateHeaderIcons();
     // 弹「开始菜单 / 桌面 / 名称 / 路径 / 别名」深色小对话框，存进
     // ui.custom_apps 并立即生效。
     void addCustomApp();
@@ -55,8 +56,9 @@ private:
     ProfileStore *store_ = nullptr;
     QLayout *rows_ = nullptr;
     QLabel *summary_ = nullptr;
-    QLabel *hint_ = nullptr;
     QPushButton *restoreBtn_ = nullptr;
+    QPushButton *addBtn_ = nullptr;
+    QPushButton *rescanBtn_ = nullptr;
     QPushButton *editBtn_ = nullptr;
     bool editing_ = false;
     ToggleSwitch *voiceSwitch_ = nullptr;

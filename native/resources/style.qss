@@ -262,6 +262,45 @@ QPushButton#ghostText:disabled {
     color: @faint.2@;
 }
 
+/* 应用页头部纯图标按钮：添加应用是主按钮，其余为轻量图标键。 */
+QPushButton#appIconBtn {
+    background: transparent;
+    border: none;
+    border-radius: 7px;
+    padding: 0;
+}
+
+QPushButton#appIconBtn:hover {
+    background: @w8@;
+}
+
+QPushButton#appIconBtn:pressed {
+    background: @w14@;
+}
+
+QPushButton#appIconBtn:checked {
+    background: @a26@;
+}
+
+QPushButton#appPrimaryIconBtn {
+    background: @accent@;
+    border: none;
+    border-radius: 8px;
+    padding: 0;
+}
+
+QPushButton#appPrimaryIconBtn:hover {
+    background: @accent.hover@;
+}
+
+QPushButton#appPrimaryIconBtn:pressed {
+    background: @accent.2@;
+}
+
+QPushButton#appPrimaryIconBtn:disabled {
+    background: @w8@;
+}
+
 QToolButton#winBtn {
     color: @muted@;
     font-size: 13px;

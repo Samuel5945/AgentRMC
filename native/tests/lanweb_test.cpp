@@ -391,6 +391,15 @@ int main(int argc, char **argv) {
         check(resp.contains("if(APPS_EDITING)"), "GET /m/ delete only in edit mode", resp);
         check(resp.contains("abadge"), "GET /m/ app card status badge", resp);
         check(resp.contains("apAppsColumns"), "GET /m/ compact grid columns helper", resp);
+        // 头部图标化：四个动作有 aria-label/tooltip + inline SVG，无文字按钮。
+        check(resp.contains("aria-label=\"添加应用\"") &&
+                  resp.contains("aria-label=\"编辑应用\"") &&
+                  resp.contains("aria-label=\"重新扫描\"") &&
+                  resp.contains("aria-label=\"恢复默认\""),
+              "GET /m/ apps header icon buttons have aria-label", resp);
+        check(resp.contains("const AP_ICON_EDIT") &&
+                  resp.contains("const AP_ICON_DONE"),
+              "GET /m/ apps edit icon toggles", resp);
         check(resp.contains("id=\"apMask\""), "GET /m/ apps editor modal", resp);
         check(resp.contains("id=\"apSrcList\""), "GET /m/ apps source picker", resp);
         check(resp.contains("data-src=\"startmenu\""), "GET /m/ source start menu", resp);

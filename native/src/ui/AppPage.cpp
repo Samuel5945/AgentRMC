@@ -28,7 +28,9 @@
 #include <QListWidgetItem>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPixmap>
+#include <QPolygonF>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QScrollArea>
@@ -44,12 +46,60 @@
 
 namespace {
 
-// 底部汇总文案：Qt 页和 WebView 外壳共用，别让两处各写一份。主文案压成
-// 一行短句，完整说明放 tooltip（appSummaryTip）。
+// 底部汇总文案：Qt 页和 WebView 外壳共用，别让两处各写一份。只保留数量，
+// 用法说明放 tooltip（appSummaryTip）。
 QString appSummaryText(int installed, int total) {
-    return QString::fromUtf8("找到 %1 / %2 个 · 说「打开 xx」即可启动")
-        .arg(installed)
-        .arg(total);
+    return QString::fromUtf8("找到 %1 / %2 个").arg(installed).arg(total);
+}
+
+// 头部纯图标按钮的线性图标（16px 网格，1.7 描边、圆头圆角，和页面其它
+// inline SVG 图标同一套笔触）；颜色跟主题 token，切主题/编辑态都会重取。
+QIcon appHeaderIcon(const QString &kind, const QColor &color) {
+    const int px = 16;
+    QPixmap pm(px * 2, px * 2);
+    pm.setDevicePixelRatio(2.0);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.scale(px / 16.0, px / 16.0);
+    p.setPen(QPen(color, 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.setBrush(Qt::NoBrush);
+    if (kind == QStringLiteral("add")) {
+        p.drawLine(QPointF(8.0, 3.4), QPointF(8.0, 12.6));
+        p.drawLine(QPointF(3.4, 8.0), QPointF(12.6, 8.0));
+    } else if (kind == QStringLiteral("check")) {
+        QPainterPath path;
+        path.moveTo(3.4, 8.3);
+        path.lineTo(6.7, 11.6);
+        path.lineTo(12.7, 4.7);
+        p.drawPath(path);
+    } else if (kind == QStringLiteral("edit")) {
+        QPainterPath path;
+        path.moveTo(3.2, 12.8);
+        path.lineTo(4.2, 9.6);
+        path.lineTo(10.5, 3.3);
+        path.lineTo(12.7, 5.5);
+        path.lineTo(6.4, 11.8);
+        path.closeSubpath();
+        p.drawPath(path);
+        p.drawLine(QPointF(9.3, 4.5), QPointF(11.5, 6.7));
+    } else if (kind == QStringLiteral("refresh") ||
+               kind == QStringLiteral("restore")) {
+        QPolygonF arrow;
+        if (kind == QStringLiteral("refresh")) {
+            p.drawArc(QRectF(3.4, 3.4, 9.2, 9.2), 45 * 16, 270 * 16);
+            arrow << QPointF(13.6, 3.2) << QPointF(13.6, 6.9)
+                  << QPointF(9.9, 3.2);
+        } else {
+            p.drawArc(QRectF(3.4, 3.4, 9.2, 9.2), 225 * 16, 270 * 16);
+            arrow << QPointF(2.4, 3.2) << QPointF(6.1, 3.2)
+                  << QPointF(2.4, 6.9);
+        }
+        p.setBrush(color);
+        p.setPen(Qt::NoPen);
+        p.drawPolygon(arrow);
+    }
+    return QIcon(pm);
 }
 
 QString appSummaryTip(int installed, int total) {
@@ -586,62 +636,57 @@ AppPage::AppPage(ProfileStore *store, QWidget *parent)
     head->setSpacing(4);
     auto *title = new QLabel(QString::fromUtf8("应用启动"));
     title->setObjectName("cardTitle");
-    restoreBtn_ = new QPushButton(QString::fromUtf8("恢复默认"));
-    restoreBtn_->setObjectName("ghostText");
+    restoreBtn_ = new QPushButton;
+    restoreBtn_->setObjectName("appIconBtn");
     restoreBtn_->setCursor(Qt::PointingHandCursor);
-    restoreBtn_->setFixedHeight(28);
+    restoreBtn_->setFixedSize(28, 28);
     restoreBtn_->setToolTip(QString::fromUtf8(
-        "把所有被隐藏的内置应用重新显示到应用页"));
+        "恢复默认：把所有被隐藏的内置应用重新显示到应用页"));
+    restoreBtn_->setAccessibleName(QString::fromUtf8("恢复默认"));
     restoreBtn_->setVisible(false);
     connect(restoreBtn_, &QPushButton::clicked, this, [this] { restoreHidden(); });
-    auto *rescan = new QPushButton(QString::fromUtf8("重新扫描"));
-    rescan->setObjectName("ghostText");
-    rescan->setCursor(Qt::PointingHandCursor);
-    rescan->setFixedHeight(28);
-    rescan->setToolTip(QString::fromUtf8("装好或删掉应用后点这里，重新扫一遍开始菜单"));
-    connect(rescan, &QPushButton::clicked, this, [this] {
+    rescanBtn_ = new QPushButton;
+    rescanBtn_->setObjectName("appIconBtn");
+    rescanBtn_->setCursor(Qt::PointingHandCursor);
+    rescanBtn_->setFixedSize(28, 28);
+    rescanBtn_->setToolTip(QString::fromUtf8("重新扫描开始菜单"));
+    rescanBtn_->setAccessibleName(QString::fromUtf8("重新扫描"));
+    connect(rescanBtn_, &QPushButton::clicked, this, [this] {
         AppLauncher::refreshCache();
         rebuild();
         emit changed();
     });
-    auto *add = new QPushButton(QString::fromUtf8("添加应用"));
-    add->setObjectName("primarySmall");
-    add->setCursor(Qt::PointingHandCursor);
-    add->setFixedHeight(28);
-    add->setToolTip(QString::fromUtf8(
-        "加一个自定义应用：从开始菜单 / 桌面直接挑，或手填名字和一个 "
+    addBtn_ = new QPushButton;
+    addBtn_->setObjectName("appPrimaryIconBtn");
+    addBtn_->setCursor(Qt::PointingHandCursor);
+    addBtn_->setFixedSize(28, 28);
+    addBtn_->setToolTip(QString::fromUtf8(
+        "添加应用：从开始菜单 / 桌面直接挑，或手填名字和一个 "
         "exe/快捷方式/网址路径\n之后说「打开 名字」就能启动"));
-    connect(add, &QPushButton::clicked, this, [this] { addCustomApp(); });
-    editBtn_ = new QPushButton(QString::fromUtf8("编辑"));
-    editBtn_->setObjectName("ghostText");
+    addBtn_->setAccessibleName(QString::fromUtf8("添加应用"));
+    connect(addBtn_, &QPushButton::clicked, this, [this] { addCustomApp(); });
+    editBtn_ = new QPushButton;
+    editBtn_->setObjectName("appIconBtn");
     editBtn_->setCheckable(true);
     editBtn_->setCursor(Qt::PointingHandCursor);
-    editBtn_->setFixedHeight(28);
+    editBtn_->setFixedSize(28, 28);
     editBtn_->setToolTip(
         QString::fromUtf8("编辑应用：进入后可移除自定义应用或隐藏内置应用"));
+    editBtn_->setAccessibleName(QString::fromUtf8("编辑"));
     connect(editBtn_, &QPushButton::clicked, this, [this] {
         editing_ = editBtn_->isChecked();
-        editBtn_->setText(editing_ ? QString::fromUtf8("完成")
-                                   : QString::fromUtf8("编辑"));
+        updateHeaderIcons();
         rebuild();
     });
     head->addWidget(title);
     head->addStretch(1);
     head->addWidget(restoreBtn_);
-    head->addWidget(rescan);
+    head->addWidget(rescanBtn_);
     head->addWidget(editBtn_);
     head->addSpacing(4);
-    head->addWidget(add);
+    head->addWidget(addBtn_);
     lay->addLayout(head);
-
-    hint_ = new QLabel(QString::fromUtf8(
-        "说「打开 xx」即可启动，开始菜单里的其它应用按名字也能开"));
-    hint_->setObjectName("muted");
-    hint_->setWordWrap(false);
-    hint_->setToolTip(QString::fromUtf8(
-        "说「打开剪映」「打开 Qoder」「打开浏览器」就启动，不用再打字；"
-        "开始菜单里的其它应用按名字说也能开（例如「打开 WorkBuddy AI」）。"));
-    lay->addWidget(hint_);
+    lay->addSpacing(2);
 
     auto *hair = new QFrame;
     hair->setObjectName("mapHair");
@@ -655,7 +700,7 @@ AppPage::AppPage(ProfileStore *store, QWidget *parent)
     holder->setObjectName("appHolder");
     rows_ = new MasonryLayout(holder);
     rows_->setContentsMargins(0, 0, 6, 0);
-    rows_->setSpacing(10);
+    rows_->setSpacing(8);
     scroll->setWidget(holder);
     lay->addWidget(scroll, 1);
 
@@ -697,6 +742,7 @@ AppPage::AppPage(ProfileStore *store, QWidget *parent)
     foot->addWidget(systemSwitch_, 0, Qt::AlignVCenter);
     lay->addLayout(foot);
 
+    updateHeaderIcons();
     // 通用图标（网址 / Windows 应用 / 没装）是按主题色画的，换主题或切深浅
     // 色时颜色要跟着重画；真实文件图标不受影响，重画也无副作用。
     connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this,
@@ -709,6 +755,44 @@ AppPage::AppPage(ProfileStore *store, QWidget *parent)
     // 首次启动不要卡在建窗：AppsFolder 枚举 + 真实图标解析推迟到事件循环
     // 空转时再做一次（卡片先出通用占位，随后进真实图标）。
     QTimer::singleShot(0, this, [this] { rebuild(); });
+}
+
+void AppPage::updateHeaderIcons() {
+    const auto tokenColor = [](const QString &name, const QColor &fallback) {
+        const QColor color = ThemeManager::instance().color(name);
+        return color.isValid() ? color : fallback;
+    };
+    const QColor muted = tokenColor(QStringLiteral("muted"), QColor(128, 128, 128));
+    const QColor accent =
+        tokenColor(QStringLiteral("accent"), QColor(79, 140, 255));
+    const QColor onAccent =
+        tokenColor(QStringLiteral("on.accent"), QColor(255, 255, 255));
+    if (restoreBtn_ != nullptr) {
+        restoreBtn_->setIcon(
+            appHeaderIcon(QStringLiteral("restore"), muted));
+        restoreBtn_->setIconSize(QSize(16, 16));
+    }
+    if (rescanBtn_ != nullptr) {
+        rescanBtn_->setIcon(
+            appHeaderIcon(QStringLiteral("refresh"), muted));
+        rescanBtn_->setIconSize(QSize(16, 16));
+    }
+    if (addBtn_ != nullptr) {
+        addBtn_->setIcon(appHeaderIcon(QStringLiteral("add"), onAccent));
+        addBtn_->setIconSize(QSize(16, 16));
+    }
+    if (editBtn_ != nullptr) {
+        editBtn_->setIcon(appHeaderIcon(
+            editing_ ? QStringLiteral("check") : QStringLiteral("edit"),
+            editing_ ? accent : muted));
+        editBtn_->setIconSize(QSize(16, 16));
+        editBtn_->setAccessibleName(
+            editing_ ? QString::fromUtf8("完成编辑") : QString::fromUtf8("编辑"));
+        editBtn_->setToolTip(
+            editing_ ? QString::fromUtf8("完成编辑，恢复点卡启动")
+                     : QString::fromUtf8(
+                           "编辑应用：进入后可移除自定义应用或隐藏内置应用"));
+    }
 }
 
 void AppPage::rebuild() {
@@ -858,15 +942,7 @@ void AppPage::rebuild() {
 
     summary_->setText(appSummaryText(installed, catalog.size()));
     summary_->setToolTip(appSummaryTip(installed, catalog.size()));
-    if (hint_ != nullptr) {
-        if (editing_) {
-            hint_->setText(QString::fromUtf8(
-                "编辑模式：点卡片右上角 × 移除自定义应用或隐藏内置应用；卡片不会启动"));
-        } else {
-            hint_->setText(QString::fromUtf8(
-                "说「打开 xx」即可启动，开始菜单里的其它应用按名字也能开"));
-        }
-    }
+    updateHeaderIcons();
     const QStringList hidden = AppLauncher::hiddenApps();
     if (restoreBtn_ != nullptr) {
         restoreBtn_->setVisible(!hidden.isEmpty());

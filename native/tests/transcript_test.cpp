@@ -24,6 +24,7 @@
 #include "core/FileRefs.h"
 #include "core/SessionCleaner.h"
 #include "core/SessionDeleteQueue.h"
+#include "core/HostTasks.h"
 #include "core/SessionTranscript.h"
 
 namespace {
@@ -1673,6 +1674,92 @@ int main(int argc, char **argv) {
         }
         check(finishedIds.size() == 3 && okCount == 1 && timeouts == 2,
               "delete queue: take timeout finishes with reason");
+    }
+
+    // ---- 宿主任务队列（HostTasks）：入队 / 一次取件 / ack 终态 / 去重 / 超时 ----
+    {
+        HostTasks q(nullptr, 250);  // 取件超时缩到 250ms
+        QStringList finishedIds;
+        QJsonArray finishedReplies;
+        QObject::connect(&q, &HostTasks::finished,
+                         [&](const QString &id, bool, const QJsonObject &reply) {
+                             finishedIds.append(id);
+                             finishedReplies.append(reply);
+                         });
+        const QString exe = QStringLiteral("DeepSeek Harness.exe");
+        // create 每次都独立：同参数连发两次也是两条（两个新会话）。
+        const QJsonObject c1{{QStringLiteral("kind"), QStringLiteral("create")},
+                             {QStringLiteral("cwd"), QStringLiteral("D:/work/demo")},
+                             {QStringLiteral("text"), QStringLiteral("x")}};
+        const QString t1 = q.enqueue(exe, c1);
+        const QString t2 = q.enqueue(exe, c1);
+        check(!t1.isEmpty() && !t2.isEmpty() && t1 != t2,
+              "host tasks: create enqueues independently");
+        // mcp / browse 同类同参在途去重。
+        const QJsonObject m1{{QStringLiteral("kind"), QStringLiteral("mcp")},
+                             {QStringLiteral("action"), QStringLiteral("enable")},
+                             {QStringLiteral("name"), QStringLiteral("github")}};
+        const QString tm = q.enqueue(exe, m1);
+        const QString tm2 = q.enqueue(exe, m1);
+        check(!tm.isEmpty() && tm2.isEmpty(), "host tasks: mcp duplicate in flight refused");
+        // 其它宿主取不到 DSH 的件；DSH 取到且只有一次。
+        const QJsonArray other = q.takePending(QStringLiteral("ZCode.exe"));
+        const QJsonArray first = q.takePending(exe);
+        const QJsonArray again = q.takePending(exe);
+        check(other.isEmpty() && first.size() == 3 && again.isEmpty(),
+              "host tasks: take-once per exe");
+        const QJsonObject mItem = first.at(2).toObject();
+        check(mItem.value(QStringLiteral("task_id")).toString() == tm &&
+                  mItem.value(QStringLiteral("kind")).toString() == QStringLiteral("mcp") &&
+                  mItem.value(QStringLiteral("name")).toString() == QStringLiteral("github"),
+              "host tasks: pending item keeps payload and adds task_id");
+        // ack 成功：终态 + 回执原样带出（结果字段随类型）。
+        const bool acked = q.ack(QJsonObject{
+            {QStringLiteral("task_id"), t1},
+            {QStringLiteral("ok"), true},
+            {QStringLiteral("session_id"), QStringLiteral("session-1")}});
+        check(acked && finishedIds.size() == 1 && finishedIds.at(0) == t1 &&
+                  finishedReplies.at(0).toObject().value(QStringLiteral("session_id")).toString() ==
+                      QStringLiteral("session-1"),
+              "host tasks: ack ok carries result");
+        check(!q.ack(QJsonObject{{QStringLiteral("task_id"), QStringLiteral("nope")},
+                                 {QStringLiteral("ok"), true}}),
+              "host tasks: unknown task_id refused");
+        // ack 失败：终态里 ok=false + 原因。
+        q.ack(QJsonObject{{QStringLiteral("task_id"), tm},
+                          {QStringLiteral("ok"), false},
+                          {QStringLiteral("error"), QStringLiteral("boom")}});
+        check(finishedReplies.size() == 2 &&
+                  !finishedReplies.at(1).toObject().value(QStringLiteral("ok")).toBool() &&
+                  finishedReplies.at(1).toObject().value(QStringLiteral("error")).toString() ==
+                      QStringLiteral("boom"),
+              "host tasks: ack false carries error");
+        // 剩下 t2 没人 ack：取件超时兜底，带「取了件但没回执」的说法。
+        QEventLoop loop;
+        QTimer::singleShot(600, &loop, &QEventLoop::quit);
+        loop.exec();
+        check(finishedIds.size() == 3 && finishedIds.at(2) == t2 &&
+                  finishedReplies.at(2).toObject().value(QStringLiteral("error")).toString().contains(
+                      QStringLiteral("回执")),
+              "host tasks: handed timeout finishes with reason");
+        // wait()：入队后同步等待 ack 到达。
+        const QString t3 = q.enqueue(exe, QJsonObject{
+            {QStringLiteral("kind"), QStringLiteral("browse")}});
+        QTimer::singleShot(80, &q, [&q] {
+            const QJsonArray pend = q.takePending(QStringLiteral("DeepSeek Harness.exe"));
+            if (!pend.isEmpty()) {
+                q.ack(QJsonObject{{QStringLiteral("task_id"),
+                                   pend.at(0).toObject().value(QStringLiteral("task_id"))},
+                                  {QStringLiteral("ok"), true},
+                                  {QStringLiteral("listing"), QJsonObject{{QStringLiteral("path"), QStringLiteral("D:/work")}}}});
+            }
+        });
+        QJsonObject waited;
+        const bool got = q.wait(t3, 2000, &waited);
+        check(got && waited.value(QStringLiteral("ok")).toBool() &&
+                  waited.value(QStringLiteral("listing")).toObject().value(QStringLiteral("path")).toString() ==
+                      QStringLiteral("D:/work"),
+              "host tasks: wait returns ack reply");
     }
 
     std::printf(ok ? "ALL PASS transcript (%d checks)\n"

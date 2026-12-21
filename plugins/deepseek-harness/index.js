@@ -20,6 +20,7 @@
  */
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -74,6 +75,12 @@ const DEFAULTS = {
   // 发送键切成「停止」。只报 id 与 running 状态，不碰会话内容。
   liveReport: true,
   liveReportMs: 5000,
+  // 宿主任务通道（2026-12-20，参考 dsh-go 的做法）：原生端下发四类活——建会话
+  // （目录 / 预设 / 模型 / 首条消息）、按目录列技能、开关 / 测试 / 重启 MCP、
+  // 浏览目录；本插件在进程内调宿主服务后 ack。另把预设 / MCP / 工作区清单
+  // 推给原生端（POST /task/catalog），页面据此画「新建任务」面板。
+  newTask: true,
+  taskReportMs: 30000,
   // B3 授权内联答（opt-in，默认关）：开启后插件成为 approval/request 瀑布的
   // 独占应答者——授权改由 RMC 聊天页允许/拒绝，桌面 Web UI 的授权卡不再弹。
   // 默认关保持安全只读（进程内无按 id 应答口，硬抢瀑布会卡住授权）。
@@ -157,6 +164,8 @@ function normalizeConfig(raw) {
     modelReportMs: asDuration(input.modelReportMs, DEFAULTS.modelReportMs),
     liveReport: asBool(input.liveReport, DEFAULTS.liveReport),
     liveReportMs: asDuration(input.liveReportMs, DEFAULTS.liveReportMs),
+    newTask: asBool(input.newTask, DEFAULTS.newTask),
+    taskReportMs: asDuration(input.taskReportMs, DEFAULTS.taskReportMs),
     approvalInline: asBool(input.approvalInline, DEFAULTS.approvalInline),
     questionInline: asBool(input.questionInline, DEFAULTS.questionInline),
     questionHoldTimeoutMs: asDuration(
@@ -1671,6 +1680,768 @@ export function apply(ctx, rawConfig) {
         clearInterval(catalogTimer);
       };
     }, 'agentrmc-bridge model switch');
+  }
+
+  // —— 宿主任务通道（2026-12-20，参考 dsh-go「新建任务 / 选 MCP / 选技能」）——
+  // 原生端下发四类活，本插件在进程内调宿主服务后 ack（GET /task/pending →
+  // POST /task/ack），全程不碰 DSH 的窗口和前台焦点：
+  //   create  建会话（目录 / 预设 / 模型 / 首条消息）。与 DSH 自己的「新建会话」
+  //           同一条路（sessionController.create），发首条消息用 agent.followup。
+  //   skills  按目录列技能。技能没有「启停」：项目技能取决于会话目录，用法是把
+  //           /名字 写进消息（宿主看到就加载），所以只需在选目录后列一次。
+  //   mcp     开关 / 测试 / 重启一台 MCP。MCP 是**主机级**的：开关对 DSH 里所有
+  //           会话生效（dsh-go 也是如此）。管理器自己没有开关方法，写走 Settings
+  //           服务改 mcp-manager 那一项的 servers.<名字>.enabled，立即生效。
+  //   browse  列目录（宿主的目录选择器），给手机上的目录选择用。
+  // 服务名与方法都照本机 DSH 0.2.2-rc.5 的包核过（@deepseek-ai/dsh-api-session-
+  // controller / dsh-mcp-manager / dsh-settings / dsh-skill / dsh-agent-preset-
+  // registry / dsh-api-workspace-controller）。服务缺失（版本不匹配）时逐项降级：
+  // 目录的 capabilities 里标出来，页面把对应入口藏掉。
+  if (config.newTask && typeof ctx.effect === 'function') {
+    let taskBusy = false;
+    let taskCatalogBusy = false;
+    let taskLogAt = 0;
+    const taskWarn = (what, e) => {
+      const now = Date.now();
+      if (now - taskLogAt > 60_000) {
+        taskLogAt = now;
+        warn(what + ': ' + ((e && e.message) || e));
+      }
+    };
+    const serviceOf = (name) => {
+      try {
+        const found = ctx.get(name);
+        return found && typeof found === 'object' ? found : null;
+      } catch {
+        return null;
+      }
+    };
+    const has = (object, key) =>
+      Object.prototype.hasOwnProperty.call(object || {}, key);
+    const baseName = (p) =>
+      String(p || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || String(p || '');
+    // 盘符根（Windows：C:\、D:\…；非 Windows 只有 /）。目录清单和「新建任务」的
+    // 目录选择页都要用：只靠 crumbs 只能在一个盘里打转，选择页一打开就该能切盘。
+    const listDrives = () => {
+      if (process.platform !== 'win32') return ['/'];
+      const out = [];
+      for (let c = 65; c <= 90; c++) {
+        const root = String.fromCharCode(c) + ':' + '\\';
+        try {
+          if (fs.existsSync(root)) out.push(root);
+        } catch {
+          /* 没权限的盘符跳过 */
+        }
+      }
+      return out;
+    };
+    // 宿主的拒绝多半带稳定的错误码（agent-preset/not-found 这类），原样带回去。
+    const errorText = (e) => {
+      const message = (e && e.message) || String(e);
+      return e && e.code ? String(e.code) + '：' + message : message;
+    };
+
+    // Settings 里 mcp-manager 那一项（没有 = 这个 profile 的 MCP 不可开关）。
+    const mcpSettingsNs = () => {
+      const settings = serviceOf('settings');
+      if (!settings || typeof settings.describe !== 'function') return null;
+      let described = [];
+      try {
+        described = settings.describe({ redactSecrets: true }) || [];
+      } catch {
+        return null;
+      }
+      return described.find(
+        (d) =>
+          d && d.ns === 'mcp-manager' && d.value && typeof d.value.servers === 'object' && d.value.servers,
+      ) || null;
+    };
+
+    async function buildTaskCatalog() {
+      const controller = serviceOf('sessionController');
+      const skillsSvc = serviceOf('skills');
+      const mcp = serviceOf('mcpManager');
+      const picker = serviceOf('directoryPickerController');
+      let presets = [];
+      const presetSvc = serviceOf('agentPresets');
+      if (presetSvc && typeof presetSvc.remoteExportList === 'function') {
+        try {
+          const roster = await presetSvc.remoteExportList();
+          presets = (roster && roster.presets ? roster.presets : [])
+            .filter((p) => p && p.id)
+            .map((p) => ({
+              id: String(p.id),
+              name: String(p.name || p.id),
+              description: String(p.description || ''),
+              isDefault: !!p.isDefault,
+              broken: p.broken ? String(p.broken) : '',
+            }));
+        } catch (e) {
+          taskWarn('preset roster unavailable', e);
+        }
+      }
+      const ns = mcpSettingsNs();
+      const servers = [];
+      if (mcp && typeof mcp.list === 'function') {
+        let views = [];
+        try {
+          views = mcp.list() || [];
+        } catch (e) {
+          taskWarn('mcp list failed', e);
+        }
+        for (const s of views) {
+          if (!s || !s.name) continue;
+          const status = s.status || {};
+          servers.push({
+            name: String(s.name),
+            state: String(status.state || ''),
+            toolCount: Number(status.toolCount) || 0,
+            error: String(status.lastError || ''),
+            toggleable: !!(ns && has(ns.value.servers, s.name)),
+          });
+        }
+      }
+      // 设置里有、管理器没列出来的（停着的 / 起不来的）：也要能看见、能开。
+      if (ns) {
+        for (const name of Object.keys(ns.value.servers)) {
+          if (!servers.some((s) => s.name === name)) {
+            servers.push({
+              name,
+              state: 'disabled',
+              toolCount: 0,
+              error: '',
+              toggleable: true,
+            });
+          }
+        }
+      }
+      let workspaces = [];
+      const registry = serviceOf('workspaceRegistry');
+      if (registry && typeof registry.list === 'function') {
+        try {
+          workspaces = (registry.list() || [])
+            .filter((w) => w && w.path)
+            .map((w) => ({
+              id: String(w.id || ''),
+              path: String(w.path),
+              title: String(w.title || baseName(w.path)),
+            }));
+        } catch (e) {
+          taskWarn('workspace list failed', e);
+        }
+      }
+      return {
+        exe: config.raiseExe || '',
+        presets,
+        mcp: servers,
+        workspaces,
+        // 打开「目录」第一屏（工作区快捷 + 浏览本机目录）也要列盘符：等一次
+        // browse 回来才有 drives 的话，用户看到的仍是没有 D 盘的那一屏。
+        drives: listDrives(),
+        capabilities: {
+          create: !!(controller && typeof controller.create === 'function'),
+          mcpToggle: !!ns,
+          mcpProbe: !!(mcp && typeof mcp.restart === 'function'),
+          skills: !!(skillsSvc && typeof skillsSvc.list === 'function'),
+          // 目录浏览：宿主选择器是 browse 后端时走它，否则插件用 fs 自己列
+          // （桌面端实际组合的是 native 后端，见 browse 分支的说明）——所以
+          // 这一项恒为 true，除非进程连 fs 都没有。
+          browse: !!fs,
+        },
+      };
+    }
+
+    const pushTaskCatalog = async () => {
+      if (taskCatalogBusy) return;
+      taskCatalogBusy = true;
+      try {
+        await bridge.post('/task/catalog', await buildTaskCatalog());
+      } catch (e) {
+        taskWarn('task catalog push failed', e);
+      } finally {
+        taskCatalogBusy = false;
+      }
+    };
+
+    // 新建任务选的是「目录」，但 DSH 的会话列表按**工作区成员**列：只带 cwd
+    // 建出来的会话没有工作区归属（只会落在未分组 / 干脆看不见），用户就会说
+    // 「这个新建任务的会话还没显示在 dsh 列表里」（2026-12-21）。所以先把这个
+    // 目录对到一个工作区（有就复用，没有就登记），再用 workspaceId 建会话
+    // —— DSH 会顺手 attachSession，会话回到所选目录那个组下面。
+    const sameDir = (a, b) => String(a || '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+      === String(b || '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+    const workspaceFor = async (cwd) => {
+      const registry = serviceOf('workspaceRegistry');
+      if (!registry || !cwd) return '';
+      try {
+        const hit = typeof registry.list === 'function'
+          ? (registry.list() || []).find((w) => w && w.id && sameDir(w.path, cwd))
+          : null;
+        if (hit) return String(hit.id);
+      } catch (e) {
+        taskWarn('workspace lookup failed', e);
+      }
+      try {
+        if (typeof registry.resolveByPath === 'function') {
+          const hit = await registry.resolveByPath(cwd);
+          if (hit && hit.id) return String(hit.id);
+        }
+      } catch (e) {
+        taskWarn('workspace resolveByPath failed', e);
+      }
+      try {
+        if (typeof registry.create === 'function') {
+          const ws = await registry.create(cwd);
+          if (ws && ws.id) return String(ws.id);
+        }
+      } catch (e) {
+        taskWarn('workspace create failed', e);
+      }
+      return '';
+    };
+
+    async function runTask(item) {
+      const kind = String((item && item.kind) || '');
+      if (kind === 'skills') {
+        const skillsSvc = serviceOf('skills');
+        if (!skillsSvc || typeof skillsSvc.list !== 'function') {
+          throw new Error('这个 DSH 版本没有 skills.list 服务');
+        }
+        const cwd = String(item.cwd || '').trim();
+        const list = await skillsSvc.list(cwd ? { cwd } : {});
+        return {
+          skills: (list || [])
+            .filter((s) => s && s.name)
+            .map((s) => ({
+              name: String(s.name),
+              description: String(s.description || ''),
+              whenToUse: String(s.whenToUse || ''),
+              // 缺 invocation（旧形状）就当两种调用方式都行。
+              modelInvocable: !(
+                s.invocation && s.invocation.modelInvocable === false
+              ),
+              userInvocable: !(s.invocation && s.invocation.userInvocable === false),
+              source: String(s.source || ''),
+            })),
+        };
+      }
+      if (kind === 'mcp') {
+        const action = String(item.action || '');
+        const name = String(item.name || '').trim();
+        if (!name) throw new Error('缺 MCP 服务器名');
+        if (action === 'enable' || action === 'disable') {
+          const settings = serviceOf('settings');
+          if (!settings || typeof settings.mutate !== 'function') {
+            throw new Error('这个 DSH 版本没有 Settings 服务，开关不了 MCP');
+          }
+          const ns = mcpSettingsNs();
+          if (!ns || !has(ns.value.servers, name)) {
+            throw new Error(
+              '「' + name + '」不是设置里配置的服务器（插件自带的改不了开关）',
+            );
+          }
+          const enabled = action === 'enable';
+          await settings.mutate(
+            ns.ns,
+            [{ op: 'set', path: ['servers', name, 'enabled'], value: enabled }],
+            ns.revision,
+          );
+          return { name, enabled };
+        }
+        const mcp = serviceOf('mcpManager');
+        if (action === 'restart') {
+          if (!mcp || typeof mcp.restart !== 'function') {
+            throw new Error('这个 DSH 版本的 mcpManager 没有 restart');
+          }
+          await mcp.restart(name);
+          return { name, restarted: true };
+        }
+        if (action === 'probe') {
+          if (!mcp || typeof mcp.probe !== 'function') {
+            throw new Error('这个 DSH 版本的 mcpManager 没有 probe');
+          }
+          const result = await mcp.probe(name);
+          return {
+            name,
+            probe: {
+              ok: !!(result && result.ok),
+              durationMs: Number(result && result.durationMs) || 0,
+              toolNames: (result && Array.isArray(result.toolNames)
+                ? result.toolNames
+                : []
+              ).map(String),
+              message: String(
+                (result && (result.message ||
+                  (result.cleanup && result.cleanup.cleanupError))) ||
+                  '',
+              ),
+            },
+          };
+        }
+        throw new Error('不认识的 MCP 动作：' + action);
+      }
+      if (kind === 'browse') {
+        // 宿主的目录选择器有两种后端：browse（可 list/createDirectory，给网页
+        // 内嵌浏览器用）与 native（只弹系统选择框）。桌面端组合的是
+        // directory-picker-auto，本机实际是 native——调 list 会报
+        // directory-picker/unavailable（2026-12-20 手机截图实锤：
+        // 「directoryPicker.list needs the browse capability; the composed
+        // picker serves "native"」）。插件与宿主同进程、同用户、同文件系统，
+        // 所以宿主选择器不可用时直接在这里用 fs 列目录 / 建目录，不再把
+        // 宿主的能力缺口丢给手机端。
+        const picker = serviceOf('directoryPickerController');
+        const fsBrowse = () => {
+          // 与宿主 dsh-host-directory-picker-browse 同一套口径：只列目录
+          // （含指向目录的符号链接），按名排序，'.' 开头算隐藏，单层最多
+          // 1000 条并在截断时标 truncated；crumbs 从盘符根/文件系统根到当前
+          // 目录（含自身）。
+          const MAX = 1000;
+          // 盘符根（Windows）：C:\、D:\…。浏览时要能从任意盘根互相跳——
+          // crumbs 只给当前路径的祖先链（2026-12-21 用户：没有 D 盘的选择吗）。
+          // 非 Windows 返回 ['/']。
+          const drives = () => listDrives();
+          const crumbsOf = (target) => {
+            const crumbs = [];
+            let current = target;
+            for (;;) {
+              const parent = path.dirname(current);
+              crumbs.unshift({
+                name: parent === current ? current : path.basename(current),
+                path: current,
+                hidden: false,
+              });
+              if (parent === current) return crumbs;
+              current = parent;
+            }
+          };
+          const listing = (rawPath) => {
+            const home = os.homedir();
+            const given = String(rawPath || '').trim();
+            const target = given
+              ? path.resolve(given)
+              : path.resolve(home);
+            let stat;
+            try {
+              stat = fs.statSync(target);
+            } catch (e) {
+              throw new Error('打不开目录 ' + target + '：' + ((e && e.code) || e));
+            }
+            if (!stat.isDirectory()) throw new Error('不是目录：' + target);
+            const entries = [];
+            try {
+              for (const d of fs.readdirSync(target, { withFileTypes: true })) {
+                let ok = d.isDirectory();
+                if (!ok && d.isSymbolicLink()) {
+                  try {
+                    ok = fs.statSync(path.join(target, d.name)).isDirectory();
+                  } catch {
+                    ok = false;  // 坏链 / 环：列不出，跳过
+                  }
+                }
+                if (ok) entries.push({ name: d.name, path: path.join(target, d.name), hidden: d.name.startsWith('.') });
+              }
+            } catch (e) {
+              throw new Error('读不了目录 ' + target + '：' + ((e && e.code) || e));
+            }
+            entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+            const truncated = entries.length > MAX;
+            const shown = truncated
+              ? entries.slice(0, MAX)
+              : entries;
+            // 隐藏的行只保留 dot 前缀标记，由页面决定显示与否（目前页面过滤掉）。
+            return { path: target, home, crumbs: crumbsOf(target), entries: shown, truncated };
+          };
+          const mkdir = (parent, name) => {
+            const p = String(parent || '').trim();
+            const n = String(name || '').trim();
+            if (!p || !n) throw new Error('新建目录缺父目录或目录名');
+            if (n === '.' || n === '..' || /[/\\]/.test(n)) {
+              throw new Error('目录名只能是单独一段（不能带斜杠）');
+            }
+            const base = path.resolve(p);
+            let st;
+            try {
+              st = fs.statSync(base);
+            } catch (e) {
+              throw new Error('父目录不存在：' + base);
+            }
+            if (!st.isDirectory()) throw new Error('父路径不是目录：' + base);
+            const dest = path.join(base, n);
+            try {
+              fs.mkdirSync(dest);
+            } catch (e) {
+              if (e && e.code === 'EEXIST') throw new Error('目录已存在：' + dest);
+              throw new Error('建目录失败：' + ((e && e.code) || e));
+            }
+            return dest;
+          };
+          return { listing, mkdir, drives };
+        };
+        const hostBrowse = (() => {
+          if (!picker || typeof picker.list !== 'function') return null;
+          // 宿主选择器是 native 后端时 list 直接抛 directory-picker/unavailable；
+          // 这里先试一次，不行就走 fs 兜底（能力缺口不往手机端抛）。
+          try {
+            const cap = typeof picker.capability === 'function' ? picker.capability() : null;
+            if (cap && cap.kind && cap.kind !== 'browse') return null;
+          } catch {
+            return null;
+          }
+          return picker;
+        })();
+        if (item.action === 'mkdir') {
+          const parent = String(item.parent || item.path || '').trim();
+          const name = String(item.name || '').trim();
+          if (!parent || !name) throw new Error('新建目录缺父目录或目录名');
+          let created = '';
+          if (hostBrowse && typeof hostBrowse.createDirectory === 'function') {
+            try {
+              created = String((await hostBrowse.createDirectory(parent, name)) || '');
+            } catch (e) {
+              if (!fsBrowse || !/unavailable/i.test(String((e && e.message) || e))) throw e;
+              created = '';
+            }
+          }
+          if (!created) created = fsBrowse().mkdir(parent, name);
+          return { path: String(created || '') };
+        }
+        let listing = null;
+        if (hostBrowse) {
+          const abort = new AbortController();
+          const timer = setTimeout(() => abort.abort(), 8000);
+          if (typeof timer.unref === 'function') timer.unref();
+          try {
+            listing = await hostBrowse.list(
+              item.path ? String(item.path) : undefined,
+              abort.signal,
+            );
+          } catch (e) {
+            listing = null;  // 宿主后端不可用：走下面的 fs 兜底
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+        if (!listing) listing = fsBrowse().listing(item.path);
+        return {
+          listing: {
+            path: String((listing && listing.path) || ''),
+            home: String((listing && listing.home) || ''),
+            crumbs: (listing && Array.isArray(listing.crumbs)
+              ? listing.crumbs
+              : []
+            ).map((c) => ({
+              name: String((c && c.name) || ''),
+              path: String((c && c.path) || ''),
+            })),
+            entries: (listing && Array.isArray(listing.entries)
+              ? listing.entries
+              : []
+            )
+              .filter((e) => e && e.path)
+              .map((e) => ({
+                name: String(e.name),
+                path: String(e.path),
+                hidden: !!e.hidden,
+              })),
+            truncated: !!(listing && listing.truncated),
+            // 盘符根：页面在「选择目录」页顶部列出来，点一下切到那个盘。
+            drives: fsBrowse().drives(),
+          },
+        };
+      }
+      if (kind === 'create') {
+        const controller = serviceOf('sessionController');
+        if (!controller || typeof controller.create !== 'function') {
+          throw new Error('这个 DSH 版本的 sessionController 没有 create');
+        }
+        const cwd = String(item.cwd || '').trim();
+        let workspaceId = String(item.workspaceId || '').trim();
+        const preset = String(item.agentPreset || '').trim();
+        if (!workspaceId && cwd) workspaceId = await workspaceFor(cwd);
+        // 目录与工作区互斥；都不给 = 宿主用它自己的当前目录。
+        const request = {};
+        if (workspaceId) request.workspaceId = workspaceId;
+        else if (cwd) request.cwd = cwd;
+        if (preset) request.agentPreset = preset;
+        const created = await controller.create(request);
+        const sessionId = String((created && created.sessionId) || '').trim();
+        if (!sessionId) throw new Error('DSH 没有返回会话 id');
+        const out = {
+          session_id: sessionId,
+          agent_preset: String(
+            (created && created.agentPreset) || preset || '',
+          ),
+          cwd,
+          ...(workspaceId ? { workspace_id: workspaceId } : {}),
+        };
+        const text = String(item.text || '').trim();
+        if (!text) return out;  // 只建会话、不发消息
+        let agent = null;
+        const agents = readAgents();
+        if (agents && typeof agents.get === 'function') {
+          agent = agents.get(sessionId);
+        }
+        if (!agent) {
+          const woke = await wakeAgent(sessionId);
+          if (woke && woke.agent) agent = woke.agent;
+          else if (woke && woke.error) out.warning = woke.error;
+        }
+        if (agent && typeof agent.followup === 'function') {
+          // 先切模型再发：DSH 的模型是会话级状态，切了之后这一轮就用它
+          // （与派发分支同一口径；切换失败不吞正文，原因放进 warning）。
+          const selection = modelOverrideOf(item.model);
+          if (selection) {
+            const applied = await applyModelSelection(agent, selection);
+            if (!applied.ok) out.warning = applied.error;
+          }
+          try {
+            agent.followup({
+              id: randomUUID(),
+              role: 'user',
+              content: [{ type: 'text', text }],
+              source: { kind: 'user' },
+            });
+          } catch (e) {
+            out.warning =
+              '会话已经建好，但首条消息没发出去：' + ((e && e.message) || e);
+          }
+          // 第一轮刚入队时 DSH 的会话文件可能还没落盘：列表读本机持久化，
+          // 这一下 flush 保证回执之后页面/DSH 列表能马上看到这条新会话。
+          try {
+            const sessions = serviceOf('sessions');
+            if (agent.session && sessions && typeof sessions.flush === 'function') {
+              await sessions.flush(agent.session);
+            }
+          } catch (e) {
+            taskWarn('flush new task session failed', e);
+          }
+        } else {
+          out.warning =
+            '会话已经建好，但没拿到它的 Agent，首条消息没发出去。到 DSH 里打开这条会话再发。';
+        }
+        return out;
+      }
+      // —— 手机聊天输入框的「/ 菜单」与「权限档位」——
+      // commands: 列这条会话能用的斜杠命令（DSH 的 commands 注册表，含插件命令）。
+      // command : 真正走 commands.execute（/compact 这类命令不是发给模型的正文）。
+      // permission: 读 permissionPresets 目录 / 当前档位，或 setPreset 切档。
+      if (kind === 'commands' || kind === 'command' || kind === 'permission' || kind === 'mentions') {
+        const needAgent = async (sid, what) => {
+          const id = String(sid || '').trim();
+          if (!id) throw new Error(what + '缺会话 id');
+          const agents = readAgents();
+          let agent = agents && typeof agents.get === 'function' ? agents.get(id) : null;
+          if (!agent) {
+            const woke = await wakeAgent(id);
+            if (woke && woke.agent) agent = woke.agent;
+            else throw new Error((woke && woke.error) || ('会话 ' + id.slice(0, 13) + '… 不在活表里，' + what));
+          }
+          return agent;
+        };
+        if (kind === 'commands') {
+          const cmds = serviceOf('commands');
+          if (!cmds || typeof cmds.list !== 'function') {
+            throw new Error('这个 DSH 版本没有 commands.list');
+          }
+          const agent = await needAgent(item.sessionId, '列命令');
+          const rows = await cmds.list(agent);
+          return {
+            commands: (rows || []).filter((c) => c && c.name).map((c) => ({
+              name: String(c.name),
+              description: String(c.description || ''),
+              hint: String((c.input && c.input.hint) || ''),
+              attachments: !!(c.input && c.input.attachments),
+            })),
+          };
+        }
+        if (kind === 'command') {
+          const line = String(item.line || '').trim();
+          if (!line) throw new Error('执行命令缺命令行');
+          const cmds = serviceOf('commands');
+          if (!cmds || typeof cmds.execute !== 'function') {
+            throw new Error('这个 DSH 版本没有 commands.execute');
+          }
+          const agent = await needAgent(item.sessionId, '执行命令');
+          const exec = await cmds.execute(agent, line, [], new AbortController().signal);
+          if (exec === undefined) return { executed: false };
+          const result = exec && exec.result ? exec.result : {};
+          return {
+            executed: true,
+            resultKind: String(result.kind || ''),
+            text: String(result.text || ''),
+            command_id: String((exec && exec.commandId) || ''),
+          };
+        }
+        if (kind === 'mentions') {
+          // @ 引用的候选：文件走 fileReferences.list（按会话 cwd 的相对路径），
+          // 会话走 sessionReferenceResolver 的 Remote 面（带 canonical mention）。
+          // 选完只是把 @路径 / mention 写进消息；真正把被引会话快照挂成上下文是
+          // DSH 自己的 agent/pre-step 监听器做的，不用这里重复实现。
+          const agent = await needAgent(item.sessionId, '列引用候选');
+          const query = String(item.query || '');
+          const signal = new AbortController().signal;
+          const out = { files: [], sessions: [] };
+          const filesSvc = serviceOf('fileReferences');
+          if (filesSvc && typeof filesSvc.list === 'function') {
+            try {
+              const rows = await filesSvc.list(agent, query, signal);
+              out.files = (Array.isArray(rows) ? rows : [])
+                .filter((r) => r && r.path)
+                .slice(0, 30)
+                .map((r) => ({
+                  path: String(r.path),
+                  kind: r.kind === 'directory' ? 'directory' : 'file',
+                }));
+            } catch (e) {
+              out.fileError = errorText(e);
+            }
+          }
+          const refSvc = serviceOf('sessionReferenceResolver');
+          if (refSvc && typeof refSvc.remoteExportCandidates === 'function') {
+            try {
+              const rows = await refSvc.remoteExportCandidates(agent, query, signal);
+              out.sessions = (Array.isArray(rows) ? rows : [])
+                .filter((r) => r && r.sessionId)
+                .slice(0, 20)
+                .map((r) => ({
+                  sessionId: String(r.sessionId),
+                  label: String(r.label || ''),
+                  title: String(r.displayTitle || r.label || r.sessionId),
+                  cwd: String(r.cwd || ''),
+                  mention: String(r.mention || ''),
+                  sameWorkspace: !!r.sameWorkspace,
+                }));
+            } catch (e) {
+              out.sessionError = errorText(e);
+            }
+          } else if (refSvc && typeof refSvc.listCandidates === 'function') {
+            try {
+              const rows = await refSvc.listCandidates(agent, query, 20, signal);
+              out.sessions = (Array.isArray(rows) ? rows : [])
+                .filter((r) => r && r.sessionId)
+                .slice(0, 20)
+                .map((r) => {
+                  const id = String(r.sessionId);
+                  const title = String(r.displayTitle || r.label || id).replace(/\s+/g, ' ').trim();
+                  const label = title.replace(/([\\\[\]])/g, '\\$1');
+                  return {
+                    sessionId: id,
+                    label: String(r.label || ''),
+                    title,
+                    cwd: String(r.cwd || ''),
+                    mention: '@[' + label + '](dsh-session:' + Buffer.from(id, 'utf8').toString('base64url') + ')',
+                    sameWorkspace: !!r.sameWorkspace,
+                  };
+                });
+            } catch (e) {
+              out.sessionError = errorText(e);
+            }
+          }
+          return out;
+        }
+        const presets = serviceOf('permissionPresets');
+        if (!presets || typeof presets.catalog !== 'function') {
+          throw new Error('这个 DSH 版本没有权限预设');
+        }
+        const cat = presets.catalog() || {};
+        const options = (Array.isArray(cat.options) ? cat.options : [])
+          .filter((o) => o && o.value)
+          .map((o) => ({
+            value: String(o.value),
+            name: String(o.name || o.value),
+            description: String(o.description || ''),
+          }));
+        const sid = String(item.sessionId || '').trim();
+        if (String(item.action || 'get') === 'set') {
+          const preset = String(item.preset || '').trim();
+          if (!sid) throw new Error('切换权限缺会话 id');
+          if (!preset) throw new Error('切换权限缺预设名');
+          let current = '';
+          if (typeof presets.setPreset === 'function') {
+            const r = await presets.setPreset({ sessionId: sid, preset });
+            current = String((r && r.currentValue) || preset);
+          } else {
+            const agent = await needAgent(sid, '切换权限');
+            if (typeof presets.set !== 'function') throw new Error('这个 DSH 版本的权限预设不能切');
+            presets.set(agent.session, preset);
+            current = String(presets.current(agent.session) || preset);
+          }
+          return { options, current };
+        }
+        let current = '';
+        if (sid) {
+          const agent = await needAgent(sid, '读权限');
+          try {
+            current = String(presets.current(agent.session) || '');
+          } catch {
+            current = '';
+          }
+        }
+        return { options, current, default_preset: String(cat.defaultPreset || '') };
+      }
+      throw new Error('不认识的宿主任务：' + kind);
+    }
+
+    const pollTasks = async () => {
+      if (taskBusy) return;
+      taskBusy = true;
+      try {
+        const res = await bridge.get(
+          '/task/pending?exe=' + encodeURIComponent(config.raiseExe || ''),
+        );
+        if (res.status !== 200) return;  // 旧原生端没有这条路由：安静跳过
+        markNativeAlive();
+        let items;
+        try {
+          items = JSON.parse(res.body || '[]');
+        } catch {
+          return;
+        }
+        if (!Array.isArray(items)) return;
+        for (const item of items) {
+          const taskId = String((item && item.task_id) || '');
+          let ack;
+          try {
+            ack = { task_id: taskId, ok: true, ...(await runTask(item)) };
+          } catch (e) {
+            ack = { task_id: taskId, ok: false, error: errorText(e) };
+          }
+          try {
+            await bridge.post('/task/ack', ack);
+          } catch (e) {
+            // ack 发不回去：原生端等结果超时会自己收尾，这里节流记一笔。
+            taskWarn('task ack failed', e);
+          }
+          // 动过 MCP：清单（连接状态 / 工具数）要跟着变，立刻重推一次。
+          if (item && item.kind === 'mcp') void pushTaskCatalog();
+        }
+      } catch (e) {
+        taskWarn('task poll failed', e);
+      } finally {
+        taskBusy = false;
+      }
+    };
+    for (const event of ['mcp-manager/status', 'settings/document-updated']) {
+      if (typeof ctx.on === 'function') {
+        ctx.on(event, () => { void pushTaskCatalog(); }, { global: true });
+      }
+    }
+    ctx.effect(() => {
+      const pollTimer = setInterval(() => { pollTasks().catch(() => {}); }, 1500);
+      const catalogTimer = setInterval(
+        () => { pushTaskCatalog().catch(() => {}); },
+        config.taskReportMs,
+      );
+      for (const t of [pollTimer, catalogTimer]) {
+        if (typeof t.unref === 'function') t.unref();
+      }
+      // 先推一次：宿主刚起来时页面就该有清单。
+      void pushTaskCatalog();
+      return () => {
+        clearInterval(pollTimer);
+        clearInterval(catalogTimer);
+      };
+    }, 'agentrmc-bridge task channel');
   }
 
 

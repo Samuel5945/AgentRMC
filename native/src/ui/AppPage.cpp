@@ -37,13 +37,55 @@
 namespace {
 
 // 底部汇总文案：Qt 页和 WebView 外壳共用，别让两处各写一份。
-QString appSummaryText(int installed, int total) {
-    return QString::fromUtf8(
-               "本机找到 %1 / %2 个 · 语音启动要用本地识别（SenseVoice / Qwen3）；"
+QString appSummaryText(int installed, int total, int hidden) {
+    const QString head =
+        QString::fromUtf8("本机找到 %1 / %2 个").arg(installed).arg(total);
+    return head +
+           (hidden > 0 ? QString::fromUtf8(" · 已隐藏 %1 个").arg(hidden)
+                       : QString()) +
+           QString::fromUtf8(
+               " · 语音启动要用本地识别（SenseVoice / Qwen3）；"
                "转发热键时语音交给前台应用。想用手上的遥控器，"
-               "可以在「按键映射」里把「打开 xx」设成某个键的单击 / 双击 / 长按。")
-        .arg(installed)
-        .arg(total);
+               "可以在「按键映射」里把「打开 xx」设成某个键的单击 / 双击 / 长按。");
+}
+
+// 不用 QMessageBox：它的按钮没有样式规则，深色弹窗里原生按钮几乎看不清，
+// 也没法落「确认」文案。移除自定义/内置应用共用这枚深色确认框。
+bool confirmAppRemoval(QWidget *parent, const QString &titleText,
+                       const QString &bodyText) {
+    QDialog dialog(parent);
+    dialog.setObjectName("voiceDialog");
+    dialog.setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint);
+    dialog.setModal(true);
+    dialog.setFixedWidth(360);
+
+    auto *root = new QVBoxLayout(&dialog);
+    root->setContentsMargins(18, 16, 18, 16);
+    root->setSpacing(12);
+
+    auto *title = new QLabel(titleText);
+    title->setObjectName("captureTitle");
+    root->addWidget(title);
+
+    auto *text = new QLabel(bodyText);
+    text->setWordWrap(true);
+    root->addWidget(text);
+
+    auto *foot = new QHBoxLayout;
+    auto *cancel = new QPushButton(QString::fromUtf8("取消"));
+    cancel->setObjectName("ghostSmall");
+    cancel->setCursor(Qt::PointingHandCursor);
+    QObject::connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
+    auto *confirm = new QPushButton(QString::fromUtf8("确认移除"));
+    confirm->setObjectName("primary");
+    confirm->setCursor(Qt::PointingHandCursor);
+    confirm->setFixedWidth(86);
+    QObject::connect(confirm, &QPushButton::clicked, &dialog, &QDialog::accept);
+    foot->addStretch(1);
+    foot->addWidget(cancel);
+    foot->addWidget(confirm);
+    root->addLayout(foot);
+    return dialog.exec() == QDialog::Accepted;
 }
 
 // 卡片上的状态短文案：窄卡里放不下「开始菜单 · Chrome.lnk」这种长串，
@@ -376,6 +418,13 @@ AppPage::AppPage(ProfileStore *store, QWidget *parent)
     auto *head = new QHBoxLayout;
     auto *title = new QLabel(QString::fromUtf8("应用启动"));
     title->setObjectName("cardTitle");
+    restoreBtn_ = new QPushButton(QString::fromUtf8("恢复默认"));
+    restoreBtn_->setObjectName("ghostText");
+    restoreBtn_->setCursor(Qt::PointingHandCursor);
+    restoreBtn_->setToolTip(QString::fromUtf8(
+        "把从应用启动页移除的内置应用放回来"));
+    connect(restoreBtn_, &QPushButton::clicked, this,
+            [this] { restoreDefaultApps(); });
     auto *add = new QPushButton(QString::fromUtf8("添加应用"));
     add->setObjectName("ghostText");
     add->setCursor(Qt::PointingHandCursor);
@@ -393,6 +442,7 @@ AppPage::AppPage(ProfileStore *store, QWidget *parent)
     });
     head->addWidget(title);
     head->addStretch(1);
+    head->addWidget(restoreBtn_);
     head->addWidget(add);
     head->addWidget(rescan);
     lay->addLayout(head);
@@ -542,7 +592,7 @@ void AppPage::rebuild() {
         v->setContentsMargins(8, 9, 8, 9);
         v->setSpacing(5);
 
-        // 图标行：图标居中；自定义应用在右上角放一个删除键。
+        // 图标行：图标居中；右上角的删除键对内置/自定义应用都放。
         auto *top = new QHBoxLayout;
         top->setContentsMargins(0, 0, 0, 0);
         top->setSpacing(0);
@@ -554,17 +604,23 @@ void AppPage::rebuild() {
         iconLabel->setPixmap(icon.pixmap(kIconPx, kIconPx));
         top->addWidget(iconLabel, 0, Qt::AlignCenter);
         top->addStretch(1);
+        auto *del = new QPushButton(QString::fromUtf8("×"));
+        del->setObjectName("appDel");
+        del->setCursor(Qt::PointingHandCursor);
+        del->setToolTip(custom
+            ? QString::fromUtf8("从自定义应用里移除（不影响应用本身）")
+            : QString::fromUtf8("从应用启动页移除（不影响应用本身）"));
+        const QString appName = entry.name;
+        const QString appId = entry.id;
+        const QString appPath = entry.customPath;
         if (custom) {
-            auto *del = new QPushButton(QString::fromUtf8("×"));
-            del->setObjectName("appDel");
-            del->setCursor(Qt::PointingHandCursor);
-            del->setToolTip(QString::fromUtf8("从自定义应用里移除（不影响应用本身）"));
-            const QString name = entry.name;
-            const QString path = entry.customPath;
             connect(del, &QPushButton::clicked, this,
-                    [this, name, path] { removeCustomApp(name, path); });
-            top->addWidget(del, 0, Qt::AlignRight | Qt::AlignTop);
+                    [this, appName, appPath] { removeCustomApp(appName, appPath); });
+        } else {
+            connect(del, &QPushButton::clicked, this,
+                    [this, appId, appName] { removeBuiltinApp(appId, appName); });
         }
+        top->addWidget(del, 0, Qt::AlignRight | Qt::AlignTop);
         v->addLayout(top);
 
         auto *name = new QLabel(entry.name);
@@ -588,7 +644,11 @@ void AppPage::rebuild() {
         rows_->addWidget(card);
     }
 
-    summary_->setText(appSummaryText(installed, catalog.size()));
+    const int hidden = AppLauncher::hiddenApps().size();
+    if (restoreBtn_ != nullptr) {
+        restoreBtn_->setVisible(hidden > 0);
+    }
+    summary_->setText(appSummaryText(installed, catalog.size(), hidden));
 }
 
 void AppPage::persistCustomApps(const QJsonArray &apps) {
@@ -700,43 +760,10 @@ void AppPage::addCustomApp() {
 }
 
 void AppPage::removeCustomApp(const QString &name, const QString &path) {
-    // 不用 QMessageBox：它的按钮没有样式规则，深色弹窗里原生按钮几乎看不清，
-    // 也没法落「确认」文案。这里用添加应用同款的深色对话框。
-    QDialog dialog(this);
-    dialog.setObjectName("voiceDialog");
-    dialog.setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint);
-    dialog.setModal(true);
-    dialog.setFixedWidth(360);
-
-    auto *root = new QVBoxLayout(&dialog);
-    root->setContentsMargins(18, 16, 18, 16);
-    root->setSpacing(12);
-
-    auto *title = new QLabel(QString::fromUtf8("移除自定义应用"));
-    title->setObjectName("captureTitle");
-    root->addWidget(title);
-
-    auto *text = new QLabel(QString::fromUtf8(
-        "不再通过语音/按键打开「%1」？应用本身不会被卸载。").arg(name));
-    text->setWordWrap(true);
-    root->addWidget(text);
-
-    auto *foot = new QHBoxLayout;
-    auto *cancel = new QPushButton(QString::fromUtf8("取消"));
-    cancel->setObjectName("ghostSmall");
-    cancel->setCursor(Qt::PointingHandCursor);
-    connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
-    auto *confirm = new QPushButton(QString::fromUtf8("确认移除"));
-    confirm->setObjectName("primary");
-    confirm->setCursor(Qt::PointingHandCursor);
-    confirm->setFixedWidth(86);
-    connect(confirm, &QPushButton::clicked, &dialog, &QDialog::accept);
-    foot->addStretch(1);
-    foot->addWidget(cancel);
-    foot->addWidget(confirm);
-    root->addLayout(foot);
-
-    if (dialog.exec() != QDialog::Accepted) {
+    if (!confirmAppRemoval(
+            this, QString::fromUtf8("移除自定义应用"),
+            QString::fromUtf8(
+                "不再通过语音/按键打开「%1」？应用本身不会被卸载。").arg(name))) {
         return;
     }
     QJsonArray apps;
@@ -749,6 +776,33 @@ void AppPage::removeCustomApp(const QString &name, const QString &path) {
         apps.append(value);
     }
     persistCustomApps(apps);
+}
+
+void AppPage::removeBuiltinApp(const QString &id, const QString &name) {
+    if (!confirmAppRemoval(
+            this, QString::fromUtf8("移除应用"),
+            QString::fromUtf8(
+                "从应用启动页移除「%1」？应用本身不会被卸载，语音仍可正常打开；"
+                "之后可点「恢复默认」放回。").arg(name))) {
+        return;
+    }
+    QStringList hidden = AppLauncher::hiddenApps();
+    if (!hidden.contains(id)) {
+        hidden.append(id);
+    }
+    QJsonArray raw;
+    for (const QString &hiddenId : hidden) {
+        raw.append(hiddenId);
+    }
+    store_->setUiArray(QStringLiteral("hidden_apps"), raw);
+    AppLauncher::setHiddenApps(hidden);
+    rebuild();
+}
+
+void AppPage::restoreDefaultApps() {
+    store_->setUiArray(QStringLiteral("hidden_apps"), QJsonArray{});
+    AppLauncher::setHiddenApps({});
+    rebuild();
 }
 
 QJsonObject AppPage::webState() {
@@ -774,7 +828,10 @@ QJsonObject AppPage::webState() {
     }
     return QJsonObject{
         {QStringLiteral("rows"), rows},
-        {QStringLiteral("summary"), appSummaryText(installed, catalog.size())},
+        {QStringLiteral("summary"),
+         appSummaryText(installed, catalog.size(),
+                        AppLauncher::hiddenApps().size())},
+        {QStringLiteral("hiddenCount"), AppLauncher::hiddenApps().size()},
         {QStringLiteral("voiceLaunch"),
          store_->uiBool(QStringLiteral("voice_launch"), true)},
         {QStringLiteral("systemControl"),
@@ -801,6 +858,14 @@ void AppPage::webAddCustom() {
 
 void AppPage::webRemoveCustom(const QString &name, const QString &path) {
     removeCustomApp(name, path);
+}
+
+void AppPage::webRemoveBuiltin(const QString &id, const QString &name) {
+    removeBuiltinApp(id, name);
+}
+
+void AppPage::webRestoreDefaults() {
+    restoreDefaultApps();
 }
 
 void AppPage::webRescan() {

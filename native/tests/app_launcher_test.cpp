@@ -272,9 +272,33 @@ int main(int argc, char *argv[]) {
         savedCustom->keys.value(QStringLiteral("93")).toString()).toObject();
     ok &= check(writtenCustom.value("type").toString() ==
                     QStringLiteral("launch") &&
-                    writtenCustom.value("app").toString() ==
-                        QStringLiteral("custom:我的工具"),
+                writtenCustom.value("app").toString() ==
+                    QStringLiteral("custom:我的工具"),
                 "custom app action written to profiles");
+
+    // 应用页默认条目也能移除：hidden_apps 只过滤应用页可见列表，不动身份表，
+    // 语音 / 按键预设仍照旧；清空 hidden_apps 即恢复。
+    const auto hasBrowserOnPage = [] {
+        for (const AppEntry &entry : AppLauncher::appPageCatalog()) {
+            if (entry.id == QStringLiteral("browser")) {
+                return true;
+            }
+        }
+        return false;
+    };
+    AppLauncher::setHiddenApps({});
+    ok &= check(hasBrowserOnPage(), "builtin browser shown on app page");
+    AppLauncher::setHiddenApps(AppLauncher::parseHiddenApps(
+        QJsonArray{QStringLiteral("browser"), QStringLiteral("browser"), QString()}));
+    ok &= check(AppLauncher::hiddenApps() == QStringList{QStringLiteral("browser")},
+                "hidden apps parsed and deduped");
+    ok &= check(!hasBrowserOnPage(),
+                "hidden builtin removed from app page");
+    ok &= check(AppLauncher::findApp(QStringLiteral("browser")) != nullptr &&
+                    AppLauncher::matchVoice(QStringLiteral("打开浏览器")).matched,
+                "hidden builtin remains in voice identity table");
+    AppLauncher::setHiddenApps({});
+    ok &= check(hasBrowserOnPage(), "clearing hidden apps restores builtin");
 
     if (!ok) {
         return 1;

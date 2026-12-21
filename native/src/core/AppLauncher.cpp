@@ -624,6 +624,7 @@ QVector<AppEntry> buildBuiltinCatalog() {
 }  // namespace
 
 QVector<AppEntry> g_customApps;
+QStringList g_hiddenApps;
 bool g_catalogDirty = true;
 // 应用页可见表的独立失效位：不能用 g_catalogDirty，因为
 // appPageCatalog() 内部会调 catalog()，后者把它清成 false。
@@ -658,10 +659,36 @@ QVector<AppEntry> AppLauncher::parseCustomApps(const QJsonArray &raw) {
     return apps;
 }
 
+QStringList AppLauncher::parseHiddenApps(const QJsonArray &raw) {
+    QStringList ids;
+    for (const QJsonValue &value : raw) {
+        const QString id = value.toString().trimmed();
+        if (!id.isEmpty() && !ids.contains(id)) {
+            ids.append(id);
+        }
+    }
+    return ids;
+}
+
 void AppLauncher::setCustomApps(const QVector<AppEntry> &apps) {
     g_customApps = apps;
     g_catalogDirty = true;
     g_appPageDirty = true;
+}
+
+void AppLauncher::setHiddenApps(const QStringList &ids) {
+    g_hiddenApps.clear();
+    for (const QString &raw : ids) {
+        const QString id = raw.trimmed();
+        if (!id.isEmpty() && !g_hiddenApps.contains(id)) {
+            g_hiddenApps.append(id);
+        }
+    }
+    g_appPageDirty = true;
+}
+
+QStringList AppLauncher::hiddenApps() {
+    return g_hiddenApps;
 }
 
 // 目录 = 内置表 + 自定义，不过滤。它是**身份表**：语音识别
@@ -693,6 +720,9 @@ const QVector<AppEntry> &AppLauncher::appPageCatalog() {
     visible.clear();
     for (const AppEntry &entry : catalog()) {
         if (entry.customPath.isEmpty()) {
+            if (g_hiddenApps.contains(entry.id)) {
+                continue;
+            }
             bool present = entryPresent(entry, index);
             if (!present && !index.isEmpty() && !entry.aumid.isEmpty()) {
                 // 内置表的 aumid 多是短形式（com.qoder.app / WorkBuddy.WorkBuddy），

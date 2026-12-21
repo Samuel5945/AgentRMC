@@ -52,6 +52,12 @@ class QTcpSocket;
 //   POST /live/sessions {"exe":..,"open":[会话id],"running":[会话id]}
 //                 → 插件上报活会话/正在跑的会话：派发页据此标「没打开」，
 //                   聊天页据此把发送键切成「停止」、有正文时改走插话
+//   GET  /task/pending?exe=<映像名> → 宿主任务取件（新建会话 / 列技能 / MCP /
+//                   列目录）：待执行清单 JSON 数组
+//   POST /task/ack {"task_id":..,"ok":true|false,...} → 任务回执（结果字段随
+//                   task 类型回传：session_id / skills / probe / listing …）
+//   POST /task/catalog {"exe","presets":[...],"mcp":[...],"workspaces":[...],
+//                   "capabilities":{...}} → 插件推的「新建任务」目录
 //   GET  /delete/pending?exe=<映像名> → OpenSquilla 真删取件：待执行清单
 //                 （桥拿 sessions.delete 走网关官方 RPC，宿主侧真删不进回收站）
 //   POST /delete/ack {"delete_id":..,"ok":true|false,"error":".."}
@@ -140,6 +146,15 @@ public:
     // {"exe","providers":[{providerId,name,models:[..]}]}。回 204；
     // 没 handler 也回 204，别让桥以为失败反复重试。
     void setModelsHandler(std::function<void(const QJsonObject &)> handler);
+    // GET /task/pending?exe=<映像名> 的应答来源：宿主任务取件（新建会话 /
+    // 列技能 / MCP 开关 / 列目录），返回 JSON 数组文本（可空数组）。
+    void setTaskPendingProvider(
+        std::function<QString(const QString &exe)> provider);
+    // POST /task/ack 的处理器：任务回执。返回 false = task_id 不认识（超时后
+    // 晚到 / 重复 ack），调用方回 404。
+    void setTaskAckHandler(std::function<bool(const QJsonObject &)> handler);
+    // POST /task/catalog 的处理器：插件推的预设 / MCP / 工作区清单。
+    void setTaskCatalogHandler(std::function<void(const QJsonObject &)> handler);
     // GET /request-answer/pending?exe=<映像名>&session=<会话> 的应答来源（B2）：
     // 插件轮询取走手机/桌面下发的应答件，返回 JSON 数组文本（可空数组）。
     // session 可空：不按会话过滤（DSH 老用法）；bridge 系并发 hook 必带。
@@ -206,6 +221,9 @@ private:
     std::function<void(const QJsonObject &)> liveSessionsHandler_;
     std::function<void(const QJsonObject &)> requestsHandler_;
     std::function<void(const QJsonObject &)> modelsHandler_;
+    std::function<QString(const QString &exe)> taskPendingProvider_;
+    std::function<bool(const QJsonObject &)> taskAckHandler_;
+    std::function<void(const QJsonObject &)> taskCatalogHandler_;
     std::function<QString(const QString &exe, const QString &session)>
         answerPendingProvider_;
     std::function<bool(const QJsonObject &)> answerAckHandler_;

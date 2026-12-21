@@ -208,6 +208,12 @@ const SESSIONS = () => ([
 ]);
 
 function sessionTranscript(exe, session) {
+  if (exe === 'DeepSeek Harness.exe' && session === 'session-new-1') {
+    return { total: 1, supported: true, sessionTitle: '新任务', agentExe: exe,
+      agentName: 'DeepSeek Harness', sessionId: session, project: 'D:/work/demo',
+      messages: [{ id: 'n1', role: 'assistant', at: iso(NOW), text: '新会话已建好。' }],
+      requests: [] };
+  }
   const agent = SESSIONS().find((a) => a.exe === exe);
   const row = agent && agent.sessions.find((s) => s.id === session);
   if (!row) return null;
@@ -276,11 +282,35 @@ function sessionTranscript(exe, session) {
   };
 }
 
+// DSH「新建任务」目录（插件 POST /task/catalog 推来）：预设 / MCP / 工作区 /
+// 能力表。新建任务面板的模拟数据。
+function DSH_TASK() {
+  return {
+    exe: 'DeepSeek Harness.exe',
+    presets: [
+      { id: 'standard', name: '通用', description: '', isDefault: true },
+      { id: 'cordis', name: '创造模式', description: '写并装插件/预设', isDefault: false },
+    ],
+    mcp: [
+      { name: 'github', state: 'connected', toolCount: 12, error: '', toggleable: true },
+      { name: 'local', state: 'disabled', toolCount: 0, error: '', toggleable: true },
+      { name: 'broken', state: 'failed', toolCount: 0, error: 'stdio 起不来', toggleable: true },
+    ],
+    workspaces: [
+      { id: 'w1', path: 'D:/work/demo', title: 'demo' },
+      { id: 'w2', path: 'D:/work/other', title: 'other' },
+    ],
+    drives: ['C:\\', 'D:\\'],
+    capabilities: { create: true, mcpToggle: true, mcpProbe: true, skills: true, browse: true },
+  };
+}
+
 function state(theme) {
   return {
     theme: theme === 'dark' ? DARK : LIGHT,
     work: { items: ITEMS().map((i) => ({ ...i, done: i.done || ACK.has(i.id) })), attention_count: Math.max(0, 3 - ACK.size) },
-        dispatch: { noticeId: '', notice: '', noticeExe: '', draftId: '', draftText: '' },
+        dispatch: { noticeId: '', notice: '', noticeExe: '', draftId: '', draftText: '',
+          dshTask: DSH_TASK(), dshModels: DSH_MODELS() },
     health: { bridge: true, uptime_seconds: 5400, workers: [{ alive: true }, { alive: true }], spool_pending: 0, problems: [] },
     meta: { version: '0.6.0', devices: 2, listening: true },
     // 第三个页签（应用页）：与 AppPage::webState() 同结构。图标用 1px PNG 占位，
@@ -294,6 +324,15 @@ function state(theme) {
       rows: APPS().map((r) => ({ ...r, icon: 'data:image/png;base64,' + PNG_1PX.toString('base64') }))
     }
   };
+}
+
+// DSH 模型目录（真机由插件 POST /models 推来）。放进默认 state：2.5s 轮询的
+// load() 会把 page.evaluate 临时注入的 STATE 覆盖掉，否则用例会偶发丢模型行。
+function DSH_MODELS() {
+  return [{ providerId: 'tr', name: '基元律动', models: ['glm-5.3-flash'],
+    details: { 'glm-5.3-flash': { name: 'GLM 5.3 Flash',
+      efforts: [{ id: 'off', name: 'off' }, { id: 'high', name: 'high' }],
+      defaultEffort: 'high' } } }];
 }
 
 // 应用页行：名称/状态/是否可点，覆盖「能启动 / 没装 / 自定义」三种。
@@ -312,6 +351,7 @@ let CURRENT_THEME = 'light';
 const ACK = new Set();
 const UPLOADS = [];  // /m/upload 收到的定位参数 + 文件名/字节数，附件断言用
 const FILES = [];    // /m/files、/m/file 收到的 query，电脑文件面板断言用
+const HOST_TASKS = [];  // hostTask 收到的请求（新建任务面板断言用）
 const REFUSED = [];  // /m/file 回「类型不许下」的请求（方法 + query）
 // 演示图：假服务给图片用。用一张真正能看清的 480x360 渐变，
 // 否则图片查看器截图里只有一片黑，看不出「点图弹大图」。
@@ -582,6 +622,98 @@ function startServer() {
           let action = {};
           try { action = JSON.parse(body || '{}'); } catch { /* 页面断言会报坏请求 */ }
           if (action.cmd === 'ack' && action.id) ACK.add(action.id);
+          if (action.cmd === 'hostTask') {
+            HOST_TASKS.push(action);
+            const okJson = (extra) => {
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ ok: true, code: 200, ...extra }));
+            };
+            if (action.kind === 'mcp') {
+              if (action.action === 'probe') {
+                return okJson({ task_id: 't', probe: { ok: true, durationMs: 42,
+                  toolNames: ['search', 'issue'], message: '' } });
+              }
+              return okJson({ task_id: 't', name: action.name,
+                enabled: action.action === 'enable' });
+            }
+            if (action.kind === 'commands') {
+              return okJson({ task_id: 't', commands: [
+                { name: 'compact', description: '压缩这条会话的上下文', hint: '可选说明', attachments: false },
+                { name: 'plan', description: '进入计划模式', hint: '', attachments: false },
+              ] });
+            }
+            if (action.kind === 'command') {
+              return okJson({ task_id: 't', executed: true, resultKind: 'success',
+                text: '已压缩上下文', command_id: 'cmd-1' });
+            }
+            if (action.kind === 'permission') {
+              const opts = [
+                { value: 'standard', name: '标准', description: '按项目沙箱规则来' },
+                { value: 'full', name: '完全访问', description: '不限制文件和命令' },
+              ];
+              if (action.action === 'set') {
+                return okJson({ task_id: 't', options: opts, current: action.preset });
+              }
+              return okJson({ task_id: 't', options: opts, current: 'standard', default_preset: 'standard' });
+            }
+            if (action.kind === 'mentions') {
+              const q = String(action.query || '').toLowerCase();
+              const files = [
+                { path: 'src/app.ts', kind: 'file' },
+                { path: 'docs/指南 文档.md', kind: 'file' },
+                { path: 'src', kind: 'directory' },
+              ].filter((f) => !q || f.path.toLowerCase().includes(q));
+              const sessions = q ? [] : [{
+                sessionId: 'session-other-1', label: '另一条', title: '另一条会话',
+                cwd: 'D:/work', sameWorkspace: true,
+                mention: '@[另一条会话](dsh-session:c2Vzc2lvbi1vdGhlci0x)',
+              }];
+              return okJson({ task_id: 't', files, sessions });
+            }
+            if (action.kind === 'browse') {
+              if (action.action === 'mkdir') {
+                return okJson({ task_id: 't', path: action.parent + '/' + action.name });
+              }
+              if (!action.path) {
+                return okJson({ task_id: 't', listing: { path: 'C:/Users/PC',
+                  home: 'C:/Users/PC',
+                  crumbs: [{ name: 'C:', path: 'C:/' }, { name: 'Users', path: 'C:/Users' },
+                    { name: 'PC', path: 'C:/Users/PC' }],
+                  entries: [{ name: 'work', path: 'C:/Users/PC/work', hidden: false },
+                    { name: '.git', path: 'C:/Users/PC/.git', hidden: true }],
+                  truncated: false, drives: ['C:\\', 'D:\\'] } });
+              }
+              const drivePaths = typeof action.path === 'string' && /^[A-Za-z]:[\\/]?$/.test(action.path);
+              const normP = String(action.path).replace(/\\/g, '/');
+              const parts = normP.split('/').filter(Boolean);
+              let acc = parts[0] || '';
+              const crumbs = [{ name: acc, path: acc + '/' }];
+              for (let i = 1; i < parts.length; i++) {
+                acc += '/' + parts[i];
+                crumbs.push({ name: parts[i], path: acc });
+              }
+              return okJson({ task_id: 't', listing: { path: action.path,
+                home: 'C:/Users/PC',
+                crumbs,
+                entries: drivePaths
+                  ? [{ name: 'githubrepos', path: 'D:/githubrepos', hidden: false }]
+                  : [{ name: 'demo', path: action.path + '/demo', hidden: false }],
+                truncated: false, drives: ['C:\\', 'D:\\'] } });
+            }
+            if (action.kind === 'skills') {
+              return okJson({ task_id: 't', skills: [
+                { name: 'agentrmc-pet', description: '桌宠汇报', whenToUse: '',
+                  modelInvocable: true, userInvocable: true, source: 'runtime' },
+                { name: 'manual-only', description: '只能手动', whenToUse: '',
+                  modelInvocable: false, userInvocable: true, source: 'project-dsh' },
+              ] });
+            }
+            if (action.kind === 'create') {
+              return okJson({ task_id: 't', session_id: 'session-new-1',
+                agent_preset: action.agentPreset || 'standard', cwd: action.cwd });
+            }
+            return okJson({ task_id: 't' });
+          }
           if (action.cmd === 'dispatchSession' && String(action.text || '').includes('拒绝')) {
             res.writeHead(409, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ ok: false, code: 409, error: '该会话已有派发在途，等回执后再派' }));
@@ -593,6 +725,7 @@ function startServer() {
       }
       if (url.pathname === '/m/' || url.pathname === '/m' || url.pathname === '/') {
         ACK.clear();  // 每个截图/测试场景都从同一份四条假数据开始
+        HOST_TASKS.length = 0;
         CURRENT_THEME = url.searchParams.get('theme') || 'light';
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
         return res.end(mobileHtml());
@@ -669,6 +802,27 @@ const SCENES = {
     await page.waitForSelector('#sessList .sescard');
     await page.locator('#sessList .projhead').first().click();
     await page.waitForTimeout(200);
+  },
+  // 新建任务 → 选择目录（工作区终选态：只有当前目录高亮，浏览入口收轻）。
+  ntDir: async (page) => {
+    await page.evaluate(() => {
+      ntCwd = 'D:/work/demo';
+      ntOpenSheet();
+      ntView = 'browse'; ntBrowseStack = []; ntBrowseData = null;
+      ntBrowsePath = ntCwd; ntBrowseLoading = false; ntRender();
+    });
+    await page.waitForTimeout(150);
+  },
+  // 新建任务 → 目录列表（面包屑 + 上一级 + 子目录 + 底部选择确认）。
+  ntDirList: async (page) => {
+    await page.evaluate(() => {
+      ntCwd = 'D:/work/demo';
+      ntOpenSheet();
+      ntView = 'browse'; ntBrowseStack = []; ntBrowseData = null;
+      ntBrowsePath = ntCwd; ntBrowseLoading = false; ntRender();
+      ntBrowseTo('D:/work/other');
+    });
+    await page.waitForTimeout(400);
   },
   // 图片查看器：点对话里的图弹全屏查看（本版亮点）。
   imageView: async (page) => {
@@ -1684,6 +1838,350 @@ async function runFlow() {
     'rgbaOf 按字节读十六进制通道（3 / 6 / 8 位）', JSON.stringify(hexPanel));
   ok(hexPanel.panel === 'rgb(23,29,38)', 'dark 主题（十六进制卡片色）的面板是深蓝灰、不发绿',
     hexPanel.panel);
+
+  // —— 新建任务（DSH，2026-12-20）：面板渲染 / 预设 / MCP 开关与测试 / 浏览目录 /
+  // 技能勾选 / 提交带目录·预设·模型·/技能名 ——
+  {
+    // 注入 DSH 目录 + 模型目录（真实环境由插件 POST /task/catalog 推来）。
+    const ntTask = DSH_TASK();
+    const ntModelCat = [{ providerId: 'tr', name: '基元律动', models: ['glm-5.3-flash'],
+      details: { 'glm-5.3-flash': { name: 'GLM 5.3 Flash',
+        efforts: [{ id: 'off', name: 'off' }, { id: 'high', name: 'high' }],
+        defaultEffort: 'high' } } }];
+    await page.evaluate((arg) => {
+      STATE = { ...STATE, dispatch: { ...(STATE.dispatch || {}), dshTask: arg.dshTask,
+        dshModels: arg.dshModels } };
+      ntOpenSheet();
+    }, { dshTask: ntTask, dshModels: ntModelCat });
+    await page.waitForSelector('#ntSheet:not([hidden])');
+    ok(await page.textContent('#ntTitle') === '新建任务', '新建任务面板打开');
+    const formRows = await page.locator('#ntBody .shrow').allTextContents();
+    ok(formRows.some((t) => t.includes('D:/work/demo')), '目录行默认取第一个工作区', formRows);
+    ok(formRows.some((t) => t.includes('通用')), '预设行显示默认预设', formRows);
+    ok(formRows.some((t) => t.includes('GLM 5.3 Flash') || t.includes('会话默认')),
+      '有 DSH 模型目录时出模型行', formRows);
+    ok(formRows.some((t) => t.includes('已开 2 / 共 3') && t.includes('主机级')),
+      'MCP 行显示已开数并标明主机级', formRows);
+
+    // 预设：进列表选「创造模式」，回表单看得到。
+    await page.locator('#ntBody .shrow', { hasText: '预设' }).click();
+    await page.locator('#ntBody .shrow', { hasText: '创造模式' }).click();
+    ok((await page.locator('#ntBody .shrow', { hasText: '预设' }).textContent()).includes('创造模式'),
+      '预设选中后回表单显示新预设');
+    // 模型：进列表选 GLM 5.3 Flash（默认档 high），回表单显示名字与档位。
+    await page.locator('#ntBody .shrow', { has: page.locator('.k', { hasText: /^模型$/ }) }).click();
+    await page.locator('#ntBody .shrow', { hasText: 'GLM 5.3 Flash' }).click();
+    ok((await page.locator('#ntBody .shrow', { has: page.locator('.k', { hasText: /^模型$/ }) }).textContent()).includes('GLM 5.3 Flash'),
+      '模型选中后回表单显示模型名');
+
+    // MCP：行状态（已连接/停用/失败）与开关、测试。
+    await page.locator('#ntBody .shrow', { hasText: 'MCP' }).click();
+    const mcpRows = await page.locator('#ntBody .shrow').allTextContents();
+    ok(mcpRows.some((t) => t.includes('github') && t.includes('已连接') && t.includes('12 工具')),
+      'MCP 行显示连接状态与工具数', mcpRows);
+    ok(mcpRows.some((t) => t.includes('local') && t.includes('已停用')), '停用的 MCP 如实显示');
+    ok(mcpRows.some((t) => t.includes('broken') && t.includes('失败') && t.includes('stdio 起不来')),
+      '失败的 MCP 带原因', mcpRows);
+    // 停用 github
+    await page.locator('#ntBody .shrow', { hasText: 'github' }).locator('button', { hasText: '停用' }).click();
+    await page.waitForTimeout(300);
+    let mcpReq = HOST_TASKS.filter((t) => t.kind === 'mcp').pop();
+    ok(mcpReq && mcpReq.action === 'disable' && mcpReq.name === 'github' &&
+       mcpReq.exe === 'DeepSeek Harness.exe', '点停用发 hostTask mcp disable', JSON.stringify(mcpReq));
+    ok((await page.locator('#ntBody .shrow', { hasText: 'github' }).textContent()).includes('已停用'),
+      '停用后行内状态变为停用');
+    // 测试连接
+    await page.locator('#ntBody .shrow', { hasText: 'github' }).locator('button', { hasText: '测试' }).click();
+    await page.waitForTimeout(300);
+    mcpReq = HOST_TASKS.filter((t) => t.kind === 'mcp').pop();
+    ok(mcpReq && mcpReq.action === 'probe' && mcpReq.name === 'github',
+      '点测试发 hostTask mcp probe', JSON.stringify(mcpReq));
+    ok((await page.textContent('#toast')).includes('连通') && (await page.textContent('#toast')).includes('42ms'),
+      '测试结果在 toast 里报连通与耗时', await page.textContent('#toast'));
+    await page.click('#ntBack');
+
+    // 目录浏览：工作区快捷 → 列目录 → 使用这个目录。
+    await page.locator('#ntBody .shrow', { has: page.locator('.k', { hasText: /^目录$/ }) }).click();
+    ok((await page.locator('#ntBody').textContent()).includes('D:/work/other'),
+      '目录页列出工作区快捷项');
+    // 盘符随 catalog 第一屏就有，不用先点「浏览本机目录…」才知道有 D 盘。
+    const firstDriveChips = await page.locator('#ntBody .shchip').allTextContents();
+    ok(firstDriveChips.includes('C:') && firstDriveChips.includes('D:'),
+      '工作区那一屏也直接列出 C: / D: 盘符入口', firstDriveChips);
+    const chooserText0 = await page.locator('#ntBody').textContent();
+    ok(chooserText0.indexOf('磁盘') < chooserText0.indexOf('工作区') &&
+       chooserText0.indexOf('工作区') < chooserText0.indexOf('浏览本机目录'),
+      '目录首屏按 磁盘 → 工作区 → 浏览本机目录 的层级排');
+    const selWs0 = await page.locator('#ntBody .ntwsrow.on').allTextContents();
+    ok(selWs0.length === 1 && selWs0[0].includes('D:/work/demo'),
+      '工作区列表只高亮当前目录（不再给每一行都打勾）', selWs0);
+    const wsChecks = (await page.locator('#ntBody .ntwsrow .fwd').allTextContents()).filter((t) => t.includes('✓'));
+    ok(wsChecks.length === 1, '只有当前工作区带 ✓', wsChecks.join(','));
+    // 已有工作区 = 一步选中：点工作区行主体直接回表单，不再「先进目录页 → 再点
+    // 一次选择这个目录」。想挑子目录走右侧的「浏览 ›」。
+    await page.locator('#ntBody .ntwsrow', { hasText: 'D:/work/other' }).locator('.ntwspick').click();
+    ok(await page.textContent('#ntTitle') === '新建任务', '点已有工作区：一步回新建任务表单');
+    const pickedWs = await page.locator('#ntBody .shrow', { has: page.locator('.k', { hasText: /^目录$/ }) }).textContent();
+    ok(pickedWs.includes('D:/work/other'), '点已有工作区直接成为所选目录', pickedWs);
+    await page.locator('#ntBody .shrow', { has: page.locator('.k', { hasText: /^目录$/ }) }).click();
+    await page.locator('#ntBody .ntwsrow', { hasText: 'D:/work/demo' }).locator('.ntwsgo').click();
+    await page.waitForTimeout(300);
+    ok(await page.textContent('#ntTitle') === '选择目录' &&
+       (await page.locator('#ntBody .ntcrumb').allTextContents()).includes('demo'),
+      '工作区右侧「浏览 ›」仍能进目录页挑子目录');
+    await page.click('#ntBack');
+    await page.waitForTimeout(100);
+    await page.locator('#ntBody .shrow', { hasText: '浏览本机目录' }).click();
+    await page.waitForTimeout(300);
+    const browseReq = HOST_TASKS.filter((t) => t.kind === 'browse').pop();
+    ok(browseReq && browseReq.path === '', '浏览本机目录发 hostTask browse', JSON.stringify(browseReq));
+    ok((await page.locator('#ntFoot .shbtn.primary', { hasText: '选择这个目录' }).count()) === 1 &&
+       await page.locator('#ntFoot .shbtn.primary').isVisible(),
+      '浏览页底部固定有「选择这个目录」确认按钮');
+    ok((await page.locator('#ntBody').textContent()).includes('work') &&
+       !(await page.locator('#ntBody').textContent()).includes('.git'),
+      '目录列表显示子目录、隐藏点目录');
+    // 盘符入口：目录浏览页能看到 C: / D: 两个盘，点 D: 切到 D 盘。
+    const driveChips = await page.locator('#ntBody .shchip').allTextContents();
+    ok(driveChips.includes('C:') && driveChips.includes('D:'),
+      '目录浏览页列出盘符（能切到 D 盘）', driveChips);
+    await page.locator('#ntBody .shchip', { hasText: /^D:$/ }).click();
+    await page.waitForTimeout(300);
+    const dReq = HOST_TASKS.filter((t) => t.kind === 'browse').pop();
+    ok(dReq && /^D:[\\/]?$/.test(dReq.path || ''), '点 D 盘发 browse(D:)', JSON.stringify(dReq));
+    ok((await page.locator('#ntBody').textContent()).includes('githubrepos'),
+      'D 盘里列出目录', await page.locator('#ntBody').textContent());
+    // 层级：面包屑按 根 → 当前 排列；子目录下钻后顶部是面包屑 + 上一级，不再
+    // 把 crumbs 和子目录混在同一个列表里。
+    ok((await page.locator('#ntBody .ntcrumb').allTextContents()).join('/') === 'D:',
+      'D 盘根的面包屑只有 D:', await page.locator('#ntBody .ntcrumb').allTextContents());
+    ok((await page.locator('#ntBody .ntup').count()) === 0, '盘符根没有「上一级」');
+    await page.locator('#ntBody .shrow', { hasText: 'githubrepos' }).click();
+    await page.waitForTimeout(300);
+    const crumbs = await page.locator('#ntBody .ntcrumb').allTextContents();
+    ok(crumbs.join('/') === 'D:/githubrepos', '面包屑按 根→当前 的层级排列', crumbs);
+    ok((await page.locator('#ntBody .ntcrumb.here').textContent()) === 'githubrepos',
+      '当前目录在面包屑末尾高亮');
+    ok((await page.locator('#ntBody .ntup').textContent()).includes('上一级') &&
+       (await page.locator('#ntBody .ntup').textContent()).includes('D:/'),
+      '子目录里有「↑ 上一级」并标出上级路径', await page.locator('#ntBody .ntup').textContent());
+    const browseBeforeUp = HOST_TASKS.filter((t) => t.kind === 'browse').length;
+    await page.locator('#ntBody .ntup').click();
+    await page.waitForTimeout(120);
+    ok((await page.locator('#ntBody .ntcrumb').allTextContents()).join('/') === 'D:',
+      '点「上一级」回到 D 盘根（面包屑同步）');
+    ok(HOST_TASKS.filter((t) => t.kind === 'browse').length === browseBeforeUp,
+      '上一级走已缓存的目录层，不重复请求');
+    await page.locator('#ntBody .shrow', { hasText: 'githubrepos' }).click();
+    await page.waitForTimeout(300);
+    await page.locator('#ntBody .ntcrumb', { hasText: /^D:$/ }).click();
+    await page.waitForTimeout(120);
+    ok((await page.locator('#ntBody .ntcrumb').allTextContents()).join('/') === 'D:',
+      '点面包屑里的祖先目录也能回跳');
+    await page.locator('#ntBody .shrow', { hasText: 'githubrepos' }).click();
+    await page.waitForTimeout(300);
+    // 当前目录可选：底部固定的确认按钮 → 回表单（此时在 D:/githubrepos）。
+    await page.locator('#ntFoot .shbtn.primary', { hasText: '选择这个目录' }).click();
+    ok((await page.locator('#ntBody .shrow', { has: page.locator('.k', { hasText: /^目录$/ }) }).textContent()).includes('D:/githubrepos'),
+      '点「选择这个目录」回表单并更新目录', await page.locator('#ntBody .shrow', { has: page.locator('.k', { hasText: /^目录$/ }) }).textContent());
+
+    // 新建子目录：建完进入新目录，底部仍有「选择这个目录」可以确认（不再建完
+    // 就直接跳回表单，也不会因为新建而丢掉所在层级）。
+    await page.locator('#ntBody .shrow', { has: page.locator('.k', { hasText: /^目录$/ }) }).click();
+    await page.locator('#ntBody .shrow', { hasText: '浏览本机目录' }).click();
+    await page.waitForTimeout(300);
+    await page.locator('#ntBody .shrow', { hasText: 'work' }).click();
+    await page.waitForTimeout(300);
+    await page.locator('#ntBody .shrow', { hasText: '新建子目录' }).click();
+    await page.fill('#ntDirName', '新目录');
+    await page.locator('#ntFoot .shbtn.primary', { hasText: '创建' }).click();
+    await page.waitForTimeout(300);
+    const mkReq = HOST_TASKS.filter((t) => t.kind === 'browse' && t.action === 'mkdir').pop();
+    ok(mkReq && mkReq.parent === 'C:/Users/PC/work' && mkReq.name === '新目录',
+      '新建子目录带父目录与名字', JSON.stringify(mkReq));
+    ok((await page.locator('#ntBody .ntcrumb').allTextContents()).includes('新目录'),
+      '新建子目录后进入新目录（层级继续往下）');
+    ok(await page.locator('#ntFoot .shbtn.primary').isVisible(),
+      '新建子目录后仍可「选择这个目录」确认');
+    await page.locator('#ntFoot .shbtn.primary', { hasText: '选择这个目录' }).click();
+
+    // 技能：先换回工作区目录（技能按目录列），再列技能并勾选。
+    await page.evaluate(() => { ntCwd = 'D:/work/demo'; ntSkillsData = null; ntRender(); });
+    await page.locator('#ntBody .shrow', { hasText: '技能' }).click();
+    await page.waitForTimeout(300);
+    const skReq = HOST_TASKS.filter((t) => t.kind === 'skills').pop();
+    ok(skReq && skReq.cwd === 'D:/work/demo', '列技能带当前目录', JSON.stringify(skReq));
+    const skRows = await page.locator('#ntBody .shrow').allTextContents();
+    ok(skRows.some((t) => t.includes('/agentrmc-pet')), '技能列表显示 /名字', skRows);
+    ok(skRows.some((t) => t.includes('/manual-only') && t.includes('仅手动')),
+      '不可模型调用的技能标「仅手动」', skRows);
+    await page.locator('#ntBody .shrow', { hasText: '/agentrmc-pet' }).click();
+    ok((await page.locator('#ntBody .shrow', { hasText: '/agentrmc-pet' }).textContent()).includes('✓'),
+      '技能勾选打勾');
+    await page.click('#ntBack');
+    ok((await page.locator('#ntBody .shrow', { hasText: '技能' }).textContent()).includes('/agentrmc-pet'),
+      '回表单显示已勾选的技能');
+
+    // 首条消息 + 提交：hostTask create 带目录、预设、模型、/技能名前缀。
+    await page.fill('#ntText', '把首页改成暖色');
+    await page.click('#ntCreate');
+    await page.waitForTimeout(600);
+    const createReq = HOST_TASKS.filter((t) => t.kind === 'create').pop();
+    ok(!!createReq, '提交发 hostTask create', JSON.stringify(HOST_TASKS));
+    ok(createReq && createReq.cwd === 'D:/work/demo' && createReq.agentPreset === 'cordis',
+      'create 带目录与预设', JSON.stringify(createReq));
+    ok(createReq && createReq.workspaceId === 'w1',
+      '所选目录是已有工作区时 create 带 workspaceId（会话挂到工作区，DSH 列表才看得到）',
+      JSON.stringify(createReq));
+    ok(createReq && createReq.model && createReq.model.providerId === 'tr' &&
+       createReq.model.modelId === 'glm-5.3-flash' &&
+       createReq.model.options && createReq.model.options.reasoningLevel === 'high',
+      'create 带所选模型与默认思考档（options.reasoningLevel）',
+      JSON.stringify(createReq && createReq.model));
+    ok(createReq && createReq.text === '/agentrmc-pet 把首页改成暖色',
+      '勾选的技能以 /名字 写在首条消息开头', createReq && createReq.text);
+    ok(await page.locator('#ntSheet').evaluate((el) => el.hidden), '提交成功后关闭面板');
+    ok(await page.locator('#pchat').evaluate((el) => !el.hidden), '提交成功后进入新会话聊天页');
+
+    // —— DSH 聊天输入框：/ 命令与技能菜单、权限档位 ——
+    await page.waitForSelector('#chatTools:not([hidden])');
+    ok(await page.locator('#chatCmdBtn').isVisible(), 'DSH 会话输入框有 / 命令与技能入口');
+    await page.waitForSelector('#chatPermChip:not([hidden])');
+    ok((await page.textContent('#chatPermChip')).includes('标准'), '权限胶囊显示当前档位（标准）');
+    await page.click('#chatCmdBtn');
+    await page.waitForTimeout(400);
+    const slashText = await page.locator('#chatSlashList').textContent();
+    ok(slashText.includes('/compact') && slashText.includes('/agentrmc-pet'),
+       '/ 菜单列出 DSH 命令与当前目录技能', slashText);
+    ok(HOST_TASKS.some((t) => t.kind === 'commands' && t.sessionId === 'session-new-1'),
+       '打开 / 菜单发 hostTask commands（带会话）');
+    await page.locator('#chatSlashList .mprow', { hasText: '/agentrmc-pet' }).click();
+    ok(await page.locator('#chatText').inputValue() === '/agentrmc-pet ',
+       '点技能把 /名字 填进输入框', await page.locator('#chatText').inputValue());
+    await page.fill('#chatText', '/compact');
+    await page.waitForTimeout(200);
+    await page.press('#chatText', 'Enter');
+    await page.waitForTimeout(300);
+    const cmdReq = HOST_TASKS.filter((t) => t.kind === 'command').pop();
+    ok(cmdReq && cmdReq.sessionId === 'session-new-1' && cmdReq.line === '/compact',
+       '斜杠命令 Enter → hostTask command（commands.execute）', JSON.stringify(cmdReq));
+    ok(!(await page.locator('#chatText').inputValue()), '命令执行后输入框清空');
+    ok((await page.textContent('#chatNotice')).includes('已压缩上下文'),
+       '命令结果文本显示在输入框上方', await page.textContent('#chatNotice'));
+    await page.click('#chatPermChip');
+    await page.waitForTimeout(150);
+    const permText = await page.locator('#chatPermList').textContent();
+    ok(permText.includes('标准') && permText.includes('完全访问'), '权限面板列出权限档位');
+    await page.locator('#chatPermList .mprow', { hasText: '完全访问' }).click();
+    await page.waitForTimeout(300);
+    const permReq = HOST_TASKS.filter((t) => t.kind === 'permission' && t.action === 'set').pop();
+    ok(permReq && permReq.sessionId === 'session-new-1' && permReq.preset === 'full',
+       '点权限档位 → hostTask permission set', JSON.stringify(permReq));
+    ok((await page.textContent('#chatPermChip')).includes('完全访问'),
+      '切完权限后胶囊显示新档位');
+
+    // —— @ 上下文引用：文件 / 会话候选 ——
+    ok(await page.locator('#chatAtBtn').isVisible(), 'DSH 会话输入框有 @ 引用入口');
+    await page.click('#chatAtBtn');
+    await page.waitForTimeout(350);
+    const atText = await page.locator('#chatAtList').textContent();
+    ok(atText.includes('src/app.ts') && atText.includes('另一条会话'),
+       '@ 菜单同时列文件与会话候选', atText);
+    const atReq = HOST_TASKS.filter((t) => t.kind === 'mentions').pop();
+    ok(atReq && atReq.sessionId === 'session-new-1' && atReq.query === '',
+       '打开 @ 菜单发 hostTask mentions（带会话）', JSON.stringify(atReq));
+    await page.locator('#chatAtList .mprow', { hasText: 'src/app.ts' }).click();
+    ok(await page.locator('#chatText').inputValue() === '@src/app.ts ',
+       '点文件候选把 @路径 填进输入框', await page.locator('#chatText').inputValue());
+    await page.fill('#chatText', '看下 @app');
+    await page.waitForTimeout(400);
+    const atFilter = await page.locator('#chatAtList').textContent();
+    ok(atFilter.includes('src/app.ts') && !atFilter.includes('指南'),
+       '@ 查询按输入过滤候选', atFilter);
+    await page.press('#chatText', 'Enter');
+    await page.waitForTimeout(150);
+    ok(await page.locator('#chatText').inputValue() === '看下 @src/app.ts ',
+       '回车选中 @ 候选并保留前文', await page.locator('#chatText').inputValue());
+    await page.press('#chatText', 'Enter');
+    await page.waitForTimeout(300);
+    ok(posts.some((p) => p.cmd === 'dispatchSession' && String(p.text || '').includes('@src/app.ts')),
+       '@文件引用随正文派发', JSON.stringify(posts.filter((p) => p.cmd === 'dispatchSession').slice(-1)));
+    await page.fill('#chatText', '@');
+    await page.waitForTimeout(400);
+    ok((await page.locator('#chatAtList').textContent()).includes('另一条会话'), '@ 会话候选带标题');
+    await page.locator('#chatAtList .mprow', { hasText: '另一条会话' }).click();
+    const mentionVal = await page.locator('#chatText').inputValue();
+    ok(mentionVal.includes('[另一条会话](dsh-session:'), '点会话候选填 canonical mention', mentionVal);
+    await page.press('#chatText', 'Enter');
+    await page.waitForTimeout(300);
+    ok(posts.some((p) => p.cmd === 'dispatchSession' && String(p.text || '').includes('dsh-session:')),
+       '@会话引用随正文派发（canonical mention）');
+    // 关掉聊天回到派发页，面板不应再弹。
+    await page.click('#chatBack');
+    await page.waitForTimeout(200);
+
+    // —— 新建任务：侧滑返回（手机系统返回键 / 侧边手势在网页里是 history.back）——
+    await page.evaluate(() => ntOpenSheet());
+    await page.waitForSelector('#ntSheet:not([hidden])');
+    await page.locator('#ntBody .shrow', { hasText: '预设' }).click();
+    ok((await page.textContent('#ntTitle')).includes('选择预设'), '进预设子页');
+    await page.goBack();
+    await page.waitForTimeout(200);
+    ok(!(await page.locator('#ntSheet').evaluate((el) => el.hidden)), '侧滑返回：子页退到表单，面板还在');
+    ok(await page.textContent('#ntTitle') === '新建任务', '侧滑返回后回到表单标题');
+    ok(await page.locator('#pdispatch').evaluate((el) => !el.hidden), '侧滑返回后仍在派发页');
+    await page.goBack();
+    await page.waitForTimeout(200);
+    ok(await page.locator('#ntSheet').evaluate((el) => el.hidden), '表单上再侧滑一次：关闭新建任务面板');
+    ok(await page.locator('#pdispatch').evaluate((el) => !el.hidden), '关闭面板后还在派发页（没退出页面）');
+    ok(await page.evaluate(() => history.state && history.state.v === 'list'), '关面板后历史栈回到 list');
+
+    // 目录浏览：侧滑按层级退：子目录 → 工作区首屏 → 表单 → 关面板。
+    await page.evaluate(() => ntOpenSheet());
+    await page.waitForTimeout(80);
+    await page.locator('#ntBody .shrow', { has: page.locator('.k', { hasText: /^目录$/ }) }).click();
+    await page.locator('#ntBody .shrow', { hasText: '浏览本机目录' }).click();
+    await page.waitForTimeout(300);
+    ok(await page.locator('#ntFoot .shbtn.primary').isVisible(),
+      '侧滑测试：进入目录浏览子页（底部确认按钮可见）');
+    await page.locator('#ntBody .shrow', { hasText: 'work' }).click();
+    await page.waitForTimeout(300);
+    ok((await page.locator('#ntBody').textContent()).includes('上一级'), '下钻一层后出现「上一级」');
+    await page.goBack();
+    await page.waitForTimeout(200);
+    ok(await page.textContent('#ntTitle') === '选择目录', '目录里侧滑：先退到上一级目录，面板还在');
+    ok((await page.locator('#ntBody').textContent()).includes('work'), '侧滑回上一级后仍列出 work');
+    await page.goBack();
+    await page.waitForTimeout(200);
+    const chooserText = await page.locator('#ntBody').textContent();
+    ok(chooserText.includes('浏览本机目录') && chooserText.includes('工作区'),
+      '再侧滑：回到工作区首屏（磁盘 / 工作区 / 浏览本机目录）');
+    await page.goBack();
+    await page.waitForTimeout(200);
+    ok(await page.textContent('#ntTitle') === '新建任务', '工作区首屏再侧滑：回新建任务表单');
+    await page.goBack();
+    await page.waitForTimeout(200);
+    ok(await page.locator('#ntSheet').evaluate((el) => el.hidden), '目录浏览再侧滑一次才关闭面板');
+    ok(await page.evaluate(() => history.state && history.state.v === 'list'), '目录浏览关面板后历史栈回到 list');
+
+    // 「关闭」按钮：面板压的那层历史要一起退掉，下一记返回不该再撞上面板。
+    await page.evaluate(() => ntOpenSheet());
+    await page.waitForTimeout(80);
+    await page.click('#ntClose');
+    await page.waitForTimeout(200);
+    ok(await page.locator('#ntSheet').evaluate((el) => el.hidden), '点关闭按钮关面板');
+    ok(await page.evaluate(() => history.state && history.state.v === 'list'),
+      '点关闭按钮后历史栈回到 list（不留下一个新任务层）');
+    await page.evaluate(() => ntOpenSheet());
+    await page.waitForTimeout(80);
+    await page.locator('#ntBody .shrow', { hasText: '预设' }).click();
+    await page.waitForTimeout(80);
+    await page.click('#ntClose');
+    await page.waitForTimeout(200);
+    ok(await page.locator('#ntSheet').evaluate((el) => el.hidden), '子页点关闭按钮也直接关面板');
+    ok(await page.evaluate(() => history.state && history.state.v === 'list'),
+      '子页点关闭按钮后历史栈回到 list');
+  }
 
   console.log(fails ? `\n${fails} 项失败` : '\n全部通过');
   await ctx.close();

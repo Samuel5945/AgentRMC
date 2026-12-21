@@ -400,9 +400,10 @@ bool LanWebServer::isAllowedAction(const QString &cmd) {
     // tts 会弹 TtsSettingsDialog，readLast 只是让 PC 念最近转写，可以进。
     // 应用页（手机第三个页签）只放「点卡启动」：appVoice / appSystem 两个开关
     // 是电脑端应用页的东西，手机端已不画（用户 2026-11-25 定），不再进白名单；
-    // appAdd / appRemove 会弹添加/移除对话框，也不进。
+    // appAdd / appRemove / appRestore 会弹添加/移除对话框或改应用页列表，也不进。
     return cmd == QStringLiteral("ack") || cmd == QStringLiteral("dispatch") ||
            cmd == QStringLiteral("dispatchSession") ||
+           cmd == QStringLiteral("hostTask") ||
            cmd == QStringLiteral("control") ||
            cmd == QStringLiteral("switchModel") ||
            cmd == QStringLiteral("answer") ||
@@ -2051,9 +2052,21 @@ body.dling #toast{bottom:calc(132px + env(safe-area-inset-bottom))}
    background:transparent;font-size:16px;line-height:1.5;color:var(--text);
    font-family:inherit;padding:10px 4px 0;display:block}
  .cbox textarea::-webkit-scrollbar{width:0;height:0}
- .cbox textarea::placeholder{color:var(--muted2)}
- .cbox textarea:disabled{color:var(--faint)}
- /* 附件条：chip 横排，超出横向滚动（隐藏滚动条，UI 约定）；图片给缩略图。
+  .cbox textarea::placeholder{color:var(--muted2)}
+  .cbox textarea:disabled{color:var(--faint)}
+  /* 输入框上沿的快捷条：权限档位 + / 命令与技能。单行横滑（不露滚动条）。 */
+  .ctools{display:flex;align-items:center;gap:6px;padding:6px 2px 0;
+    overflow-x:auto;scrollbar-width:none}
+  .ctools[hidden]{display:none !important}
+  .ctools::-webkit-scrollbar{width:0;height:0}
+  .ctool{flex:0 0 auto;display:inline-flex;align-items:center;gap:5px;
+    min-height:30px;padding:2px 9px;border-radius:9px;border:1px solid var(--w14);
+    background:var(--w6);color:var(--text-dim);font-family:inherit;font-size:12px;
+    white-space:nowrap}
+  .ctool b{font-weight:600;color:var(--text)}
+  .ctool .caret{font-size:10px;color:var(--muted)}
+  .ctool:active{background:var(--w10)}
+  /* 附件条：chip 横排，超出横向滚动（隐藏滚动条，UI 约定）；图片给缩略图。
     上传中单独一行细进度条 + 文件名，多选时串行一个个传。 */
  .catts{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;
    padding:1px 0 2px}
@@ -2148,8 +2161,10 @@ body.dling #toast{bottom:calc(132px + env(safe-area-inset-bottom))}
    font-size:15px;color:var(--text);text-align:left;font-family:inherit}
  .mprow:last-child{border-bottom:none}
  .mprow .mpico{flex:0 0 auto;color:var(--muted);display:flex;align-items:center}
- .mprow .mpname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;
-   white-space:nowrap}
+  .mprow .mpname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;
+    white-space:nowrap}
+  .mprow .mpname .mpdesc{font-size:11px;line-height:1.55;color:var(--muted2);
+    margin-top:2px;white-space:normal;word-break:break-word;font-weight:400}
  .badge{font-size:11px;color:var(--muted);background:var(--w8);
    border-radius:6px;padding:2px 7px}
  .mprow .check{flex:0 0 auto;color:var(--muted)}
@@ -2300,6 +2315,85 @@ body.dling #toast{bottom:calc(132px + env(safe-area-inset-bottom))}
    text-align:center;line-height:1.3;word-break:break-word;
    display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
    overflow:hidden}
+ /* 新建任务：全屏底部面板（只对 DSH 有目录时出现）。表面用 --panel 实色：
+    美术主题的 card.bg 是半透明，直接当底会透出底下的列表。 */
+ #sessNew{flex:0 0 auto;min-height:44px;padding:0 6px;border:0;
+   background:transparent;color:var(--accent);font-size:12.5px;font-weight:700}
+ #sessNew[hidden]{display:none !important}
+ .sheet{position:fixed;inset:0;z-index:2147482999;
+   background:var(--panel,var(--surface));display:flex;flex-direction:column;
+   overscroll-behavior:contain}
+ .sheet[hidden]{display:none !important}
+ .shbar{flex:0 0 auto;display:flex;align-items:center;gap:8px;
+   padding:calc(env(safe-area-inset-top,0px) + 10px) 14px 8px;
+   border-bottom:1px solid var(--w14)}
+ .shbar b{flex:1;font-size:15px;color:var(--text);font-weight:700;
+   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .shx{flex:0 0 auto;min-height:36px;padding:4px 10px;border:1px solid var(--w18);
+   border-radius:9px;background:var(--w6);color:var(--text-dim);
+   font-family:inherit;font-size:13px}
+ .shx[hidden]{display:none !important}
+ .shbody{flex:1 1 auto;min-height:0;overflow-y:auto;scrollbar-width:none;
+   padding-bottom:12px}
+ .shbody::-webkit-scrollbar{width:0;height:0}
+ .shfoot{flex:0 0 auto;display:flex;gap:10px;align-items:center;
+   padding:10px 14px calc(10px + env(safe-area-inset-bottom));
+   border-top:1px solid var(--w14)}
+ .shnote{padding:8px 14px 0;font-size:11px;line-height:1.6;color:var(--muted2)}
+ .shrow{display:flex;align-items:center;gap:10px;width:100%;min-height:46px;
+   padding:11px 14px;background:none;border:0;border-bottom:1px solid var(--w6);
+   font-family:inherit;font-size:14px;color:var(--text);text-align:left}
+ .shrow:last-child{border-bottom:none}
+ .shrow .k{flex:0 0 auto;font-size:12.5px;color:var(--muted2);min-width:64px}
+ .shrow .v{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;
+   white-space:nowrap}
+ .shrow .v.dim{color:var(--muted2)}
+ .shrow .fwd{flex:0 0 auto;color:var(--muted)}
+ .shrow .chk{flex:0 0 auto;color:var(--accent);font-weight:700}
+ .shrow .stt{flex:0 0 auto;font-size:11px;border-radius:7px;padding:2px 7px;
+   background:var(--w8);color:var(--muted2)}
+ .shrow .stt.on{color:var(--ok)}
+ .shrow .stt.bad{color:var(--warn)}
+ .shrow .sub{font-size:11px;color:var(--muted2);margin-top:2px;
+   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  /* 已有工作区：整行一步选中，右侧「浏览 ›」才进目录页挑子目录。 */
+  .ntwsrow{padding:0 4px 0 0;gap:2px}
+  .ntwsrow.on{background:var(--a26)}
+  .ntwspick{flex:1;min-width:0;display:flex;align-items:center;gap:10px;
+    min-height:46px;padding:11px 6px 11px 14px;border:0;background:none;
+    font-family:inherit;font-size:14px;color:var(--text);text-align:left}
+  .ntwspick:active{background:var(--w6)}
+  .ntwsrow.on .ntwspick .v{color:var(--accent);font-weight:600}
+  .ntwsrow.on .ntwspick .fwd{color:var(--accent)}
+  .ntwsgo{flex:0 0 auto;min-height:44px;padding:0 4px 0 8px;border:0;
+    background:transparent;color:var(--muted2);
+    font-family:inherit;font-size:11.5px;white-space:nowrap}
+  .ntwsgo:active{color:var(--accent)}
+ .shtext{margin:10px 14px 0;padding:10px 12px;min-height:78px;max-height:170px;
+   width:calc(100% - 28px);box-sizing:border-box;border-radius:12px;
+   border:1px solid var(--w14);background:var(--w6);color:var(--text);
+   font-family:inherit;font-size:15px;line-height:1.5;resize:none;outline:none}
+ .shtext:focus{border-color:var(--a64)}
+ .shchips{display:flex;flex-wrap:wrap;gap:6px;padding:10px 14px 0}
+ .shchip{min-height:34px;padding:4px 11px;border-radius:10px;
+   border:1px solid var(--w14);background:var(--w6);color:var(--text-dim);
+   font-family:inherit;font-size:12.5px}
+ .shchip.on{border-color:var(--a64);background:var(--a26);color:var(--accent);
+   font-weight:600}
+ .ntcrumbs{display:flex;align-items:center;gap:2px;padding:10px 10px 0;
+   overflow-x:auto;white-space:nowrap;scrollbar-width:none}
+ .ntcrumbs::-webkit-scrollbar{width:0;height:0}
+ .ntcrumb{border:0;background:none;color:var(--muted2);font-family:inherit;
+   font-size:12.5px;padding:5px 6px;border-radius:7px;flex:0 0 auto;max-width:190px;
+   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .ntcrumb.here{color:var(--text);font-weight:700}
+ .ntcrumb:disabled{opacity:1}
+ .ntsep{color:var(--muted);font-size:11px;flex:0 0 auto}
+ .shbtn{flex:1;min-height:44px;border-radius:11px;border:1px solid var(--w18);
+   background:var(--w6);color:var(--text-dim);font-family:inherit;font-size:14px}
+ .shbtn.primary{background:var(--accent);border-color:transparent;
+   color:var(--on-accent);font-weight:700}
+ .shbtn:disabled{opacity:.5}
  /* 底部页签 */
  #tabbar{flex:0 0 auto;display:flex;border-top:1px solid var(--w14);
    background:linear-gradient(180deg,var(--surface),var(--surface2));
@@ -2354,6 +2448,7 @@ body.dling #toast{bottom:calc(132px + env(safe-area-inset-bottom))}
      <h2 class="dtitle">选会话派任务</h2>
      <p class="dsub" id="dispatchCount">先看上下文，再决定派给谁</p>
     </div>
+    <button id="sessNew" hidden>＋ 新建任务</button>
     <button id="sessRefresh">刷新</button>
    </div>
    <div id="agentChips"></div>
@@ -2386,14 +2481,19 @@ body.dling #toast{bottom:calc(132px + env(safe-area-inset-bottom))}
       <div class="cupbar"><i id="chatUpFill"></i></div>
       <span id="chatUpLabel"></span>
      </div>
+     <div class="ctools" id="chatTools" hidden>
+      <button class="ctool" id="chatPermChip" hidden aria-haspopup="listbox"><span>权限</span><b id="chatPermName">…</b><span class="caret">▾</span></button>
+      <button class="ctool" id="chatCmdBtn" aria-label="打开命令与技能菜单"><b>/</b><span>命令与技能</span></button>
+      <button class="ctool" id="chatAtBtn" aria-label="插入文件或会话引用"><b>@</b><span>文件 / 会话</span></button>
+     </div>
      <textarea id="chatText" rows="1" placeholder="写一句任务，派到这个会话…" enterkeyhint="send"></textarea>
      <div class="crow">
       <button class="modelchip" id="chatModelChip" hidden><b id="chatModelLabel">选择模型</b><span class="lvl" id="chatModelLvl" hidden></span><span class="caret"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
       <button class="cicobtn" id="chatAttach" title="传文件" aria-label="传文件"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.4 11.6 12 20a5 5 0 0 1-7-7l8.5-8.5a3.4 3.4 0 0 1 4.8 4.8L9.7 17.9a1.8 1.8 0 0 1-2.5-2.5l7.8-7.8"/></svg></button>
       <span class="cchars" id="chatChars" hidden></span>
       <button class="csend" id="chatSend" data-label="派发" aria-label="派发" title="派发"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l16-7-6.3 16-2.9-6.4L4 12Z"/></svg></button>
+      </div>
      </div>
-    </div>
     <div class="mpanel" id="chatModelPanel" hidden>
      <button class="mpback" id="chatMpBack">‹ 上一步</button>
      <div class="mplist" id="chatMpList"></div>
@@ -2409,6 +2509,19 @@ body.dling #toast{bottom:calc(132px + env(safe-area-inset-bottom))}
      <div class="mplist" id="chatFileList"></div>
      <div class="mpfoot">点文件名下载到手机</div>
     </div>
+    <div class="mpanel" id="chatSlashPanel" hidden>
+     <div class="fphead"><b>命令与技能</b><span id="chatSlashHint"></span><button class="fpx" id="chatSlashClose" aria-label="关闭">×</button></div>
+     <div class="mplist" id="chatSlashList"></div>
+    </div>
+    <div class="mpanel" id="chatAtPanel" hidden>
+     <div class="fphead"><b>引用上下文</b><span id="chatAtHint"></span><button class="fpx" id="chatAtClose" aria-label="关闭">×</button></div>
+     <div class="mplist" id="chatAtList"></div>
+    </div>
+    <div class="mpanel" id="chatPermPanel" hidden>
+     <div class="fphead"><b>权限档位</b><span></span><button class="fpx" id="chatPermClose" aria-label="关闭">×</button></div>
+     <div class="mplist" id="chatPermList"></div>
+     <div class="mpfoot">对这条会话生效</div>
+    </div>
    </div>
   </div>
  </div>
@@ -2417,6 +2530,15 @@ body.dling #toast{bottom:calc(132px + env(safe-area-inset-bottom))}
   <button class="tab" data-tab="1">派发</button>
   <button class="tab" data-tab="2">应用</button>
  </div>
+</div>
+<div class="sheet" id="ntSheet" hidden>
+ <div class="shbar">
+  <button class="shx" id="ntBack" hidden>‹ 上一步</button>
+  <b id="ntTitle">新建任务</b>
+  <button class="shx" id="ntClose" aria-label="关闭">关闭</button>
+ </div>
+ <div class="shbody" id="ntBody"></div>
+ <div class="shfoot" id="ntFoot" hidden></div>
 </div>
 <div class="imgview" id="imgView" hidden>
  <div class="ivbar">
@@ -3804,9 +3926,8 @@ async function fpLoad(){
 }
 $('chatFiles').onclick=()=>{
  if(fpOpen){fpClose();return;}
+ chatPanelsClose();
  fpOpen=true;
- // 两个上浮面板抢同一块位置：开一个就关另一个。
- mpOpen=false;$('chatModelPanel').hidden=true;
  $('chatFilePanel').hidden=false;
  fpLoad();
 };
@@ -3917,6 +4038,8 @@ function renderChatFrame(){
   :'这个 Agent 暂不支持手机派发，记录只读';
  $('chatText').disabled=!chatCanDispatch;
  $('chatAttach').disabled=!chatCanDispatch;
+ syncPermChip();
+ if(dshChatReady())permEnsure();
  syncModelChip();
  mpRenderPanel();
  if(!chatCanDispatch)
@@ -4100,8 +4223,10 @@ function mpRenderPanel(){
 }
 $('chatModelChip').onclick=()=>{
  if(!mpActive())return;
- mpOpen=!mpOpen;
- if(mpOpen){fpClose();mpRenderPanel();}else $('chatModelPanel').hidden=true;
+ const was=mpOpen;
+ chatPanelsClose();
+ mpOpen=!was;
+ if(mpOpen)mpRenderPanel();else $('chatModelPanel').hidden=true;
 };
 // 会话级切换（DSH）：立刻下发 switchModel，结果走 sendChat 之外的一条路
 //（postResult 直接拿回执，不等 5 秒整窗）。
@@ -4138,6 +4263,293 @@ function pickedModel(){
  if(mpSel.level)model.options={reasoningLevel:mpSel.level};
  return model;
 }
+// ---------- 手机聊天输入框：/ 命令与技能菜单 + 权限档位（DSH） ----------
+// 数据走 hostTask：commands → commands.list(agent)；command → commands.execute；
+// permission → permissionPresets.catalog()/current()/setPreset()。技能仍是
+// skills.list(cwd)，勾选后 /名字 直接写进消息（DSH 的用法）。
+let slashOpen=false,slashCmds=[],slashSkills=[],slashFor='',slashBusy=false,slashErr='',slashLoaded=false,slashPromise=null;
+let permOpen=false,permOpts=[],permCur='',permFor='',permBusy=false,permLoaded=false;
+let atOpen=false,atFiles=[],atSessions=[],atFor='',atBusy=false,atLoaded=false,atErr='',atSeq=0,atTimer=null;
+function dshChatReady(){return chatExe==='DeepSeek Harness.exe'&&chatCanDispatch&&!!chatSid();}
+// 输入框上方的几个上浮面板共用同一块位置：开一个就关掉其它。
+function chatPanelsClose(){
+ mpOpen=false;$('chatModelPanel').hidden=true;
+ if(fpOpen)fpClose();
+ slashOpen=false;$('chatSlashPanel').hidden=true;
+ permOpen=false;$('chatPermPanel').hidden=true;
+ atOpen=false;$('chatAtPanel').hidden=true;
+}
+function atReset(){
+ atOpen=false;atFiles=[];atSessions=[];atFor='';atBusy=false;atLoaded=false;atErr='';atSeq++;
+ if(atTimer){clearTimeout(atTimer);atTimer=null;}
+ const p=$('chatAtPanel');if(p)p.hidden=true;
+}
+function slashReset(){
+ slashOpen=false;slashCmds=[];slashSkills=[];slashFor='';slashBusy=false;slashErr='';slashLoaded=false;slashPromise=null;
+ const p=$('chatSlashPanel');if(p)p.hidden=true;
+}
+function permReset(){
+ permOpen=false;permOpts=[];permCur='';permFor='';permBusy=false;permLoaded=false;
+ const p=$('chatPermPanel');if(p)p.hidden=true;
+}
+function slashCtxKey(){return chatSid()+'|'+chatProjectPath();}
+function slashQuery(){
+ const v=(($('chatText')&&$('chatText').value)||'');
+ if(v.charAt(0)!=='/')return '';
+ const m=/^\/([^\s]*)$/.exec(v);
+ return m?m[1].toLowerCase():'';
+}
+function slashMatches(name,desc,q){
+ if(!q)return true;
+ return (name+' '+(desc||'')).toLowerCase().indexOf(q)>=0;
+}
+function slashItems(){
+ const q=slashQuery();
+ return {
+  q:q,
+  cmds:(slashCmds||[]).filter(c=>slashMatches(c.name,c.description,q)),
+  skills:(slashSkills||[]).filter(s=>s&&s.userInvocable!==false&&slashMatches(s.name,s.description,q)),
+ };
+}
+function slashEnsure(force){
+ if(!dshChatReady())return Promise.resolve();
+ const key=slashCtxKey();
+ if(!force&&slashLoaded&&slashFor===key)return Promise.resolve();
+ if(slashPromise&&slashFor===key)return slashPromise;
+ slashFor=key;slashBusy=true;slashErr='';slashCmds=[];slashSkills=[];slashLoaded=false;
+ if(slashOpen)slashRender();
+ const p=Promise.all([
+  postResult({cmd:'hostTask',exe:'DeepSeek Harness.exe',kind:'commands',sessionId:chatSid()}),
+  postResult({cmd:'hostTask',exe:'DeepSeek Harness.exe',kind:'skills',cwd:chatProjectPath()})
+ ]).then(([cr,sr])=>{
+  if(slashFor!==key)return;
+  slashBusy=false;slashLoaded=true;
+  if(cr.ok&&cr.data&&cr.data.ok!==false)slashCmds=Array.isArray(cr.data.commands)?cr.data.commands:[];
+  else slashErr='列不出斜杠命令（技能仍可用）：'+((cr.data&&cr.data.error)||('HTTP '+cr.status));
+  if(sr.ok&&sr.data&&sr.data.ok!==false)slashSkills=Array.isArray(sr.data.skills)?sr.data.skills:[];
+  if(slashOpen)slashRender();
+ }).catch(e=>{
+  slashBusy=false;slashLoaded=true;slashErr='列不出命令：'+errText(e);
+  if(slashOpen)slashRender();
+ });
+ slashPromise=p;return p;
+}
+function slashHide(){slashOpen=false;$('chatSlashPanel').hidden=true;}
+function slashPick(name){
+ slashHide();
+ cValue('','/'+name+' ');
+ const ta=$('chatText');if(ta){try{ta.focus();}catch(e){}}
+}
+function slashRender(){
+ if(!slashOpen)return;
+ const panel=$('chatSlashPanel'),list=$('chatSlashList'),hint=$('chatSlashHint');
+ if(!panel)return;
+ panel.hidden=false;list.replaceChildren();hint.textContent='';
+ if(slashBusy&&!slashLoaded){
+  const d=document.createElement('div');d.className='dload';d.textContent='正在加载命令…';list.append(d);return;
+ }
+ const S=slashItems();
+ if(slashErr){const n=document.createElement('div');n.className='shnote';n.textContent=slashErr;list.append(n);}
+ const addSec=t=>{const s=document.createElement('div');s.className='fpsec';s.textContent=t;list.append(s);};
+ const addRow=(name,desc,tag,isSkill)=>{
+  const b=document.createElement('button');b.className='mprow';
+  const nm=document.createElement('span');nm.className='mpname';
+  const bt=document.createElement('b');bt.textContent='/'+name;bt.style.fontWeight='600';nm.append(bt);
+  if(tag){const s=document.createElement('span');s.className='badge';s.style.marginLeft='6px';s.textContent=tag;nm.append(s);}
+  if(desc){const d=document.createElement('div');d.className='mpdesc';d.textContent=desc;nm.append(d);}
+  const f=document.createElement('span');f.className='fwd';f.textContent=isSkill?'＋':'›';
+  b.append(nm,f);b.onclick=()=>slashPick(name);list.append(b);
+ };
+ if(S.cmds.length){addSec('命令');S.cmds.forEach(c=>addRow(c.name,c.description+(c.hint?' · '+c.hint:''),'',false));}
+ if(S.skills.length){addSec('技能');S.skills.forEach(s=>addRow(s.name,s.description||s.whenToUse||'',s.modelInvocable===false?'仅手动':'',true));}
+ hint.textContent=slashBusy?'…':String(S.cmds.length+S.skills.length)+' 项';
+ if(!S.cmds.length&&!S.skills.length&&!slashBusy){
+  const e=document.createElement('div');e.className='fempty';
+  e.textContent='没有匹配的命令或技能。输入 /名字 也能直接调用技能。';list.append(e);
+ }
+}
+function slashOnInput(){
+ if(!dshChatReady()){if(slashOpen)slashHide();return;}
+ const v=($('chatText').value||'');
+ if(v.charAt(0)==='/'){
+  if(!slashOpen){chatPanelsClose();slashOpen=true;}
+  slashEnsure();slashRender();
+ }else if(slashOpen)slashHide();
+}
+$('chatCmdBtn').onclick=()=>{
+ if(!dshChatReady())return;
+ const was=slashOpen;chatPanelsClose();slashOpen=!was;
+ if(slashOpen){slashEnsure();slashRender();}else $('chatSlashPanel').hidden=true;
+};
+$('chatSlashClose').onclick=()=>slashHide();
+function syncPermChip(){
+ const on=dshChatReady()&&permLoaded&&permOpts.length>0;
+ $('chatPermChip').hidden=!on;
+ $('chatTools').hidden=!dshChatReady();
+ if(on){
+  const o=permOpts.find(x=>x.value===permCur);
+  $('chatPermName').textContent=o?(o.name||o.value):(permCur||'默认');
+ }
+}
+function permEnsure(force){
+ if(!dshChatReady())return;
+ const key=chatSid();
+ if(!force&&permLoaded&&permFor===key)return;
+ if(permBusy&&permFor===key)return;
+ permFor=key;permBusy=true;permLoaded=false;
+ postResult({cmd:'hostTask',exe:'DeepSeek Harness.exe',kind:'permission',action:'get',sessionId:key})
+ .then(res=>{
+  if(permFor!==key)return;
+  permBusy=false;permLoaded=true;
+  if(res.ok&&res.data&&res.data.ok!==false){
+   permOpts=Array.isArray(res.data.options)?res.data.options:[];
+   permCur=String(res.data.current||'');
+  }else permOpts=[];
+  syncPermChip();
+  if(permOpen)permRender();
+ });
+}
+function permRender(){
+ const panel=$('chatPermPanel'),list=$('chatPermList');
+ if(!permOpen){panel.hidden=true;return;}
+ panel.hidden=false;list.replaceChildren();
+ if(permBusy&&!permLoaded){
+  const d=document.createElement('div');d.className='dload';d.textContent='正在读权限档位…';list.append(d);return;
+ }
+ if(!permOpts.length){
+  const e=document.createElement('div');e.className='fempty';
+  e.textContent='这个 DSH 版本没有可选的权限档位。';list.append(e);return;
+ }
+ permOpts.forEach(o=>{
+  const b=document.createElement('button');b.className='mprow';
+  const nm=document.createElement('span');nm.className='mpname';
+  const bt=document.createElement('b');bt.textContent=o.name||o.value;bt.style.fontWeight='600';nm.append(bt);
+  if(o.description){const d=document.createElement('div');d.className='mpdesc';d.textContent=o.description;nm.append(d);}
+  const ck=document.createElement('span');ck.className='check';ck.textContent=o.value===permCur?'✓':'';
+  b.append(nm,ck);b.onclick=()=>permSet(o.value);list.append(b);
+ });
+}
+async function permSet(value){
+ if(permBusy||!dshChatReady())return;
+ permBusy=true;
+ const res=await postResult({cmd:'hostTask',exe:'DeepSeek Harness.exe',kind:'permission',action:'set',sessionId:chatSid(),preset:value});
+ permBusy=false;permLoaded=true;
+ if(res.ok&&res.data&&res.data.ok!==false){
+  permCur=String(res.data.current||value);
+  if(Array.isArray(res.data.options)&&res.data.options.length)permOpts=res.data.options;
+  permOpen=false;$('chatPermPanel').hidden=true;
+  syncPermChip();
+  const o=permOpts.find(x=>x.value===permCur);
+  cNotice('','权限已切到「'+(o?o.name||o.value:permCur)+'」','good');
+  toast('已切权限');
+ }else{
+  cNotice('','权限没切成：'+((res.data&&res.data.error)||('HTTP '+res.status)),'bad');
+  permRender();
+ }
+}
+$('chatPermChip').onclick=()=>{
+ if(!dshChatReady())return;
+ const was=permOpen;chatPanelsClose();permOpen=!was;
+ if(permOpen){permRender();permEnsure();}else $('chatPermPanel').hidden=true;
+};
+$('chatPermClose').onclick=()=>{permOpen=false;$('chatPermPanel').hidden=true;};
+// ---------- 手机聊天输入框：@ 文件 / 会话上下文引用 ----------
+// 数据走 hostTask kind=mentions：fileReferences.list(agent,query) 给相对路径候选，
+// sessionReferenceResolver.remoteExportCandidates(agent,query) 给带 canonical
+// mention 的会话候选。@[标题](dsh-session:<base64url>) 是 DSH 的规范写法——
+// agent/pre-step 会解析它，并把被引用会话的快照作为上下文挂到这条消息后面。
+function atTrigger(){
+ const v=(($('chatText')&&$('chatText').value)||'');
+ const m=/(^|\s)@([^\s"]*)$/.exec(v);
+ return m?m[2]:null;
+}
+function atMentionForFile(path){
+ const p=String(path||'');
+ return '@'+(/\s/.test(p)?'"'+p+'"':p)+' ';
+}
+function atPick(text){
+ const ta=$('chatText');const v=(ta&&ta.value)||'';
+ const i=v.lastIndexOf('@');
+ const pre=i>=0?v.slice(0,i):v;
+ cValue('',pre+text);
+ atHide();
+ if(ta){try{ta.focus();}catch(e){}}
+}
+function atHide(){atOpen=false;$('chatAtPanel').hidden=true;}
+function atEnsure(query){
+ if(!dshChatReady())return;
+ const seq=++atSeq;
+ atBusy=true;atErr='';
+ if(atOpen)atRender();
+ postResult({cmd:'hostTask',exe:'DeepSeek Harness.exe',kind:'mentions',sessionId:chatSid(),query:query||''})
+ .then(res=>{
+  if(seq!==atSeq)return;
+  atBusy=false;atLoaded=true;
+  if(res.ok&&res.data&&res.data.ok!==false){
+   atFiles=Array.isArray(res.data.files)?res.data.files:[];
+   atSessions=Array.isArray(res.data.sessions)?res.data.sessions:[];
+  }else{
+   atFiles=[];atSessions=[];
+   atErr='列不出引用候选：'+((res.data&&res.data.error)||('HTTP '+res.status));
+  }
+  if(atOpen)atRender();
+ });
+}
+let atDebounce=null;
+function atOnInput(){
+ if(!dshChatReady()){if(atOpen)atHide();return;}
+ const q=atTrigger();
+ if(q===null){if(atOpen)atHide();return;}
+ if(!atOpen){chatPanelsClose();atOpen=true;}
+ atBusy=true;atRender();
+ if(atDebounce)clearTimeout(atDebounce);
+ atDebounce=setTimeout(()=>{atDebounce=null;atEnsure(atTrigger()||'');},140);
+}
+function atRender(){
+ if(!atOpen)return;
+ const panel=$('chatAtPanel'),list=$('chatAtList'),hint=$('chatAtHint');
+ if(!panel)return;
+ panel.hidden=false;list.replaceChildren();hint.textContent=atBusy?'…':'';
+ if(atBusy&&!atFiles.length&&!atSessions.length){
+  const d=document.createElement('div');d.className='dload';d.textContent='正在找文件与会话…';list.append(d);return;
+ }
+ if(atErr){const n=document.createElement('div');n.className='shnote';n.textContent=atErr;list.append(n);}
+ const addSec=t=>{const s=document.createElement('div');s.className='fpsec';s.textContent=t;list.append(s);};
+ if(atFiles.length){
+  addSec('文件');
+  atFiles.slice(0,30).forEach(f=>{
+   const b=document.createElement('button');b.className='mprow';b.dataset.path=f.path;
+   const nm=document.createElement('span');nm.className='mpname';
+   const bt=document.createElement('b');bt.textContent=(f.kind==='directory'?'📁 ':'')+f.path;
+   bt.style.fontWeight='600';bt.style.fontSize='13px';nm.append(bt);
+   b.append(nm);b.onclick=()=>atPick(atMentionForFile(f.path));list.append(b);
+  });
+ }
+ if(atSessions.length){
+  addSec('会话');
+  atSessions.slice(0,20).forEach(s=>{
+   const b=document.createElement('button');b.className='mprow';b.dataset.session=s.sessionId;
+   const nm=document.createElement('span');nm.className='mpname';
+   const bt=document.createElement('b');bt.textContent='@'+(s.title||s.label||s.sessionId);
+   bt.style.fontWeight='600';nm.append(bt);
+   if(s.cwd){const d=document.createElement('div');d.className='mpdesc';d.textContent=s.cwd;nm.append(d);}
+   b.append(nm);
+   b.onclick=()=>atPick(s.mention?s.mention+' ':'@'+(s.title||s.label||'')+' ');
+   list.append(b);
+  });
+ }
+ if(!atFiles.length&&!atSessions.length&&!atBusy){
+  const e=document.createElement('div');e.className='fempty';
+  e.textContent='没有匹配的文件或会话。也可以直接输入 @相对路径 引用文件。';list.append(e);
+ }
+ hint.textContent=atBusy?'…':(atFiles.length+atSessions.length)+' 项';
+}
+$('chatAtBtn').onclick=()=>{
+ if(!dshChatReady())return;
+ const was=atOpen;chatPanelsClose();atOpen=!was;
+ if(atOpen){atRender();atEnsure('');}else $('chatAtPanel').hidden=true;
+};
+$('chatAtClose').onclick=()=>atHide();
 function mergeChatPage(p,mode){
  chatTotal=p.total||0; chatModel=p.model||chatModel; chatLive=p.live||null;
  // 会话的项目根以服务端为准：产物清单（messages[].files）就是按它解析的，链接、
@@ -4197,22 +4609,37 @@ async function fetchTranscript(offset,mode){
 // 视图栈：手机的系统返回键/侧边手势在网页里就是 history.back()。单页应用
 // 不压栈的话，它会直接把页面退掉回到浏览器主页（2026-11-19 用户反馈）。
 // 这里只给「列表 → 会话聊天」压一层，返回键就变成「回到上一级」。
-const VIEW_LIST='list', VIEW_CHAT='chat';
+const VIEW_LIST='list', VIEW_CHAT='chat', VIEW_NEWTASK='newtask';
 try{history.replaceState({v:VIEW_LIST},'');}catch(_){}
 function pushChatView(){
  try{
   if(!(history.state&&history.state.v===VIEW_CHAT))history.pushState({v:VIEW_CHAT},'');
  }catch(_){}
 }
+function pushNewTaskView(){
+ try{
+  if(history.state&&history.state.v===VIEW_NEWTASK)history.replaceState({v:VIEW_NEWTASK},'');
+  else history.pushState({v:VIEW_NEWTASK},'');
+ }catch(_){}
+}
 window.addEventListener('popstate',e=>{
  const v=(e.state&&e.state.v)||VIEW_LIST;
+ // 新建任务面板：手机系统返回键 / 侧边返回手势会走到这里。栈里只压一层
+ // （面板打开时压的 VIEW_NEWTASK）；在子页（预设 / 目录 / MCP…）返回时
+ // 先按「上一步」退一级再重新压一层，才能连续侧滑一级级退，最后才关面板；
+ // 不压栈会直接退出页面（2026-12-21 用户：新建任务没做侧滑返回适配）。
+ if(ntOpen){
+  if(ntView!=='form'){ntGoBack();pushNewTaskView();return;}
+  ntCloseSheet();
+  return;
+ }
  // 栈已经回到 list，这里只负责关掉聊天页——**不要**再调 history.back()，
  // 否则会连退两级直接离开页面。
  if(v!==VIEW_CHAT&&chatId)closeChat();
 });
 function startChat(kind,id,meta){
  chatKind=kind;chatId=id;chatMsgs=[];chatIds=new Set();chatLoading=false;chatMeta={};chatLive=null;
- mpResetState();
+ mpResetState();slashReset();permReset();atReset();
  chatExe=meta&&meta.exe||'';chatSession=meta&&meta.session||'';
  chatProject=meta&&meta.project||'';chatAgentName=meta&&meta.agentName||'';
  chatCanDispatch=meta&&meta.canDispatch!==false;
@@ -4231,7 +4658,11 @@ function closeChat(){
  attClear('');fpClose();
  chatKind='work';chatExe='';chatSession='';chatProject='';chatAgentName='';
  chatCanDispatch=true;
+ slashReset();permReset();atReset();
  render();
+ // 回来时顺手续一次会话目录：新建任务建的会话可能在进聊天页之后才落盘，
+ // 别让派发页一直拿着进聊天前的那份旧列表。
+ loadSessions(true);
 }
 async function sendChat(){
  const typed=$('chatText').value.trim();
@@ -4250,6 +4681,32 @@ async function sendChat(){
   return;
  }
  if(!t)return;
+ // DSH 的斜杠命令：只有 commands.list 里有的才走 commands.execute（/compact 这类
+ // 不能当正文发给模型）；/技能名 不在命令表里，仍按原路写进消息。
+ const cmdMatch=/^\/([^\s]+)(?:\s|$)/.exec(typed);
+ if(cmdMatch&&chatKind==='session'&&chatExe==='DeepSeek Harness.exe'&&chatCanDispatch){
+  if(!(slashLoaded&&slashFor===slashCtxKey()))await slashEnsure();
+  if((slashCmds||[]).some(c=>c.name===cmdMatch[1])){
+   cBusy('');
+   cNotice('','正在执行 /'+cmdMatch[1]+'…');
+   const res=await postResult({cmd:'hostTask',exe:'DeepSeek Harness.exe',kind:'command',
+    sessionId:chatSid(),line:typed});
+   cIdle('');
+   const d=res.data||{};
+   if(res.ok&&d.ok!==false&&d.executed!==false){
+    const bad=d.resultKind==='error';
+    cValue('','');attClear('');slashHide();atHide();
+    cNotice('',(d.text||(bad?'/'+cmdMatch[1]+' 执行失败':'已执行 /'+cmdMatch[1])),bad?'bad':'good');
+    toast(bad?'命令失败':'已执行 /'+cmdMatch[1]);
+    load();fetchTranscript(0,'append');
+   }else if(res.ok&&d.executed===false){
+    cNotice('','这个 DSH 里没有 /'+cmdMatch[1]+' 这个命令（列表可能过期，刷新后再试）','bad');
+   }else{
+    cNotice('','命令没执行：'+(d.error||('HTTP '+res.status)),'bad');
+   }
+   return;
+  }
+ }
  if(cRunning()){
   cBusy('');
   const res=await postResult({cmd:'control',action:'steer',
@@ -4283,7 +4740,7 @@ async function sendChat(){
   return;
  }
  cIdle('');
- cValue('','');attClear('');
+ cValue('','');attClear('');slashHide();atHide();
  // 派发成功：模型选择是一次性的，关掉面板并重置，下一发默认回「会话当前」。
  mpOpen=false;$('chatModelPanel').hidden=true;mpResetState();
  cNotice('',chatKind==='session'
@@ -4308,8 +4765,29 @@ $('chatFile').onchange=()=>{
 $('chatText').addEventListener('keydown',e=>{
  // 手机软键盘 enterkeyhint=send：Enter 直接发送；组合输入（拼音）中不发送。
  if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){
+  // @ 菜单开着且有候选：回车选第一条（把 @路径 / 会话 mention 写进消息），
+  // 选完菜单收起，再按一次回车才是发送。
+  if(atOpen){
+   const f=atFiles[0],s=atSessions[0];
+   if(f||s){e.preventDefault();
+    if(f)atPick(atMentionForFile(f.path));else atPick((s.mention||'')+' ');return;}
+  }
+  // / 菜单开着：半截命令（没精确命中命令名）时回车选第一条；打全命令或带参数
+  // （/compact、/compact 保留重点）则照常发送执行。
+  if(slashOpen&&dshChatReady()){
+   const m=/^\/([^\s]*)$/.exec($('chatText').value||'');
+   if(m){
+    const q=m[1].toLowerCase();
+    const exact=q&&(slashCmds||[]).some(c=>c.name.toLowerCase()===q);
+    if(!exact){
+     const S=slashItems();
+     const first=S.cmds.length?S.cmds[0].name:(S.skills.length?S.skills[0].name:null);
+     if(first){e.preventDefault();slashPick(first);return;}
+    }
+   }
+  }
   e.preventDefault();sendChat();}});
-$('chatText').addEventListener('input',()=>cSync(''));
+$('chatText').addEventListener('input',()=>{cSync('');slashOnInput();atOnInput();});
 $('chatNew').onclick=()=>{const l=$('chatList');l.scrollTop=l.scrollHeight;
  chatAtBottom=true;$('chatNew').hidden=true;};
 $('chatList').addEventListener('scroll',()=>{
@@ -4582,6 +5060,7 @@ function renderDispatch(){
    box.append(h,p);list.append(box);
   }
   $('dispatchCount').textContent='先看上下文，再决定派给谁';
+  syncNewTaskBtn();
   return;
  }
  const agents=CATALOG.agents||[];
@@ -4589,6 +5068,7 @@ function renderDispatch(){
   $('agentChips').replaceChildren();
   $('sessList').hidden=true;$('sessEmpty').hidden=false;
   $('dispatchCount').textContent='没有找到最近的 Agent 会话';
+  syncNewTaskBtn();
   return;
  }
  if(!agents.some(a=>a.exe===selectedExe))selectedExe=agents[0].exe;
@@ -4603,7 +5083,7 @@ function renderDispatch(){
  list.replaceChildren();list.hidden=false;$('sessEmpty').hidden=true;
  if(!rows.length){
   $('dispatchCount').textContent=agent.name+' · 暂无会话';
-  list.hidden=true;$('sessEmpty').hidden=false;return;
+  list.hidden=true;$('sessEmpty').hidden=false;syncNewTaskBtn();return;
  }
 const groups=new Map();
 const unclassified=[];
@@ -4702,6 +5182,628 @@ const MULTI={on:false,sel:new Set()};
 // 已点「标为已处理」的 id → 时间戳。乐观更新：先把卡片收走，等下一轮 state 追认；
 // 追认不到（请求失败）5 秒后放回来。
 const ACKED=new Map();
+
+// ---------- 新建任务（DSH，2026-12-20；参考 dsh-go 做法）----------
+// 目录 / 预设 / MCP / 技能清单来自插件推的 STATE.dispatch.dshTask（hostTaskCatalog）：
+//   - 目录：宿主的目录选择器（hostTask kind=browse）逐级浏览 + 工作区快捷项；
+//   - 预设：catalog.presets（创建时带给 sessionController.create）；
+//   - MCP：主机级开关（hostTask kind=mcp action=enable|disable/probe）——开关对
+//     DSH 里所有会话生效，不是只对这条新会话；
+//   - 技能：按所选目录列（hostTask kind=skills cwd），勾选的会以 `/名字` 前缀
+//     写进首条消息——DSH 的用法就是把技能名写在消息里（没有单独的启停）。
+// 提交走 hostTask kind=create：插件在进程内建会话（不碰 DSH 窗口和前台焦点），
+// 可选切模型、发首条消息。回执到了刷新会话列表。
+let ntOpen=false,ntView='form',ntBusy=false;
+let ntCwd='',ntPreset='',ntSkills=[],ntModel=null;
+let ntBrowsePath='',ntBrowseData=null,ntBrowseLoading=false,ntDrives=[];
+let ntBrowseStack=[];  // 浏览过的目录层：[{path,data,loading}]，最后一个是当前
+let ntSkillsData=null,ntSkillsLoading=false,ntSkillsErr='';
+let ntMcpLocal={};   // 开关后的本地覆盖（catalog 重推前先反映出来）
+function ntCat(){
+ const d=(STATE||{}).dispatch||{};
+ return d.dshTask||{};
+}
+function ntCaps(){return ntCat().capabilities||{};}
+// 盘符根：目录清单（catalog.drives）随 state 推来，一进「目录」第一屏就能切盘；
+// 已经 browse 过的话，listing.drives 是更新鲜的读数。
+function ntDriveList(){
+ const c=(ntCat().drives||[]).filter(Boolean);
+ if(c.length)return c;
+ return (ntDrives||[]).filter(Boolean);
+}
+function ntAgentExe(){
+ // 派发页当前选中的宿主；新建任务只对 DSH 开放。
+ return selectedExe||'';
+}
+function syncNewTaskBtn(){
+ const b=$('sessNew');if(!b)return;
+ const c=ntCat();
+ const on=ntAgentExe()==='DeepSeek Harness.exe'&&!!(c.capabilities&&c.capabilities.create);
+ b.hidden=!on;
+}
+function ntCloseSheet(){
+ ntOpen=false;ntView='form';ntBusy=false;
+ $('ntSheet').hidden=true;
+}
+// 「关闭」：面板自己压的那层历史也要一起退掉，否则下一记返回键会先撞上它。
+function ntDismiss(){
+ ntCloseSheet();
+ if(history.state&&history.state.v===VIEW_NEWTASK){
+  try{history.back();}catch(_){}
+ }
+}
+function ntOpenSheet(){
+ const c=ntCat();
+ if(!c.capabilities||!c.capabilities.create){
+  toast('DSH 插件没推来新建任务目录（确认插件是新版、DSH 开着）');return;
+ }
+ ntOpen=true;ntView='form';ntBusy=false;
+  ntSkills=[];ntModel=null;ntMcpLocal={};ntSkillsData=null;ntSkillsErr='';ntDraft='';
+  ntDrives=(c.drives||[]).filter(Boolean);
+  ntBrowseStack=[];ntBrowseData=null;ntBrowseLoading=false;ntBrowsePath='';
+ const presets=c.presets||[];
+ let defPreset='';
+ for(const p of presets){if(p.isDefault){defPreset=p.id;break;}}
+ if(!defPreset&&presets.length)defPreset=presets[0].id;
+ ntPreset=defPreset||'';
+ const ws=c.workspaces||[];
+ ntCwd=ntCwd&&ws.some(w=>w.path===ntCwd)?ntCwd:(ws.length?ws[0].path:'');
+  $('ntSheet').hidden=false;
+  pushNewTaskView();
+  ntRender();
+}
+function ntPresetName(id){
+ for(const p of (ntCat().presets||[])){if(p.id===id)return p.name||p.id;}
+ return id||'默认';
+}
+function ntRender(){
+ if(!ntOpen)return;
+ const body=$('ntBody'),foot=$('ntFoot'),title=$('ntTitle'),back=$('ntBack');
+ body.replaceChildren();foot.replaceChildren();
+ foot.hidden=true;
+ const view=ntView;
+ const presetRow=v=>{
+  const r=document.createElement('button');r.className='shrow';
+  const k=document.createElement('span');k.className='k';k.textContent='预设';
+  const val=document.createElement('span');val.className='v'+(v?'':' dim');
+  val.textContent=v||'默认';
+  const f=document.createElement('span');f.className='fwd';f.textContent='›';
+  r.append(k,val,f);
+  return r;
+ };
+ const note=text=>{const n=document.createElement('div');n.className='shnote';n.textContent=text;body.append(n);};
+ if(view==='form'){
+  title.textContent='新建任务';
+  back.hidden=true;
+  // 目录
+  const rDir=document.createElement('button');rDir.className='shrow';
+  const k1=document.createElement('span');k1.className='k';k1.textContent='目录';
+  const v1=document.createElement('span');v1.className='v'+(ntCwd?'':' dim');
+  v1.textContent=ntCwd||'选择工作目录';
+  if(ntCwd){v1.title=ntCwd;v1.style.whiteSpace='normal';v1.style.wordBreak='break-all';}
+  const f1=document.createElement('span');f1.className='fwd';f1.textContent='›';
+  rDir.append(k1,v1,f1);
+  rDir.onclick=()=>{ntBrowseStack=[];ntView='browse';ntBrowsePath=ntCwd;ntBrowseData=null;
+   ntBrowseLoading=false;ntRender();};
+  body.append(rDir);
+  // 预设（有预设清单才显示）
+  if((ntCat().presets||[]).length){
+   const rPre=presetRow(ntPresetName(ntPreset));
+   rPre.onclick=()=>{ntView='preset';ntRender();};
+   body.append(rPre);
+  }
+  // 模型（有 DSH 模型目录才显示）
+  if((((STATE||{}).dispatch||{}).dshModels||[]).length){
+   const rM=document.createElement('button');rM.className='shrow';
+   const k=document.createElement('span');k.className='k';k.textContent='模型';
+   const val=document.createElement('span');val.className='v'+(ntModel?'':' dim');
+   val.textContent=ntModel?(ntModelName(ntModel)+(ntModel.level?' · '+(MP_LVL_LABELS[ntModel.level]||ntModel.level):'')):'会话默认';
+   const f=document.createElement('span');f.className='fwd';f.textContent='›';
+   rM.append(k,val,f);
+   rM.onclick=()=>{ntView='model';ntRender();};
+   body.append(rM);
+  }
+  // MCP
+  if(ntCaps().mcpToggle){
+   const list=ntCat().mcp||[];
+   const rMcp=document.createElement('button');rMcp.className='shrow';
+   const k=document.createElement('span');k.className='k';k.textContent='MCP';
+   const val=document.createElement('span');val.className='v';
+   const on=list.filter(s=>ntMcpState(s)!=='disabled').length;
+   val.textContent=list.length?('已开 '+on+' / 共 '+list.length+' · 主机级'):'没有配置 MCP';
+   const f=document.createElement('span');f.className='fwd';f.textContent='›';
+   rMcp.append(k,val,f);
+   rMcp.onclick=()=>{ntView='mcp';ntRender();};
+   body.append(rMcp);
+  }
+  // 技能
+  if(ntCaps().skills){
+   const rSk=document.createElement('button');rSk.className='shrow';
+   const k=document.createElement('span');k.className='k';k.textContent='技能';
+   const val=document.createElement('span');val.className='v'+(ntSkills.length?'':' dim');
+   val.textContent=ntSkills.length?ntSkills.map(n=>'/'+n).join(' '):'按目录列，可勾选（写进首条消息）';
+   const f=document.createElement('span');f.className='fwd';f.textContent='›';
+   rSk.append(k,val,f);
+   rSk.onclick=()=>{
+    if(!ntCwd){toast('先选目录，再列技能');return;}
+    ntView='skills';ntRender();
+    if(!ntSkillsData)ntLoadSkills();
+   };
+   body.append(rSk);
+  }
+  // 首条消息
+  const ta=document.createElement('textarea');ta.className='shtext';
+  ta.id='ntText';ta.placeholder='写一句任务…（可以留空：只建会话）';
+  ta.value=ntDraft;
+  ta.oninput=()=>{ntDraft=ta.value;ntSyncSubmit();};
+  body.append(ta);
+  if(ntSkills.length)note('勾选的技能会以 /名字 写在首条消息开头。');
+  // 底部按钮
+  const bGo=document.createElement('button');bGo.className='shbtn primary';bGo.id='ntCreate';
+  bGo.textContent=ntBusy?'正在新建…':'新建任务';
+  bGo.disabled=ntBusy||!ntCwd;
+  bGo.onclick=()=>ntSubmit();
+  foot.append(bGo);foot.hidden=false;
+ }else if(view==='preset'){
+  title.textContent='选择预设；未开始跑之前可换';back.hidden=false;
+  const cur=ntCat().presets||[];
+  cur.forEach(p=>{
+   const r=document.createElement('button');r.className='shrow';
+   const k=document.createElement('span');k.className='k';k.textContent=p.isDefault?'默认':'';
+   const v=document.createElement('span');v.className='v';
+   v.textContent=p.name||p.id;
+   if(p.description){const sub=document.createElement('div');sub.className='sub';sub.textContent=p.description;v.append(sub);}
+   const ck=document.createElement('span');ck.className='chk';ck.textContent=p.id===ntPreset?'✓':'';
+   r.append(k,v,ck);
+   r.onclick=()=>{ntPreset=p.id;ntView='form';ntRender();};
+   body.append(r);
+  });
+ }else if(view==='model'){
+  title.textContent='模型（可留空跟随会话默认）';back.hidden=false;
+  const no=document.createElement('button');no.className='shrow';
+  const nv=document.createElement('span');nv.className='v';nv.textContent='不指定';
+  const nc=document.createElement('span');nc.className='chk';nc.textContent=ntModel?'':'✓';
+  no.append(nv,nc);no.onclick=()=>{ntModel=null;ntView='form';ntRender();};body.append(no);
+  const models=((STATE||{}).dispatch||{}).dshModels||[];
+  for(const prov of models){
+   const sec=document.createElement('div');sec.className='mpsec';sec.textContent=prov.name||prov.providerId;
+   body.append(sec);
+   for(const mid of (prov.models||[])){
+    const d=(prov.details||{})[mid]||{};
+    const r=document.createElement('button');r.className='shrow';
+    const v=document.createElement('span');v.className='v';v.textContent=d.name||mid;
+    const on=ntModel&&ntModel.providerId===prov.providerId&&ntModel.modelId===mid;
+    const ck=document.createElement('span');ck.className='chk';ck.textContent=on?'✓':'';
+    r.append(v,ck);
+    r.onclick=()=>{
+     // 档位随模型重算：不同模型公布的强度值域不一样；没选过档时用该模型
+     // 公布的默认档（与聊天页模型面板同一口径）。
+     const efforts=((d.efforts)||[]).map(e=>e.id);
+     const prev=ntModel&&ntModel.providerId===prov.providerId?ntModel.level:'';
+     let level='';
+     if(prev&&efforts.indexOf(prev)>=0)level=prev;
+     else if(d.defaultEffort&&efforts.indexOf(d.defaultEffort)>=0)level=d.defaultEffort;
+     ntModel={providerId:prov.providerId,modelId:mid,level:level};
+     ntView='form';ntRender();
+    };
+    body.append(r);
+   }
+  }
+  if(ntModel){
+   const efforts=(ntModelEfforts());
+   if(efforts.length){
+    const sec=document.createElement('div');sec.className='mpsec';sec.textContent='思考强度';
+    body.append(sec);
+    const chips=document.createElement('div');chips.className='shchips';
+    const mk=(label,val,on)=>{const b=document.createElement('button');b.className='shchip'+(on?' on':'');
+     b.textContent=label;b.onclick=()=>{ntModel.level=val;ntRender();};chips.append(b);};
+    mk('默认','',!ntModel.level);
+    efforts.forEach(e=>mk(e.name||e.id,e.id,ntModel.level===e.id));
+    body.append(chips);
+   }
+  }
+ }else if(view==='mcp'){
+  title.textContent='MCP 服务器（主机级：开关对所有会话生效）';back.hidden=false;
+  const list=ntCat().mcp||[];
+  if(!list.length){const e=document.createElement('div');e.className='dempty';
+   const p=document.createElement('p');p.textContent='这个 DSH 里没有配置 MCP 服务器。';e.append(p);body.append(e);}
+  list.forEach(s=>{
+   const state=ntMcpState(s);
+   const r=document.createElement('div');r.className='shrow';
+   const left=document.createElement('div');left.style.flex='1';left.style.minWidth='0';
+   const nm=document.createElement('div');nm.className='v';nm.textContent=s.name;
+   const sub=document.createElement('div');sub.className='sub';
+   const stt=document.createElement('span');stt.className='stt'+(state==='connected'?' on':(state==='failed'?' bad':''));
+   stt.textContent=state==='connected'?('已连接'+(s.toolCount?' · '+s.toolCount+' 工具':'')):
+    (state==='disabled'?'已停用':(state==='failed'?'失败'+(s.error?'：'+s.error:''):state));
+   sub.append(stt);
+   left.append(nm,sub);r.append(left);
+   if(ntCaps().mcpToggle&&s.toggleable!==false){
+    const tg=document.createElement('button');tg.className='shx';
+    tg.textContent=state==='disabled'?'开启':'停用';
+    tg.onclick=()=>ntMcpAction(s.name,state==='disabled'?'enable':'disable',tg);
+    r.append(tg);
+   }
+   if(ntCaps().mcpProbe){
+    const pr=document.createElement('button');pr.className='shx';pr.textContent='测试';
+    pr.onclick=()=>ntMcpProbe(s.name,pr);
+    r.append(pr);
+   }
+   body.append(r);
+  });
+  note('MCP 服务器是 DSH 全局配置的；「测试」会连一次并报工具数，「停用/开启」立即生效。');
+ }else if(view==='skills'){
+  title.textContent='技能（按目录列；勾选的写进首条消息）';back.hidden=false;
+  if(ntSkillsLoading){
+   const d=document.createElement('div');d.className='dload';d.textContent='正在列技能…';body.append(d);
+  }else if(ntSkillsErr){
+   const e=document.createElement('div');e.className='dempty';
+   const h=document.createElement('h3');h.textContent='列不出技能';
+   const p=document.createElement('p');p.textContent=ntSkillsErr;e.append(h,p);body.append(e);
+  }else{
+   const list=(ntSkillsData&&ntSkillsData.skills||[]).filter(s=>s.userInvocable!==false);
+   if(!list.length){const e=document.createElement('div');e.className='dempty';
+    const p=document.createElement('p');p.textContent='这个目录下没有可用技能。';e.append(p);body.append(e);}
+   list.forEach(s=>{
+    const r=document.createElement('button');r.className='shrow';
+    const v=document.createElement('span');v.className='v';v.textContent='/'+s.name;
+    if(s.modelInvocable===false){const b=document.createElement('span');b.className='stt';b.textContent='仅手动';v.append(' ',b);}
+    if(s.description){const sub=document.createElement('div');sub.className='sub';sub.textContent=s.description;v.append(sub);}
+    const ck=document.createElement('span');ck.className='chk';ck.textContent=ntSkills.indexOf(s.name)>=0?'✓':'';
+    r.append(v,ck);
+    r.onclick=()=>{
+     const i=ntSkills.indexOf(s.name);
+     if(i>=0)ntSkills.splice(i,1);else ntSkills.push(s.name);
+     ntRender();
+    };
+    body.append(r);
+   });
+  }
+ }else if(view==='browse'){
+  title.textContent='选择目录';back.hidden=false;
+  ntRenderBrowse();
+ }else if(view==='newdir'){
+  title.textContent='新建子目录';back.hidden=false;
+  ntRenderNewDir();
+ }
+}
+function ntMcpState(s){
+ if(Object.prototype.hasOwnProperty.call(ntMcpLocal,s.name)){
+  const local=ntMcpLocal[s.name];
+  // 目录重推后以真实状态为准（本地只是过渡态）。
+  if(local!==s.state&&s.state!=='disabled'&&!(local==='disabled'&&s.state==='disabled')){
+   if(local==='connecting'&&s.state!=='disabled'){delete ntMcpLocal[s.name];return s.state||'';}
+   if(!(local==='disabled'&&s.state!=='disabled')){delete ntMcpLocal[s.name];return s.state||'';}
+  }
+  return local;
+ }
+ return s.state||'';
+}
+function ntMcpAction(name,action,btn){
+ if(ntBusy)return;
+ ntBusy=true;if(btn){btn.disabled=true;btn.textContent='…';}
+ postResult({cmd:'hostTask',exe:'DeepSeek Harness.exe',kind:'mcp',action:action,name:name})
+ .then(res=>{
+  ntBusy=false;
+  if(res.ok&&res.data&&res.data.ok!==false){
+   ntMcpLocal[name]=action==='enable'?'connecting':'disabled';
+   toast(name+(action==='enable'?' 已开启，连接中…':' 已停用'));
+   load();
+  }else{
+   toast('没改成：'+((res.data&&res.data.error)||('HTTP '+res.status)),2600);
+  }
+  if(ntOpen)ntRender();
+ });
+}
+function ntMcpProbe(name,btn){
+ if(ntBusy)return;
+ ntBusy=true;if(btn){btn.disabled=true;btn.textContent='…';}
+ postResult({cmd:'hostTask',exe:'DeepSeek Harness.exe',kind:'mcp',action:'probe',name:name})
+ .then(res=>{
+  ntBusy=false;
+  if(res.ok&&res.data&&res.data.ok!==false){
+   const p=res.data.probe||{};
+   toast(name+(p.ok?' 连通 · '+Math.round(p.durationMs||0)+'ms · '+((p.toolNames||[]).length)+' 个工具':' 不通：'+(p.message||'无响应')),3000);
+  }else{
+   toast(name+' 测试失败：'+((res.data&&res.data.error)||('HTTP '+res.status)),3000);
+  }
+  if(ntOpen)ntRender();
+ });
+}
+function ntLoadSkills(){
+ ntSkillsLoading=true;ntSkillsErr='';ntSkillsData=null;
+ postResult({cmd:'hostTask',exe:'DeepSeek Harness.exe',kind:'skills',cwd:ntCwd})
+ .then(res=>{
+  ntSkillsLoading=false;
+  if(res.ok&&res.data&&res.data.ok!==false){ntSkillsData=res.data;}
+  else ntSkillsErr=(res.data&&res.data.error)||('HTTP '+res.status);
+  if(ntOpen&&ntView==='skills')ntRender();
+ });
+}
+function ntModelName(m){
+ const models=((STATE||{}).dispatch||{}).dshModels||[];
+ for(const prov of models){
+  if(prov.providerId===m.providerId){
+   const d=(prov.details||{})[m.modelId]||{};
+   return d.name||m.modelId;
+  }
+ }
+ return m.modelId;
+}
+function ntModelEfforts(){
+ if(!ntModel)return [];
+ const models=((STATE||{}).dispatch||{}).dshModels||[];
+ for(const prov of models){
+  if(prov.providerId===ntModel.providerId){
+   const d=(prov.details||{})[ntModel.modelId]||{};
+   return d.efforts||[];
+  }
+ }
+ return [];
+}
+function ntBrowseNorm(p){return String(p||'').replace(/\//g,'\\').replace(/\\+$/,'').toLowerCase();}
+function ntBrowseTop(){
+ const t=ntBrowseStack[ntBrowseStack.length-1];
+ if(!t){ntBrowseData=null;ntBrowseLoading=false;return;}
+ ntBrowseData=t.data||null;ntBrowsePath=t.path||'';ntBrowseLoading=!!t.loading;
+}
+// 浏览路径栈：进入一个目录 = 记一层，返回/侧滑 = 退一层。「层级」就是这
+// 个栈加面包屑——之前 browse 只有当前目录一个槽，返回一下就直接回到表单。
+function ntBrowseTo(path){
+ const entry={path:String(path||''),data:null,loading:true};
+ ntBrowseStack.push(entry);
+ ntBrowsePath=entry.path;ntBrowseData=null;ntBrowseLoading=true;
+ if(ntOpen&&ntView==='browse')ntRender();
+ postResult({cmd:'hostTask',exe:'DeepSeek Harness.exe',kind:'browse',path:entry.path})
+ .then(res=>{
+  const wasTop=ntBrowseStack[ntBrowseStack.length-1]===entry;
+  entry.loading=false;
+  if(res.ok&&res.data&&res.data.ok!==false&&res.data.listing){
+   entry.data=res.data.listing;
+   entry.path=String(entry.data.path||entry.path||'');
+   if(Array.isArray(entry.data.drives)&&entry.data.drives.length)ntDrives=entry.data.drives;
+  }else{
+   toast('打不开目录：'+((res.data&&res.data.error)||('HTTP '+res.status)),2600);
+   const i=ntBrowseStack.indexOf(entry);
+   if(i>=0)ntBrowseStack.splice(i,1);
+  }
+  if(wasTop){ntBrowseTop();if(ntOpen&&ntView==='browse')ntRender();}
+ });
+}
+// 点面包屑 / 上一级：栈里已经有这一层就直接截到它；否则新开一层。
+function ntBrowseJump(path){
+ const want=ntBrowseNorm(path);
+ for(let i=ntBrowseStack.length-1;i>=0;i--){
+  if(ntBrowseNorm(ntBrowseStack[i].path)===want){
+   ntBrowseStack.length=i+1;ntBrowseTop();ntRender();return;
+  }
+ }
+ ntBrowseTo(path);
+}
+const NT_COLL=(typeof Intl!=='undefined'&&Intl.Collator)?new Intl.Collator('zh-Hans-CN',{numeric:true,sensitivity:'base'}):null;
+function ntSortEntries(list){
+ return list.slice().sort((a,b)=>{
+  const an=String(a.name||''),bn=String(b.name||'');
+  if(NT_COLL)return NT_COLL.compare(an,bn);
+  return an<bn?-1:an>bn?1:0;
+ });
+}
+function ntPickCwd(p){
+ const path=String(p||'');
+ if(!path)return;
+ ntCwd=path;ntSkillsData=null;ntView='form';ntRender();toast('已选择 '+path);
+}
+function ntRenderBrowse(){
+ const body=$('ntBody'),foot=$('ntFoot'),back=$('ntBack');
+ back.hidden=false;
+ if(ntBrowseLoading){
+  const d=document.createElement('div');d.className='dload';d.textContent='正在读目录…';body.append(d);return;
+ }
+ if(!ntBrowseData){
+  // 第一屏按「磁盘 → 工作区 → 浏览本机目录」的层级排：盘符是最上一级。
+  const drives=ntDriveList();
+  if(drives.length){
+   const sec=document.createElement('div');sec.className='mpsec';sec.textContent='磁盘';
+   body.append(sec);
+   const chips=document.createElement('div');chips.className='shchips';
+   drives.forEach(d=>{
+    const b=document.createElement('button');b.className='shchip';
+    b.textContent=d.replace(/[\\/]+$/,'')||d;
+    b.onclick=()=>ntBrowseTo(d);
+    chips.append(b);
+   });
+   body.append(chips);
+  }
+  const ws=ntCat().workspaces||[];
+  if(ws.length){
+   const sec=document.createElement('div');sec.className='mpsec';sec.textContent='工作区';
+   body.append(sec);
+   ws.forEach(w=>{
+    // 已有工作区是「一步选中」：整行点下去直接回表单，不再先进目录页、
+    // 再点一次「选择这个目录」。想进去挑子目录走右侧的「浏览 ›」。
+    const cur=ntBrowseNorm(w.path)===ntBrowseNorm(ntCwd);
+    const r=document.createElement('div');r.className='shrow ntwsrow'+(cur?' on':'');
+    const pick=document.createElement('button');pick.className='ntwspick';
+    pick.setAttribute('aria-label','选择工作区 '+(w.title||w.path));
+    if(cur)pick.setAttribute('aria-current','true');
+    const v=document.createElement('span');v.className='v';v.textContent=w.title||w.path;
+    if(w.title&&w.title!==w.path){const sub=document.createElement('div');sub.className='sub';sub.textContent=w.path;v.append(sub);}
+    const ok=document.createElement('span');ok.className='fwd';ok.textContent=cur?'✓':'';
+    pick.append(v,ok);pick.onclick=()=>ntPickCwd(w.path);
+    const go=document.createElement('button');go.className='ntwsgo';go.textContent='浏览 ›';
+    go.setAttribute('aria-label','浏览 '+w.path+' 的子目录');
+    go.onclick=()=>ntBrowseTo(w.path);
+    r.append(pick,go);body.append(r);
+   });
+  }
+  const more=document.createElement('button');more.className='shrow';
+  const mv=document.createElement('span');mv.className='v';mv.textContent='浏览本机目录…';
+  const mf=document.createElement('span');mf.className='fwd';mf.textContent='›';
+  more.append(mv,mf);more.onclick=()=>ntBrowseTo('');body.append(more);
+  return;
+ }
+ const L=ntBrowseData;
+ const drives=(L.drives&&L.drives.length?L.drives:ntDriveList()).filter(d=>d);
+ if(drives.length){
+  const sec0=document.createElement('div');sec0.className='mpsec';sec0.textContent='磁盘';
+  body.append(sec0);
+  const chips=document.createElement('div');chips.className='shchips';
+  const curDrive=(L.path||'').slice(0,3).toUpperCase();
+  drives.forEach(d=>{
+   const b=document.createElement('button');b.className='shchip'+(d.toUpperCase()===curDrive?' on':'');
+   b.textContent=d.replace(/[\\/]+$/,'')||d;
+   b.onclick=()=>ntBrowseTo(d);
+   chips.append(b);
+  });
+  body.append(chips);
+ }
+ // 当前位置：一行面包屑（根 → 当前），祖先可点回跳；与子目录行分开，
+ // 不再把 crumbs 当目录项铺在列表里（那会把祖先、当前、子目录混在一起）。
+ const crumbs=(L.crumbs||[]).filter(c=>c&&c.path).map(c=>({name:String(c.name||c.path),path:String(c.path)}));
+ if(!crumbs.length||ntBrowseNorm(crumbs[crumbs.length-1].path)!==ntBrowseNorm(L.path)){
+  const p=String(L.path||'');
+  crumbs.push({name:p.replace(/[\\/]+$/,'').split(/[\\/]/).pop()||p,path:p});
+ }
+ const nav=document.createElement('nav');nav.className='ntcrumbs';nav.setAttribute('aria-label','当前位置');
+ crumbs.forEach((c,i)=>{
+  if(i){const s=document.createElement('span');s.className='ntsep';s.textContent='›';nav.append(s);}
+  const b=document.createElement('button');b.className='ntcrumb'+(i===crumbs.length-1?' here':'');
+  b.textContent=c.name;b.title=c.path;
+  if(i===crumbs.length-1){b.disabled=true;b.setAttribute('aria-current','location');}
+  else b.onclick=()=>ntBrowseJump(c.path);
+  nav.append(b);
+ });
+ body.append(nav);
+ const parent=crumbs.length>=2?crumbs[crumbs.length-2].path:'';
+ if(parent){
+  const up=document.createElement('button');up.className='shrow ntup';
+  const uv=document.createElement('span');uv.className='v';uv.textContent='↑ 上一级';
+  const un=document.createElement('div');un.className='sub';un.textContent=parent;uv.append(un);
+  up.append(uv);up.onclick=()=>ntBrowseJump(parent);body.append(up);
+ }
+ const sec=document.createElement('div');sec.className='mpsec';sec.textContent='子目录';
+ body.append(sec);
+ const entries=ntSortEntries((L.entries||[]).filter(e=>!e.hidden));
+ if(!entries.length){
+  const e=document.createElement('div');e.className='shnote';e.textContent='（这个目录下没有子目录）';body.append(e);
+ }
+ entries.forEach(e=>{
+  const r=document.createElement('button');r.className='shrow';
+  const v=document.createElement('span');v.className='v';v.textContent=e.name;
+  const f=document.createElement('span');f.className='fwd';f.textContent='›';
+  r.append(v,f);r.onclick=()=>ntBrowseTo(e.path);body.append(r);
+ });
+ if(ntCaps().browse){
+  const nd=document.createElement('button');nd.className='shrow';
+  const nv=document.createElement('span');nv.className='v';nv.textContent='＋ 新建子目录…';
+  nd.append(nv);nd.onclick=()=>{ntView='newdir';ntRender();};body.append(nd);
+ }
+ // 选择确认固定在底部（不随子目录列表滚走）：看当前面包屑，点就选它。
+ const pick=document.createElement('button');pick.className='shbtn primary';pick.textContent='选择这个目录';
+ pick.onclick=()=>ntPickCwd(L.path||ntBrowsePath);
+ foot.append(pick);foot.hidden=false;
+}
+let ntNewDirName='';
+function ntRenderNewDir(){
+ const body=$('ntBody');
+ const inp=document.createElement('input');inp.className='shtext';inp.id='ntDirName';
+ inp.placeholder='目录名';inp.value=ntNewDirName;
+ inp.oninput=()=>{ntNewDirName=inp.value;};
+ body.append(inp);
+ const sec=document.createElement('div');sec.className='shnote';
+ sec.textContent='在 '+(ntBrowsePath||ntBrowseData&&ntBrowseData.path||'')+' 下创建。';
+ body.append(sec);
+ const foot=$('ntFoot');foot.replaceChildren();foot.hidden=false;
+ const ok=document.createElement('button');ok.className='shbtn primary';ok.textContent='创建';
+ ok.onclick=()=>{
+  const nm=ntNewDirName.trim();
+  if(!nm){toast('目录名不能为空');return;}
+  ntBusy=true;ok.disabled=true;
+  postResult({cmd:'hostTask',exe:'DeepSeek Harness.exe',kind:'browse',action:'mkdir',path:ntBrowsePath,parent:ntBrowsePath,name:nm})
+  .then(res=>{
+   ntBusy=false;
+   if(res.ok&&res.data&&res.data.ok!==false){
+    const p=res.data.path||res.data.listing&&res.data.listing.path||'';
+    ntNewDirName='';ntView='browse';
+    if(p){ntBrowseTo(p);return;}
+    ntBrowseTo(ntBrowsePath);
+   }else{
+    ok.disabled=false;
+    toast('创建失败：'+((res.data&&res.data.error)||('HTTP '+res.status)),2600);
+   }
+  });
+ };
+ const cancel=document.createElement('button');cancel.className='shbtn';cancel.textContent='取消';
+ cancel.onclick=()=>{ntView='browse';ntRender();};
+ foot.append(cancel,ok);
+}
+let ntDraft='';
+function ntDraftText(){
+ return ($('ntText')&&$('ntText').value!==undefined)?$('ntText').value:ntDraft;
+}
+function ntSyncSubmit(){
+ const b=$('ntCreate');if(!b)return;
+ b.disabled=ntBusy||!ntCwd;
+}
+function ntSubmit(){
+ if(ntBusy||!ntCwd)return;
+ const text=ntDraftText().trim();
+ if(!text&&!ntSkills.length){toast('写一句任务，让 Agent 有活可干');return;}
+ ntBusy=true;
+ const btn=$('ntCreate');if(btn){btn.disabled=true;btn.textContent='正在新建…';}
+ let full=ntSkills.map(n=>'/'+n).join(' ');
+ if(text){full=full?(full+' '+text):text;}
+ const body={cmd:'hostTask',exe:'DeepSeek Harness.exe',kind:'create',cwd:ntCwd,
+  agentPreset:ntPreset||undefined,text:full};
+ // DSH 的列表按工作区挂会话：所选目录正是工作区时带 workspaceId（仍带 cwd 供
+ // 回执/显示用；插件只把 workspaceId 交给 sessionController.create）。
+ const ntWs=(ntCat().workspaces||[]).find(w=>w&&w.id&&ntBrowseNorm(w.path)===ntBrowseNorm(ntCwd));
+ if(ntWs)body.workspaceId=ntWs.id;
+ if(ntModel){
+  const m={providerId:ntModel.providerId,modelId:ntModel.modelId};
+  if(ntModel.level)m.options={reasoningLevel:ntModel.level};
+  body.model=m;
+ }
+ postResult(body).then(res=>{
+  ntBusy=false;
+  if(res.ok&&res.data&&res.data.ok!==false){
+   toast('已新建会话'+(res.data.warning?'（'+res.data.warning+'）':''),3200);
+   const created=res.data;
+   ntDraft='';
+   if(created.session_id){
+    ntCloseSheet();
+    // 面板那层历史直接换成聊天页：返回键从新会话退回派发页，不再经过面板。
+    try{history.replaceState({v:VIEW_CHAT},'');}catch(_){}
+    loadSessions(true);
+    // 新建会话的投影/日志是异步落盘的：刚拿到 create 回执时 /m/sessions 可能
+    // 还读不到这一条（2026-12-21 用户：新建任务的会话还没显示在 dsh 列表里）。
+    // 立刻刷 + 稍后补两次，回到派发页时列表里就有它。
+    setTimeout(()=>{loadSessions(true);},800);
+    setTimeout(()=>{loadSessions(true);},2500);
+    startChat('session',created.session_id,{exe:'DeepSeek Harness.exe',session:created.session_id,
+     project:created.cwd||ntCwd,agentName:'DeepSeek Harness'});
+   }else{
+    ntDismiss();
+    loadSessions(true);
+   }
+  }else{
+   toast('没建成：'+((res.data&&res.data.error)||('HTTP '+res.status)),3200);
+   if(ntOpen)ntRender();
+  }
+ });
+}
+// 系统返回键 / 侧边返回手势走的「上一步」：和左上角返回同一条路。
+function ntGoBack(){
+ // 目录浏览：先退一层目录（面包屑的「上一级」），到工作区首屏再退表单，
+ // 别一按返回就从 D:\a\b\c 直跳回新建任务表单。
+ if(ntView==='browse'&&ntBrowseStack.length){ntBrowseStack.pop();ntBrowseTop();ntRender();return;}
+ if(ntView==='browse'){ntBrowseData=null;ntView='form';ntRender();return;}
+ if(ntView==='newdir'){ntView='browse';ntRender();return;}
+ ntView='form';ntRender();
+}
+$('ntClose').onclick=ntDismiss;
+$('ntBack').onclick=ntGoBack;
+$('sessNew').onclick=ntOpenSheet;
 function render(){
  const work=(STATE||{}).work||{};
  const att=work.attention_count||0;
@@ -4721,9 +5823,10 @@ function render(){
  $('papps').hidden=inChat||tab!==2;
  document.querySelectorAll('#tabbar .tab').forEach((b,i)=>b.classList.toggle('active',i===tab));
  if(inChat){renderChatFrame();return;}
+ if(ntOpen&&(inChat||tab!==1))ntDismiss();
  if(tab===0)renderWork();
  else if(tab===1){
-  renderDispatch();
+  renderDispatch();syncNewTaskBtn();
   if(!CATALOG&&!catalogLoading&&Date.now()-catalogAt>5000)loadSessions();
  }else renderApps();
 }
@@ -4732,6 +5835,7 @@ function adopt(s){
  STATE=s;
  applyTheme(s.theme||{});
  render();
+ if(ntOpen&&ntView!=='form')ntRender();
 }
 $('sessRefresh').onclick=()=>{
  $('sessRefresh').disabled=true;

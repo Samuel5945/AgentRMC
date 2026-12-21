@@ -1609,6 +1609,7 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
   <div class="head">
     <span class="sectitle">应用启动</span>
     <span class="spacer"></span>
+    <button class="ghost" id="apRestore" title="把从应用启动页移除的内置应用放回来" hidden>恢复默认</button>
     <button class="ghost" id="apAdd" title="加一个自定义应用：填名字和一个 exe/快捷方式/网址路径，之后说「打开 名字」就能启动">添加应用</button>
     <button class="ghost" id="apRescan" title="装好或删掉应用后点这里，重新扫一遍开始菜单">重新扫描</button>
   </div>
@@ -2221,14 +2222,12 @@ function renderApps(){
       const im=document.createElement('img'); im.src=r.icon; im.alt='';
       ico.append(im);
     }
-    if(r.custom){
-      const del=document.createElement('button'); del.className='adel';
-      del.textContent='×';
-      del.title='从自定义应用里移除（不影响应用本身）';
-      del.onclick=(e)=>{e.stopPropagation();
-        postObj({cmd:'appRemove',name:r.name,path:r.customPath});};
-      ico.append(del);
-    }
+    const del=document.createElement('button'); del.className='adel';
+    del.textContent='×';
+    del.title=r.custom?'从自定义应用里移除（不影响应用本身）':'从应用启动页移除（不影响应用本身）';
+    del.onclick=(e)=>{e.stopPropagation();
+      postObj({cmd:'appRemove',id:r.id,name:r.name,path:r.customPath||''});};
+    ico.append(del);
     const n=document.createElement('span'); n.className='aname';
     n.textContent=r.name||'';
     const s=document.createElement('span');
@@ -2243,6 +2242,9 @@ function renderApps(){
   });
   list.scrollTop=keep;
   $('apSummary').textContent=a.summary||'';
+  const rs=$('apRestore');
+  rs.hidden=!(a.hiddenCount>0);
+  rs.onclick=()=>postObj({cmd:'appRestore'});
   const v=$('apVoice');
   v.classList.toggle('on',!!a.voiceLaunch);
   v.onclick=()=>postObj({cmd:'appVoice',on:!a.voiceLaunch});

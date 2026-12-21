@@ -31,6 +31,7 @@
 #include "core/SessionDispatch.h"
 #include "core/SessionCleaner.h"
 #include "core/SessionDeleteQueue.h"
+#include "core/HostTasks.h"
 #include "core/SessionTranscript.h"
 #include "core/ZcodeDispatch.h"
 #include "core/ThemeManager.h"
@@ -638,6 +639,7 @@ MainWindow::MainWindow(bool withTray, const QString &pin, bool autoListen,
     }
     dispatch_ = new SessionDispatch(this);
     sessionDeletes_ = new SessionDeleteQueue(this);
+    hostTasks_ = new HostTasks(this);
     // 宿主真删终态上账：成功则该会话的活卡（含待验收）归档——会话都没了，
     // 留着卡也无处可回；失败/桥没取件超时都如实报回页面。
     connect(sessionDeletes_, &SessionDeleteQueue::finished, this,
@@ -902,6 +904,8 @@ MainWindow::MainWindow(bool withTray, const QString &pin, bool autoListen,
     // ui.custom_apps 里的自定义应用灌进启动目录（应用页/语音「打开 xx」共用）。
     AppLauncher::setCustomApps(
         AppLauncher::parseCustomApps(store_->uiArray("custom_apps")));
+    AppLauncher::setHiddenApps(
+        AppLauncher::parseHiddenApps(store_->uiArray("hidden_apps")));
     if (!pin.isEmpty()) {
         store_->setPinned(pin);
     }
@@ -1498,6 +1502,38 @@ MainWindow::MainWindow(bool withTray, const QString &pin, bool autoListen,
                 payload.value(QStringLiteral("model_id")).toString(),
                 payload.value(QStringLiteral("ok")).toBool(),
                 payload.value(QStringLiteral("error")).toString());
+        });
+        // 宿主任务通道（2026-12-20）：插件轮询取件 → 调宿主服务（建会话 /
+        // 列技能 / MCP / 列目录）→ ack。与派发/控制/换模型三条队列分开排。
+        bridge->setTaskPendingProvider([this](const QString &exe) {
+            touchModelCatalog(exe);
+            touchHostTaskCatalog(exe);
+            const QJsonArray items =
+                hostTasks_ != nullptr ? hostTasks_->takePending(exe) : QJsonArray{};
+            return QString::fromUtf8(
+                QJsonDocument(items).toJson(QJsonDocument::Compact));
+        });
+        bridge->setTaskAckHandler([this](const QJsonObject &payload) {
+            if (hostTasks_ == nullptr) {
+                return false;
+            }
+            return hostTasks_->ack(payload);
+        });
+        bridge->setTaskCatalogHandler([this](const QJsonObject &payload) {
+            const QString exe = payload.value(QStringLiteral("exe")).toString();
+            if (exe.isEmpty()) {
+                return;
+            }
+            if (exe.compare(QStringLiteral("DeepSeek Harness.exe"),
+                            Qt::CaseInsensitive) == 0 ||
+                exe.trimmed().isEmpty()) {
+                dshTaskCatalog_ = payload;
+                dshTaskCatalogAt_ = QDateTime::currentDateTimeUtc();
+            }
+            // 目录到了不空手：催一次刷新让手机页/桌面派发页看见新清单。
+            if (workWeb_ != nullptr) {
+                workWeb_->refresh();
+            }
         });
         // 活会话/运行态上报：页面据此把没打开的会话标出来、把发送键切成停止。
         // 插件每 2s 心跳一次，无变化时不催刷新（别让页面每 2s 重绘一遍）。
@@ -3863,6 +3899,138 @@ QJsonArray MainWindow::dshModelsFresh() const {
     return dshModels_;
 }
 
+// DSH「新建任务」目录：与模型目录同一个「宿主活着才算新鲜」口径——插件每
+// 1.5s 轮询取件口是活性心跳（touchHostTaskCatalog 续命），掉线两分钟内自然过期。
+QJsonObject MainWindow::hostTaskCatalogFresh() const {
+    if (dshTaskCatalog_.isEmpty() || !dshTaskCatalogAt_.isValid()) {
+        return {};
+    }
+    if (dshTaskCatalogAt_.secsTo(QDateTime::currentDateTimeUtc()) > 120) {
+        return {};
+    }
+    return dshTaskCatalog_;
+}
+
+void MainWindow::touchHostTaskCatalog(const QString &exe) {
+    if (exe.isEmpty() || !dshTaskCatalogAt_.isValid()) {
+        return;
+    }
+    if (exe.compare(QStringLiteral("DeepSeek Harness.exe"),
+                    Qt::CaseInsensitive) == 0) {
+        dshTaskCatalogAt_ = QDateTime::currentDateTimeUtc();
+    }
+}
+
+// 宿主任务通道的同步入口：手机 /m/action 与桌面 WebView 的 action 都走这里。
+// 参数按 kind 校验后入队，等插件回执（最长：create 60s——SDK 建会话可能顺带
+// 写盘唤醒；mcp / browse / skills 25s）。回执里 ok=false 的原因原样带回页面。
+QJsonObject MainWindow::runHostTask(const QJsonObject &action) {
+    const QString exe = action.value(QStringLiteral("exe")).toString().trimmed();
+    const QString kind = action.value(QStringLiteral("kind")).toString().trimmed();
+    if (hostTasks_ == nullptr) {
+        return QJsonObject{{QStringLiteral("ok"), false},
+                           {QStringLiteral("code"), 503},
+                           {QStringLiteral("error"), QStringLiteral("任务通道没就绪")}};
+    }
+    if (exe.compare(QStringLiteral("DeepSeek Harness.exe"),
+                    Qt::CaseInsensitive) != 0) {
+        return QJsonObject{{QStringLiteral("ok"), false},
+                           {QStringLiteral("code"), 400},
+                           {QStringLiteral("error"),
+                            QStringLiteral("宿主任务通道目前只支持 DeepSeek Harness")}};
+    }
+    QJsonObject payload = action;
+    payload.remove(QStringLiteral("cmd"));
+    payload.remove(QStringLiteral("exe"));
+    QString taskId;
+    int waitMs = 25000;
+    if (kind == QLatin1String("create")) {
+        const QString cwd = action.value(QStringLiteral("cwd")).toString().trimmed();
+        const QString ws =
+            action.value(QStringLiteral("workspaceId")).toString().trimmed();
+        if (cwd.isEmpty() && ws.isEmpty()) {
+            return QJsonObject{{QStringLiteral("ok"), false},
+                               {QStringLiteral("code"), 400},
+                               {QStringLiteral("error"),
+                                QStringLiteral("新建任务要选一个目录（或工作区）")}};
+        }
+        waitMs = 60000;
+    } else if (kind == QLatin1String("mcp")) {
+        const QString op = action.value(QStringLiteral("action")).toString().trimmed();
+        if (action.value(QStringLiteral("name")).toString().trimmed().isEmpty()) {
+            return QJsonObject{{QStringLiteral("ok"), false},
+                               {QStringLiteral("code"), 400},
+                               {QStringLiteral("error"), QStringLiteral("缺 MCP 服务器名")}};
+        }
+        if (op != QLatin1String("enable") && op != QLatin1String("disable") &&
+            op != QLatin1String("probe") && op != QLatin1String("restart")) {
+            return QJsonObject{{QStringLiteral("ok"), false},
+                               {QStringLiteral("code"), 400},
+                               {QStringLiteral("error"),
+                                QStringLiteral("不认识的 MCP 动作：%1").arg(op)}};
+        }
+        if (op == QLatin1String("probe") || op == QLatin1String("restart")) {
+            waitMs = 30000;  // 实测探测 / 重连可能等子进程起
+        }
+    } else if (kind == QLatin1String("commands") ||
+               kind == QLatin1String("command") ||
+               kind == QLatin1String("permission") ||
+               kind == QLatin1String("mentions")) {
+        // 手机聊天输入框的「/ 菜单」与「权限档位」：commands 列出这条会话的
+        // 斜杠命令，command 走 DSH commands.execute，permission 读/切权限预设。
+        const QString sidValue =
+            action.value(QStringLiteral("sessionId")).toString().trimmed();
+        if (kind != QLatin1String("permission") && sidValue.isEmpty()) {
+            return QJsonObject{{QStringLiteral("ok"), false},
+                               {QStringLiteral("code"), 400},
+                               {QStringLiteral("error"),
+                                QStringLiteral("这个宿主任务缺会话 id")}};
+        }
+        if (kind == QLatin1String("command")) {
+            if (action.value(QStringLiteral("line")).toString().trimmed().isEmpty()) {
+                return QJsonObject{{QStringLiteral("ok"), false},
+                                   {QStringLiteral("code"), 400},
+                                   {QStringLiteral("error"),
+                                    QStringLiteral("执行命令缺命令行")}};
+            }
+            waitMs = 60000;  // /compact 这类命令可能等一轮模型摘要
+        } else if (kind == QLatin1String("permission") &&
+                   action.value(QStringLiteral("action")).toString() ==
+                       QLatin1String("set")) {
+            if (sidValue.isEmpty() ||
+                action.value(QStringLiteral("preset")).toString().trimmed().isEmpty()) {
+                return QJsonObject{{QStringLiteral("ok"), false},
+                                   {QStringLiteral("code"), 400},
+                                   {QStringLiteral("error"),
+                                    QStringLiteral("切换权限要带会话与预设名")}};
+            }
+        }
+    } else if (kind != QLatin1String("skills") && kind != QLatin1String("browse")) {
+        return QJsonObject{{QStringLiteral("ok"), false},
+                           {QStringLiteral("code"), 400},
+                           {QStringLiteral("error"), QStringLiteral("不认识的宿主任务：%1").arg(kind)}};
+    }
+    taskId = hostTasks_->enqueue(exe, payload, waitMs);
+    if (taskId.isEmpty()) {
+        // create 每次独立；其余重复入队 = 已经在途，页面当成正在处理即可。
+        return QJsonObject{{QStringLiteral("ok"), true},
+                           {QStringLiteral("code"), 200},
+                           {QStringLiteral("pending"), true}};
+    }
+    QJsonObject reply;
+    const bool got = hostTasks_->wait(taskId, waitMs + 2000, &reply);
+    if (!got) {
+return QJsonObject{{QStringLiteral("ok"), false},
+                               {QStringLiteral("code"), 504},
+                               {QStringLiteral("error"),
+                                QStringLiteral("等宿主回执超时（插件的任务通道没回话）")}};
+    }
+    const bool ok = reply.value(QStringLiteral("ok")).toBool();
+    QJsonObject out = reply;
+    out.insert(QStringLiteral("code"), ok ? 200 : 409);
+    return out;
+}
+
 // 目录的「新鲜」判据是**宿主还活着**，不是「目录变过」。
 // 2026-11-21 踩坑：OpenSquilla 桥的 pushModels 目录没变就不重推（sig 比对，
 // 省流量），而 native 这边按「最后一次推送时刻」算 120s TTL——于是原生端重启
@@ -3968,6 +4136,10 @@ QJsonObject MainWindow::dispatchStateJson() const {
                        // DSH 的目录第三条：插件读 ctx.llm 推来（含每个模型的
                        // 思考强度档位 details），页面按会话 exe 分流。
                        {QStringLiteral("dshModels"), dshModelsFresh()},
+                       // DSH 的「新建任务」目录：预设 / MCP / 工作区 / 能力表
+                       // （插件 POST /task/catalog 推来）。空 = 插件还没推/掉线，
+                       // 页面把「新建任务」入口藏掉。
+                       {QStringLiteral("dshTask"), hostTaskCatalogFresh()},
                        // 思考强度档位（remote v4 滑杆同款）：override 可带
                        // options.reasoningLevel，滑杆最左＝跟随会话原值。
                        {QStringLiteral("thoughtLevels"),
@@ -4100,6 +4272,11 @@ void MainWindow::ensureLanServer() {
             }
             return QJsonObject{{QStringLiteral("ok"), true},
                                {QStringLiteral("code"), 200}};
+        }
+        // 宿主任务（新建会话 / 列技能 / MCP 开关 / 列目录）：同步等插件回执。
+        if (action.value(QStringLiteral("cmd")).toString() ==
+            QStringLiteral("hostTask")) {
+            return runHostTask(action);
         }
         handleWebAction(action);
         return QJsonObject{{QStringLiteral("ok"), true},
@@ -5741,6 +5918,14 @@ void MainWindow::handleWebAction(const QJsonObject &action) {
     const QString id = action.value(QStringLiteral("id")).toString();
     // 电脑外壳「派发」页的数据通道：目录和任意会话记录都按需推脚本，
     // 不进 5 秒整窗 state。LAN 的 /m/sessions 走 LanWebServer 独立 provider。
+    // 桌面外壳的宿主任务（新建会话 / MCP / 列技能 / 列目录）：同步等回执后回推。
+    if (cmd == QStringLiteral("hostTask")) {
+        const QJsonObject out = runHostTask(action);
+        if (workWeb_ != nullptr) {
+            workWeb_->pushSessionResult(out);
+        }
+        return;
+    }
     if (cmd == QStringLiteral("sessionsLoad")) {
         if (workWeb_ != nullptr) {
             workWeb_->pushSessions(
@@ -6308,9 +6493,22 @@ void MainWindow::handleWebAction(const QJsonObject &action) {
         }
     } else if (cmd == QStringLiteral("appRemove")) {
         if (appPage_ != nullptr) {
-            appPage_->webRemoveCustom(
-                action.value(QStringLiteral("name")).toString(),
-                action.value(QStringLiteral("path")).toString());
+            const QString path =
+                action.value(QStringLiteral("path")).toString();
+            if (!path.isEmpty()) {
+                appPage_->webRemoveCustom(
+                    action.value(QStringLiteral("name")).toString(), path);
+            } else {
+                const QString id =
+                    action.value(QStringLiteral("id")).toString();
+                appPage_->webRemoveBuiltin(
+                    id, action.value(QStringLiteral("name")).toString(
+                            AppLauncher::nameOf(id)));
+            }
+        }
+    } else if (cmd == QStringLiteral("appRestore")) {
+        if (appPage_ != nullptr) {
+            appPage_->webRestoreDefaults();
         }
     } else if (cmd == QStringLiteral("appRescan")) {
         if (appPage_ != nullptr) {

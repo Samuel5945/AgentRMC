@@ -161,6 +161,21 @@ void AgentBridge::setLiveSessionsHandler(
     liveSessionsHandler_ = std::move(handler);
 }
 
+void AgentBridge::setTaskPendingProvider(
+    std::function<QString(const QString &exe)> provider) {
+    taskPendingProvider_ = std::move(provider);
+}
+
+void AgentBridge::setTaskAckHandler(
+    std::function<bool(const QJsonObject &)> handler) {
+    taskAckHandler_ = std::move(handler);
+}
+
+void AgentBridge::setTaskCatalogHandler(
+    std::function<void(const QJsonObject &)> handler) {
+    taskCatalogHandler_ = std::move(handler);
+}
+
 void AgentBridge::setModelPendingProvider(
     std::function<QString(const QString &exe)> provider) {
     modelPendingProvider_ = std::move(provider);
@@ -366,6 +381,27 @@ void AgentBridge::onReadable(QTcpSocket *socket) {
         finish(socket, "200 OK", items.toUtf8(), "application/json");
         return;
     }
+    if (requestLine.startsWith("GET /task/pending")) {
+        // 宿主任务取件（DSH 插件轮询）：新建会话 / 列技能 / MCP / 列目录。
+        QString exe;
+        const int queryAt = requestLine.indexOf('?');
+        if (queryAt >= 0) {
+            const QByteArray query = requestLine.mid(queryAt + 1);
+            const int spaceAt = query.indexOf(' ');
+            const QByteArray pairs =
+                query.left(spaceAt >= 0 ? spaceAt : query.size());
+            for (const QByteArray &pair : pairs.split('&')) {
+                if (pair.startsWith("exe=")) {
+                    exe = QUrl::fromPercentEncoding(pair.mid(4));
+                }
+            }
+        }
+        const QString items = taskPendingProvider_
+                                  ? taskPendingProvider_(exe)
+                                  : QStringLiteral("[]");
+        finish(socket, "200 OK", items.toUtf8(), "application/json");
+        return;
+    }
     const bool isAnswerPending =
         requestLine.startsWith("GET /request-answer/pending");
     if (isAnswerPending) {
@@ -407,12 +443,14 @@ void AgentBridge::onReadable(QTcpSocket *socket) {
     const bool isAnswerAck = requestLine.startsWith("POST /request-answer/ack ");
     const bool isControlAck = requestLine.startsWith("POST /control/ack ");
     const bool isModelAck = requestLine.startsWith("POST /model/ack ");
+    const bool isTaskAck = requestLine.startsWith("POST /task/ack ");
+    const bool isTaskCatalog = requestLine.startsWith("POST /task/catalog ");
     const bool isLiveSessions = requestLine.startsWith("POST /live/sessions ");
     const bool isCursor = requestLine.startsWith("POST /cursor/");
     if (!isNotify && !isSpeak && !isAck && !isUpdate && !isCommand &&
         !isDispatchAck && !isDeleteAck && !isRequests && !isModels &&
-        !isAnswerAck && !isControlAck && !isModelAck && !isLiveSessions &&
-        !isCursor) {
+        !isAnswerAck && !isControlAck && !isModelAck && !isTaskAck &&
+        !isTaskCatalog && !isLiveSessions && !isCursor) {
         finish(socket, "404 Not Found");
         return;
     }
@@ -486,6 +524,25 @@ void AgentBridge::onReadable(QTcpSocket *socket) {
             liveSessionsHandler_(obj);
         }
         finish(socket, "204 No Content");
+        return;
+    }
+    if (isTaskCatalog) {
+        // 插件推的「新建任务」目录（预设 / MCP / 工作区 / 能力表）。无 handler
+        // 也回 204，别让插件以为失败反复重推。
+        if (taskCatalogHandler_) {
+            taskCatalogHandler_(obj);
+        }
+        finish(socket, "204 No Content");
+        return;
+    }
+    if (isTaskAck) {
+        // 宿主任务回执：ok=成功（结果字段随类型回传）；false 带原因。task_id
+        // 不认识（超时后晚到 / 重复 ack）回 404。
+        const QString taskId =
+            obj.value(QStringLiteral("task_id")).toString().trimmed();
+        const bool handled =
+            !taskId.isEmpty() && taskAckHandler_ && taskAckHandler_(obj);
+        finish(socket, handled ? "204 No Content" : "404 Not Found");
         return;
     }
     if (isRequests) {

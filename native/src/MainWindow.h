@@ -21,6 +21,7 @@ class QAction;
 class QFileInfo;
 class SessionDispatch;
 class SessionDeleteQueue;
+class HostTasks;
 class QComboBox;
 class QDragEnterEvent;
 struct UpdateInfo;
@@ -298,6 +299,14 @@ private:
     // OpenSquilla 选模型目录（桥 POST /models 推来的账，2 分钟内新鲜才给）。
     QJsonArray osqModelsFresh() const;
     QJsonArray dshModelsFresh() const;
+    // DSH「新建任务」目录（插件 POST /task/catalog 推来）：预设 / MCP / 工作区 /
+    // 能力表。60s 没动静视为过期（插件掉线）；页面据此画新建任务面板。
+    QJsonObject hostTaskCatalogFresh() const;
+    // 宿主任务通道：入队 → 等插件回执（嵌套事件循环，最长按任务给）→ 回给页面。
+    // 同步等待是因为调用方是 LAN /m/action 或桌面 WebView 的单次请求，要当场拿
+    // 结果；LanWebServer 已处理嵌套循环里的连接回收（retired_）。
+    QJsonObject runHostTask(const QJsonObject &action);
+    void touchHostTaskCatalog(const QString &exe);
     // 目录的活性续命：宿主每 1.2~1.5s 轮询取件口时调用，把该 exe 的目录时刻刷新
     // 到「现在」。目录内容由推送更新，这里只解决「目录没变 → 桥不重推 → native
     // 按推送时刻判过期」的死锁（2026-11-21 用户报 OpenSquilla 菜单消失）。
@@ -312,6 +321,9 @@ private:
     SessionDispatch *dispatch_ = nullptr;
     // OpenSquilla 宿主侧真删队列（桥取件走网关 sessions.delete）。
     SessionDeleteQueue *sessionDeletes_ = nullptr;
+    // 宿主任务通道（2026-12-20）：新建会话 / 列技能 / MCP 开关 / 列目录，
+    // 由 DSH 的 agentrmc-bridge 插件在进程内调宿主服务执行。
+    HostTasks *hostTasks_ = nullptr;
     QString dispatchNotice_;
     // 提示语义色（聊天页 composer 状态行用）：good=成功绿、bad=警示黄，
     // 空=中性。只在 dispatchNotice_ 赋文案处一起维护，随 state 的 noticeKind
@@ -355,6 +367,10 @@ private:
     // （ctx.llm；Web 服务的 /api 要进程内 token，native 直连 401）。
     QJsonArray dshModels_;
     QDateTime dshModelsAt_;
+    // DSH 插件推的「新建任务」目录（预设 / MCP / 工作区 / 能力表）与推送时刻。
+    QJsonObject dshTaskCatalog_;
+    QDateTime dshTaskCatalogAt_;
+    // 在途宿主任务（task_id → action 里的 exe 等无需留痕，HostTasks 自己记）。
     // 插件上报的活会话账（2026-11-20）：exe(小写) → 这个宿主进程里打开的会话 +
     // 正在跑的会话 + 上报时间。派发页据此把「没打开」的会话标出来，聊天页据此
     // 把发送键切成「停止」、有正文时改走插话。内存账不落盘；超过 15s 没再上报

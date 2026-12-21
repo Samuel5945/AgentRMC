@@ -1829,6 +1829,605 @@ await check('换模型: 派发件带 model → 先 select 再 followup（一次�
   }
 });
 
+// —— 宿主任务通道（2026-12-20）：建会话 / 列技能 / MCP 开关·测试·重启 / 列目录 ——
+/** 假原生端：/task/pending 一次性吐完、/task/ack 与 /task/catalog 记账。 */
+function makeTaskServer(taskItems) {
+  const seen = { acks: [], catalog: [], pendingUrls: [], queue: taskItems.slice() };
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => {
+      body += chunk;
+    });
+    req.on('end', () => {
+      res.setHeader('Connection', 'close');
+      if (req.url.startsWith('/task/pending')) {
+        seen.pendingUrls.push(req.url);
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify(seen.queue.splice(0)));
+        return;
+      }
+      if (req.url === '/task/ack') {
+        seen.acks.push(JSON.parse(body || '{}'));
+        res.end('{"ok":true}');
+        return;
+      }
+      if (req.url === '/task/catalog') {
+        seen.catalog.push(JSON.parse(body || '{}'));
+        res.end('');
+        return;
+      }
+      res.setHeader('Content-Type', 'application/json');
+      res.end('[]');
+    });
+  });
+  return { server, seen };
+}
+
+/** 假宿主服务：sessionController / agentPresets / mcpManager / settings /
+ *  skills / directoryPickerController / workspaceRegistry，调用都记账。 */
+function makeTaskServices(options = {}) {
+  const calls = { create: [], followup: [], modelSelect: [], mutate: [], list: [] };
+  const agents = new Map();
+  const settingsNs = options.settingsNs || {
+    ns: 'mcp-manager',
+    revision: 7,
+    value: {
+      servers: {
+        github: { transport: 'streamable-http', url: 'https://x', enabled: true },
+        local: { transport: 'stdio', command: 'node', args: ['a.js'], enabled: false },
+      },
+    },
+  };
+  const services = {
+    sessionController: {
+      create: async (request) => {
+        calls.create.push(request);
+        if (options.createError) throw options.createError;
+        const sid = 'session-99999999-8888-4777-8666-555555555555';
+        agents.set(sid, {
+          followup: (msg) => calls.followup.push(msg),
+          model: { select: (sel) => calls.modelSelect.push(sel) },
+          status: 'idle',
+        });
+        return { sessionId: sid, agentPreset: request.agentPreset || 'standard' };
+      },
+      resolveAgent: async (sid) => {
+        const agent = agents.get(sid);
+        return agent ? { agent } : { error: { message: '会话不存在' } };
+      },
+    },
+    agentPresets: {
+      remoteExportList: async () => ({
+        presets: [
+          { id: 'standard', name: '通用', description: '', isDefault: true },
+          { id: 'cordis', name: '创造模式', description: 'build', isDefault: false },
+        ],
+      }),
+    },
+    mcpManager: {
+      list: () => [
+        { name: 'github', configured: true, status: { state: 'connected', toolCount: 12 } },
+        { name: 'local', configured: true, status: { state: 'disabled' } },
+        { name: 'broken', configured: true, status: { state: 'failed', lastError: 'boom' } },
+      ],
+      restart: async (name) => { calls.list.push(['restart', name]); },
+      probe: async (name) => ({
+        ok: true, durationMs: 42, toolNames: ['search', 'issue'],
+      }),
+    },
+    settings: {
+      describe: () => [settingsNs],
+      mutate: async (ns, ops, rev) => {
+        calls.mutate.push({ ns, ops, rev });
+      },
+    },
+    skills: {
+      register: () => () => {},
+      list: async (opts) => {
+        calls.list.push(['skills', opts]);
+        return [
+          {
+            name: 'agentrmc-pet',
+            description: '桌宠汇报',
+            whenToUse: '想汇报进度时',
+            invocation: { modelInvocable: true, userInvocable: true },
+            source: 'runtime',
+          },
+          {
+            name: 'manual-only',
+            description: '只能手动',
+            invocation: { modelInvocable: false, userInvocable: true },
+            source: 'project-dsh',
+          },
+        ];
+      },
+    },
+    directoryPickerController: {
+      createDirectory: async (parent, name) => {
+        calls.list.push(['mkdir', parent, name]);
+        return parent + '/' + name;
+      },
+      list: async (path, signal) => {
+        calls.list.push(['browse', path, !!(signal && typeof signal.aborted === 'boolean')]);
+        return {
+          path: 'D:/work',
+          home: 'C:/Users/PC',
+          crumbs: [{ name: 'D:', path: 'D:/' }],
+          entries: [
+            { name: 'work', path: 'D:/work', hidden: false },
+            { name: '.git', path: 'D:/work/.git', hidden: true },
+          ],
+          truncated: false,
+        };
+      },
+    },
+    workspaceRegistry: {
+      list: () => [
+        { id: 'w1', path: 'D:/work/demo', title: 'demo' },
+      ],
+    },
+  };
+  return { services, calls };
+}
+
+async function withTaskHost(taskItems, services, config, fn) {
+  const { server, seen } = makeTaskServer(taskItems);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const stub = makeCtx();
+  const innerGet = stub.ctx.get;
+  stub.ctx.get = (service) => {
+    if (services && Object.prototype.hasOwnProperty.call(services, service)) {
+      return services[service];
+    }
+    if (service === 'skills') return services && services.skills ? services.skills : innerGet(service);
+    if (service === 'agents') return { get: () => undefined, list: () => [] };
+    return innerGet(service);
+  };
+  apply(stub.ctx, {
+    port: server.address().port,
+    registerSkill: false,
+    registerTools: false,
+    dispatch: false,
+    control: false,
+    liveReport: false,
+    modelSwitch: false,
+    approvalInline: false,
+    questionInline: false,
+    taskReportMs: 60000,
+    ...(config || {}),
+  });
+  try {
+    await fn(seen, stub);
+  } finally {
+    stub.effects.forEach((dispose) => dispose());
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+await check('任务通道: 目录推送含预设 / MCP / 工作区 / 能力表', async () => {
+  const { services } = makeTaskServices();
+  await withTaskHost([], services, {}, async (seen, stub) => {
+    assert.ok(await waitUntil(() => seen.catalog.length > 0), '目录没推来');
+    const cat = seen.catalog[0];
+    assert.strictEqual(cat.exe, 'DeepSeek Harness.exe');
+    assert.deepStrictEqual(cat.presets.map((p) => p.id), ['standard', 'cordis']);
+    assert.strictEqual(cat.presets[0].isDefault, true);
+    assert.strictEqual(cat.presets[1].name, '创造模式');
+    const byName = Object.fromEntries(cat.mcp.map((s) => [s.name, s]));
+    assert.strictEqual(byName.github.state, 'connected');
+    assert.strictEqual(byName.github.toolCount, 12);
+    assert.strictEqual(byName.github.toggleable, true);
+    assert.strictEqual(byName.local.state, 'disabled');
+    assert.strictEqual(byName.broken.state, 'failed');
+    assert.strictEqual(byName.broken.error, 'boom');
+    assert.deepStrictEqual(cat.workspaces, [{ id: 'w1', path: 'D:/work/demo', title: 'demo' }]);
+    assert.deepStrictEqual(cat.capabilities, {
+      create: true, mcpToggle: true, mcpProbe: true, skills: true, browse: true,
+    });
+    // 目录选择页第一屏（还没 browse 过）就要能切盘：盘符根随 catalog 一起推。
+    assert.ok(Array.isArray(cat.drives) && cat.drives.length >= 1, 'catalog 带盘符根: ' + JSON.stringify(cat.drives));
+    for (const d of cat.drives) {
+      assert.ok(fs.existsSync(d), '盘符根真实存在: ' + d);
+      if (process.platform === 'win32') assert.match(d, /^[A-Z]:\\$/);
+      else assert.strictEqual(d, '/');
+    }
+    if (process.platform === 'win32') assert.ok(cat.drives.includes('C:\\'), 'Windows 至少有 C 盘');
+    stub.effects.forEach((dispose) => dispose());
+  });
+});
+
+await check('任务通道: 目录里的 MCP 以设置为准——设置里有、管理器没列的（停着的）也出现', async () => {
+  const { services } = makeTaskServices({
+    settingsNs: {
+      ns: 'mcp-manager', revision: 3,
+      value: { servers: { github: { enabled: true }, sleeping: { enabled: false } } },
+    },
+  });
+  await withTaskHost([], services, {}, async (seen) => {
+    assert.ok(await waitUntil(() => seen.catalog.length > 0), '目录没推来');
+    const names = seen.catalog[0].mcp.map((s) => s.name);
+    assert.ok(names.includes('sleeping'), '设置里有但停着的要列出来: ' + JSON.stringify(names));
+    const sleeping = seen.catalog[0].mcp.find((s) => s.name === 'sleeping');
+    assert.strictEqual(sleeping.state, 'disabled');
+    assert.strictEqual(sleeping.toggleable, true);
+  });
+});
+
+await check('任务通道: create → 目录对上工作区用 workspaceId、带预设 → model.select → followup → ack', async () => {
+  const { services, calls } = makeTaskServices();
+  await withTaskHost([
+    {
+      task_id: 't-1', kind: 'create', cwd: 'D:/work/demo', agentPreset: 'cordis',
+      text: '把首页改成暖色', model: { providerId: 'tr', modelId: 'glm-5.3-flash' },
+    },
+  ], services, {}, async (seen) => {
+    assert.ok(await waitUntil(() => seen.acks.length > 0), 'ack 没到');
+    // 目录和已有工作区是同一个路径：交给 DSH 的是 workspaceId（这样会话会
+    // attach 到该工作区，DSH 列表里才看得到），不再只传 cwd。
+    assert.deepStrictEqual(calls.create, [{ workspaceId: 'w1', agentPreset: 'cordis' }]);
+    assert.deepStrictEqual(calls.modelSelect, [{ provider: 'tr', model: 'glm-5.3-flash' }],
+      '先切模型再发（会话级状态）');
+    assert.strictEqual(calls.followup.length, 1);
+    assert.strictEqual(calls.followup[0].content[0].text, '把首页改成暖色');
+    const ack = seen.acks[0];
+    assert.strictEqual(ack.task_id, 't-1');
+    assert.strictEqual(ack.ok, true, ack.error);
+    assert.strictEqual(ack.session_id, 'session-99999999-8888-4777-8666-555555555555');
+    assert.strictEqual(ack.agent_preset, 'cordis');
+    assert.strictEqual(ack.cwd, 'D:/work/demo');
+    assert.strictEqual(ack.workspace_id, 'w1');
+    assert.strictEqual(ack.warning, undefined);
+  });
+});
+
+await check('任务通道: create 显式 workspaceId → 只传 workspaceId（DSH 不接受 cwd 与 workspaceId 同传）', async () => {
+  const { services, calls } = makeTaskServices();
+  await withTaskHost([
+    { task_id: 't-ws1', kind: 'create', workspaceId: 'w1', cwd: 'D:/another/dir', text: '' },
+  ], services, {}, async (seen) => {
+    assert.ok(await waitUntil(() => seen.acks.length > 0), 'ack 没到');
+    assert.deepStrictEqual(calls.create, [{ workspaceId: 'w1' }]);
+    assert.strictEqual(seen.acks[0].ok, true, seen.acks[0].error);
+  });
+});
+
+await check('任务通道: create 选了没登记为工作区的目录 → workspaceRegistry.create 后按 workspaceId 建', async () => {
+  const { services, calls } = makeTaskServices();
+  const created = [];
+  services.workspaceRegistry = {
+    list: () => [{ id: 'w1', path: 'D:/work/demo', title: 'demo' }],
+    resolveByPath: async () => undefined,
+    create: async (p) => {
+      created.push(p);
+      return { id: 'w-new', path: p, title: 'new' };
+    },
+  };
+  await withTaskHost([
+    { task_id: 't-ws2', kind: 'create', cwd: 'E:/newproj', text: '' },
+  ], services, {}, async (seen) => {
+    assert.ok(await waitUntil(() => seen.acks.length > 0), 'ack 没到');
+    assert.deepStrictEqual(created, ['E:/newproj'], '目录登记成工作区');
+    assert.deepStrictEqual(calls.create, [{ workspaceId: 'w-new' }]);
+    assert.strictEqual(seen.acks[0].ok, true, seen.acks[0].error);
+    assert.strictEqual(seen.acks[0].workspace_id, 'w-new');
+  });
+});
+
+await check('任务通道: commands → commands.list(agent) 回手机 / 菜单的命令（带输入提示）', async () => {
+  const { services } = makeTaskServices();
+  const agent = { id: 'session-cmd-1', session: { id: 'session-cmd-1' } };
+  services.agents = { get: (sid) => (sid === agent.id ? agent : undefined), list: () => [agent] };
+  services.commands = {
+    list: async (a) => {
+      assert.strictEqual(a, agent);
+      return [
+        { name: 'compact', description: '压缩上下文', input: { hint: '可选说明' } },
+        { name: 'plan', description: '计划模式', input: { hint: '说明', attachments: true } },
+      ];
+    },
+  };
+  await withTaskHost([
+    { task_id: 't-c1', kind: 'commands', sessionId: agent.id },
+  ], services, {}, async (seen) => {
+    assert.ok(await waitUntil(() => seen.acks.length > 0), 'ack 没到');
+    const ack = seen.acks[0];
+    assert.strictEqual(ack.ok, true, ack.error);
+    assert.deepStrictEqual(ack.commands, [
+      { name: 'compact', description: '压缩上下文', hint: '可选说明', attachments: false },
+      { name: 'plan', description: '计划模式', hint: '说明', attachments: true },
+    ]);
+  });
+});
+
+await check('任务通道: command → commands.execute 带斜杠整行与 signal → 回结果（不走模型正文）', async () => {
+  const { services } = makeTaskServices();
+  const agent = { id: 'session-cmd-2' };
+  services.agents = { get: () => agent, list: () => [agent] };
+  const got = [];
+  services.commands = {
+    execute: async (a, line, atts, signal) => {
+      got.push({ a, line, atts, hasSignal: !!signal && typeof signal.aborted === 'boolean' });
+      return { commandId: 'cmd-1', result: { kind: 'success', text: '已压缩' } };
+    },
+  };
+  await withTaskHost([
+    { task_id: 't-c2', kind: 'command', sessionId: agent.id, line: '/compact 保留重点' },
+  ], services, {}, async (seen) => {
+    assert.ok(await waitUntil(() => seen.acks.length > 0), 'ack 没到');
+    assert.strictEqual(got.length, 1);
+    assert.strictEqual(got[0].a, agent);
+    assert.strictEqual(got[0].line, '/compact 保留重点');
+    assert.strictEqual(got[0].atts.length, 0);
+    assert.ok(got[0].hasSignal);
+    const ack = seen.acks[0];
+    assert.strictEqual(ack.ok, true, ack.error);
+    assert.strictEqual(ack.executed, true);
+    assert.strictEqual(ack.resultKind, 'success');
+    assert.strictEqual(ack.text, '已压缩');
+  });
+});
+
+await check('任务通道: permission 读目录/当前档位 → set 走 permissionPresets.setPreset', async () => {
+  const { services } = makeTaskServices();
+  const agent = { id: 'session-perm-1', session: { id: 'session-perm-1' } };
+  services.agents = { get: (sid) => (sid === agent.id ? agent : undefined), list: () => [agent] };
+  const sets = [];
+  let cur = 'standard';
+  services.permissionPresets = {
+    catalog: () => ({
+      options: [
+        { value: 'standard', name: '标准', description: '默认' },
+        { value: 'full', name: '完全访问', description: '' },
+      ],
+      defaultPreset: 'standard',
+    }),
+    current: (s) => {
+      assert.strictEqual(s, agent.session);
+      return cur;
+    },
+    setPreset: async (req) => {
+      sets.push(req);
+      cur = req.preset;
+      return { currentValue: req.preset };
+    },
+  };
+  await withTaskHost([
+    { task_id: 't-p1', kind: 'permission', action: 'get', sessionId: agent.id },
+    { task_id: 't-p2', kind: 'permission', action: 'set', sessionId: agent.id, preset: 'full' },
+  ], services, {}, async (seen) => {
+    assert.ok(await waitUntil(() => seen.acks.length >= 2), 'ack 没到齐');
+    const g = seen.acks.find((a) => a.task_id === 't-p1');
+    const s = seen.acks.find((a) => a.task_id === 't-p2');
+    assert.strictEqual(g.ok, true, g.error);
+    assert.strictEqual(g.current, 'standard');
+    assert.deepStrictEqual(g.options.map((o) => o.value), ['standard', 'full']);
+    assert.strictEqual(s.ok, true, s.error);
+    assert.strictEqual(s.current, 'full');
+    assert.deepStrictEqual(sets, [{ sessionId: agent.id, preset: 'full' }]);
+  });
+});
+
+await check('任务通道: mentions → fileReferences.list + 会话候选（带 canonical mention）', async () => {
+  const { services } = makeTaskServices();
+  const agent = { id: 'session-at-1' };
+  services.agents = { get: () => agent, list: () => [agent] };
+  const got = [];
+  services.fileReferences = {
+    list: async (a, q, signal) => {
+      got.push({ q, hasSignal: !!signal && typeof signal.aborted === 'boolean' });
+      assert.strictEqual(a, agent);
+      return [{ path: 'src/foo.ts', kind: 'file' }, { path: 'src', kind: 'directory' }];
+    },
+  };
+  services.sessionReferenceResolver = {
+    remoteExportCandidates: async (a, q) => {
+      assert.strictEqual(a, agent);
+      assert.strictEqual(q, 'fo');
+      return [{
+        sessionId: 'session-other-1', label: '另一条', displayTitle: '另一条会话',
+        cwd: 'D:/work', sameWorkspace: true,
+        mention: '@[另一条会话](dsh-session:c2Vzc2lvbi1vdGhlci0x)',
+      }];
+    },
+  };
+  await withTaskHost([
+    { task_id: 't-at1', kind: 'mentions', sessionId: agent.id, query: 'fo' },
+  ], services, {}, async (seen) => {
+    assert.ok(await waitUntil(() => seen.acks.length > 0), 'ack 没到');
+    const ack = seen.acks[0];
+    assert.strictEqual(ack.ok, true, ack.error);
+    assert.deepStrictEqual(ack.files, [
+      { path: 'src/foo.ts', kind: 'file' },
+      { path: 'src', kind: 'directory' },
+    ]);
+    assert.strictEqual(ack.sessions.length, 1);
+    assert.strictEqual(ack.sessions[0].sessionId, 'session-other-1');
+    assert.strictEqual(ack.sessions[0].title, '另一条会话');
+    assert.strictEqual(ack.sessions[0].mention, '@[另一条会话](dsh-session:c2Vzc2lvbi1vdGhlci0x)');
+    assert.strictEqual(got.length, 1);
+    assert.strictEqual(got[0].q, 'fo');
+    assert.ok(got[0].hasSignal);
+  });
+});
+
+await check('任务通道: create 只建会话不发消息（text 空）→ 不 followup', async () => {
+  const { services, calls } = makeTaskServices();
+  await withTaskHost([
+    { task_id: 't-2', kind: 'create', cwd: 'D:/work/demo', text: '' },
+  ], services, {}, async (seen) => {
+    assert.ok(await waitUntil(() => seen.acks.length > 0), 'ack 没到');
+    assert.strictEqual(calls.followup.length, 0);
+    assert.strictEqual(seen.acks[0].ok, true);
+    assert.strictEqual(seen.acks[0].session_id, 'session-99999999-8888-4777-8666-555555555555');
+  });
+});
+
+await check('任务通道: create 宿主拒绝（预设不存在）→ ack ok:false 带错误码', async () => {
+  const err = new Error('preset not found');
+  err.code = 'agent-preset/not-found';
+  const { services } = makeTaskServices({ createError: err });
+  await withTaskHost([
+    { task_id: 't-3', kind: 'create', cwd: 'D:/work/demo', agentPreset: 'nope', text: 'x' },
+  ], services, {}, async (seen) => {
+    assert.ok(await waitUntil(() => seen.acks.length > 0), 'ack 没到');
+    assert.strictEqual(seen.acks[0].ok, false);
+    assert.match(seen.acks[0].error, /agent-preset\/not-found/);
+  });
+});
+
+await check('任务通道: 宿主没有 sessionController → ack ok:false 说清楚', async () => {
+  const { services } = makeTaskServices();
+  delete services.sessionController;
+  await withTaskHost([
+    { task_id: 't-4', kind: 'create', cwd: 'D:/work/demo', text: 'x' },
+  ], services, {}, async (seen) => {
+    assert.ok(await waitUntil(() => seen.acks.length > 0), 'ack 没到');
+    assert.strictEqual(seen.acks[0].ok, false);
+    assert.match(seen.acks[0].error, /sessionController/);
+  });
+});
+
+await check('任务通道: skills → 按目录列（modelInvocable 如实带回）', async () => {
+  const { services, calls } = makeTaskServices();
+  await withTaskHost([
+    { task_id: 't-5', kind: 'skills', cwd: 'D:/work/demo' },
+  ], services, {}, async (seen) => {
+    assert.ok(await waitUntil(() => seen.acks.length > 0), 'ack 没到');
+    assert.deepStrictEqual(calls.list, [['skills', { cwd: 'D:/work/demo' }]]);
+    const ack = seen.acks[0];
+    assert.strictEqual(ack.ok, true, ack.error);
+    assert.strictEqual(ack.skills.length, 2);
+    assert.strictEqual(ack.skills[0].name, 'agentrmc-pet');
+    assert.strictEqual(ack.skills[1].modelInvocable, false);
+  });
+});
+
+await check('任务通道: mcp disable → settings.mutate 改 servers.<名>.enabled（带 revision）', async () => {
+  const { services, calls } = makeTaskServices();
+  await withTaskHost([
+    { task_id: 't-6', kind: 'mcp', action: 'disable', name: 'github' },
+  ], services, {}, async (seen) => {
+    assert.ok(await waitUntil(() => seen.acks.length > 0), 'ack 没到');
+    assert.deepStrictEqual(calls.mutate, [{
+      ns: 'mcp-manager',
+      ops: [{ op: 'set', path: ['servers', 'github', 'enabled'], value: false }],
+      rev: 7,
+    }]);
+    assert.strictEqual(seen.acks[0].ok, true, seen.acks[0].error);
+    assert.strictEqual(seen.acks[0].enabled, false);
+  });
+});
+
+await check('任务通道: mcp enable 不在设置里的名字 → ack ok:false（插件自带的改不了）', async () => {
+  const { services, calls } = makeTaskServices();
+  await withTaskHost([
+    { task_id: 't-7', kind: 'mcp', action: 'enable', name: 'not-configured' },
+  ], services, {}, async (seen) => {
+    assert.ok(await waitUntil(() => seen.acks.length > 0), 'ack 没到');
+    assert.strictEqual(calls.mutate.length, 0);
+    assert.strictEqual(seen.acks[0].ok, false);
+    assert.match(seen.acks[0].error, /not-configured/);
+  });
+});
+
+await check('任务通道: mcp probe / restart → 调管理器并回结果', async () => {
+  const { services, calls } = makeTaskServices();
+  await withTaskHost([
+    { task_id: 't-8', kind: 'mcp', action: 'probe', name: 'github' },
+    { task_id: 't-9', kind: 'mcp', action: 'restart', name: 'broken' },
+  ], services, {}, async (seen) => {
+    assert.ok(await waitUntil(() => seen.acks.length >= 2), 'ack 没到齐');
+    const probe = seen.acks.find((a) => a.task_id === 't-8');
+    assert.strictEqual(probe.ok, true, probe.error);
+    assert.strictEqual(probe.probe.ok, true);
+    assert.strictEqual(probe.probe.durationMs, 42);
+    assert.deepStrictEqual(probe.probe.toolNames, ['search', 'issue']);
+    const restart = seen.acks.find((a) => a.task_id === 't-9');
+    assert.strictEqual(restart.ok, true, restart.error);
+    assert.deepStrictEqual(calls.list, [['restart', 'broken']]);
+  });
+});
+
+await check('任务通道: browse → directoryPickerController.list(path, signal) 回目录条目', async () => {
+  const { services, calls } = makeTaskServices();
+  await withTaskHost([
+    { task_id: 't-10', kind: 'browse', path: 'D:/work' },
+  ], services, {}, async (seen) => {
+    assert.ok(await waitUntil(() => seen.acks.length > 0), 'ack 没到');
+    assert.deepStrictEqual(calls.list, [['browse', 'D:/work', true]]);
+    const listing = seen.acks[0].listing;
+    assert.strictEqual(listing.path, 'D:/work');
+    assert.deepStrictEqual(listing.entries.map((e) => e.name), ['work', '.git']);
+    assert.strictEqual(listing.entries[1].hidden, true);
+    assert.deepStrictEqual(listing.crumbs, [{ name: 'D:', path: 'D:/' }]);
+  });
+});
+
+await check('任务通道: browse mkdir → createDirectory(parent, name) → 回新路径', async () => {
+  const { services, calls } = makeTaskServices();
+  await withTaskHost([
+    { task_id: 't-11', kind: 'browse', action: 'mkdir', parent: 'D:/work', name: '新项目' },
+  ], services, {}, async (seen) => {
+    assert.ok(await waitUntil(() => seen.acks.length > 0), 'ack 没到');
+    assert.deepStrictEqual(calls.list, [['mkdir', 'D:/work', '新项目']]);
+    assert.strictEqual(seen.acks[0].ok, true, seen.acks[0].error);
+    assert.strictEqual(seen.acks[0].path, 'D:/work/新项目');
+  });
+});
+
+await check('任务通道: 宿主目录选择器是 native 后端（list 报 unavailable）→ 插件 fs 兜底列目录 / 建目录', async () => {
+  // 2026-12-20 手机截图实锤：桌面端组合的是 native 选择器，list 抛
+  // directory-picker/unavailable。插件与宿主同进程，应直接用 fs 列。
+  const os = await import('node:os');
+  const fsMod = await import('node:fs');
+  const tmp = fsMod.mkdtempSync(path.join(os.tmpdir(), 'agentrmc-browse-'));
+  fsMod.mkdirSync(path.join(tmp, 'zeta'));
+  fsMod.mkdirSync(path.join(tmp, 'Alpha'));
+  fsMod.mkdirSync(path.join(tmp, '.hidden'));
+  fsMod.writeFileSync(path.join(tmp, 'file.txt'), 'x');
+  const { services, calls } = makeTaskServices();
+  const unavailable = () => {
+    const err = new Error('directoryPicker.list needs the browse capability; the composed picker serves "native"');
+    err.code = 'directory-picker/unavailable';
+    return err;
+  };
+  services.directoryPickerController = {
+    capability: () => ({ kind: 'native', pick: async () => null }),
+    list: async () => { calls.list.push(['host-list']); throw unavailable(); },
+    createDirectory: async () => { calls.list.push(['host-mkdir']); throw unavailable(); },
+  };
+  await withTaskHost([
+    { task_id: 't-b1', kind: 'browse', path: tmp },
+    { task_id: 't-b2', kind: 'browse', action: 'mkdir', parent: tmp, name: '新目录' },
+  ], services, {}, async (seen) => {
+    assert.ok(await waitUntil(() => seen.acks.length >= 2), 'ack 没到齐: ' + JSON.stringify(seen.acks));
+    const b1 = seen.acks.find((a) => a.task_id === 't-b1');
+    assert.strictEqual(b1.ok, true, b1.error);
+    const names = b1.listing.entries.map((e) => e.name);
+    assert.deepStrictEqual(names, ['.hidden', 'Alpha', 'zeta'], JSON.stringify(names));
+    assert.strictEqual(b1.listing.entries[0].hidden, true);
+    assert.strictEqual(b1.listing.path, tmp);
+    assert.ok(b1.listing.crumbs[b1.listing.crumbs.length - 1].path === tmp, 'crumbs 末尾是当前目录');
+    assert.ok(Array.isArray(b1.listing.drives) && b1.listing.drives.length >= 1, 'drives: 盘符根列表', JSON.stringify(b1.listing.drives));
+    if (process.platform === 'win32') assert.ok(b1.listing.drives.some((d) => /^[A-Z]:[\\/]$/.test(d)), 'win: 至少列出一个盘符根');
+    const b2 = seen.acks.find((a) => a.task_id === 't-b2');
+    assert.strictEqual(b2.ok, true, b2.error);
+    assert.ok(fsMod.existsSync(path.join(tmp, '新目录')), '目录建出来了');
+    // 能力表已经说是 native 后端时不打宿主 list（省一次必然抛错的调用），直接 fs 兜底。
+    assert.strictEqual(calls.list.filter((c) => c[0] === 'host-list').length, 0, 'native 后端不调宿主 list');
+    fsMod.rmSync(tmp, { recursive: true, force: true });
+  });
+});
+
+await check('任务通道: newTask=false 不轮询也不推目录', async () => {
+  const { services } = makeTaskServices();
+  await withTaskHost([], services, { newTask: false }, async (seen) => {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.strictEqual(seen.pendingUrls.length, 0);
+    assert.strictEqual(seen.catalog.length, 0);
+  });
+});
+
 fs.rmSync(SPOOL_ROOT, { recursive: true, force: true });
 
 const total = passed + failures.length;

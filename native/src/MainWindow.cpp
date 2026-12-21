@@ -6817,10 +6817,10 @@ void MainWindow::showLanDialog() {
     auto *devTitle = new QLabel(QString::fromUtf8("已配对设备"));
     devTitle->setObjectName("cardTitle");
     devHead->addWidget(devTitle, 1);
-    auto *cleanBtn = new QPushButton(QString::fromUtf8("清理同名重复"));
+    auto *cleanBtn = new QPushButton(QString::fromUtf8("清理重复设备"));
     cleanBtn->setObjectName("ghostSmall");
     cleanBtn->setToolTip(QString::fromUtf8(
-        "同名设备只保留最近访问的一条，其余重复记录删除"));
+        "同名或同 IP 的设备只保留最近访问的一条，其余重复记录删除"));
     devHead->addWidget(cleanBtn);
     lay->addLayout(devHead);
     auto *devBox = new QVBoxLayout;
@@ -6867,26 +6867,67 @@ void MainWindow::showLanDialog() {
         }
         const QJsonArray devices =
             lan.value(QStringLiteral("devices")).toArray();
-        // 同名重复计数与 LanWebServer::dedupeDevices 同一口径（trim + 折叠空白 +
-        // 忽略大小写）：只按同名合并，不同手机即使同叫「Android 手机」也要用户
-        // 明确点「清理同名重复」才合并。
-        QHash<QString, int> nameCounts;
-        for (const QJsonValue &value : devices) {
-            const QString raw = value.toObject()
-                                    .value(QStringLiteral("name"))
+        // 重复设备计数与 LanWebServer::dedupeDevices 同一口径：规范化同名
+        //（trim + 折叠空白 + 忽略大小写）或同一非空 IP 的记录并成一组。
+        const int devCount = devices.size();
+        QList<int> parent;
+        parent.reserve(devCount);
+        for (int i = 0; i < devCount; ++i) {
+            parent.append(i);
+        }
+        const auto findRoot = [&parent](int x) {
+            while (parent.at(x) != x) {
+                const int p = parent.at(x);
+                parent[x] = parent.at(p);
+                x = parent.at(x);
+            }
+            return x;
+        };
+        const auto unite = [&parent, &findRoot](int a, int b) {
+            a = findRoot(a);
+            b = findRoot(b);
+            if (a != b) {
+                parent[b] = a;
+            }
+        };
+        QHash<QString, int> firstByName;
+        QHash<QString, int> firstByIp;
+        for (int i = 0; i < devCount; ++i) {
+            const QJsonObject device = devices.at(i).toObject();
+            const QString raw = device.value(QStringLiteral("name"))
                                     .toString()
                                     .simplified();
-            const QString key =
+            const QString nameKey =
                 (raw.isEmpty() ? QString::fromUtf8("手机") : raw)
                     .toCaseFolded();
-            ++nameCounts[key];
+            const auto nameIt = firstByName.constFind(nameKey);
+            if (nameIt == firstByName.constEnd()) {
+                firstByName.insert(nameKey, i);
+            } else {
+                unite(i, nameIt.value());
+            }
+            const QString ip = device.value(QStringLiteral("ip"))
+                                   .toString()
+                                   .trimmed();
+            if (!ip.isEmpty()) {
+                const auto ipIt = firstByIp.constFind(ip);
+                if (ipIt == firstByIp.constEnd()) {
+                    firstByIp.insert(ip, i);
+                } else {
+                    unite(i, ipIt.value());
+                }
+            }
         }
-        const int dupCount = devices.size() - nameCounts.size();
+        QSet<int> roots;
+        for (int i = 0; i < devCount; ++i) {
+            roots.insert(findRoot(i));
+        }
+        const int dupCount = devCount - roots.size();
         cleanBtn->setVisible(dupCount > 0);
         cleanBtn->setText(
             dupCount > 0
-                ? QString::fromUtf8("清理同名重复（%1）").arg(dupCount)
-                : QString::fromUtf8("清理同名重复"));
+                ? QString::fromUtf8("清理重复设备（%1）").arg(dupCount)
+                : QString::fromUtf8("清理重复设备"));
         const auto fmtTime = [](const QJsonValue &value) {
             const QString raw = value.toString();
             QDateTime t = QDateTime::fromString(raw, Qt::ISODateWithMs);
@@ -6918,17 +6959,21 @@ void MainWindow::showLanDialog() {
                 device.value(QStringLiteral("name")).toString());
             col->addWidget(name);
             const QString id = device.value(QStringLiteral("id")).toString();
+            const QString ip =
+                device.value(QStringLiteral("ip")).toString().trimmed();
             auto *meta = new QLabel(
-                QString::fromUtf8("配对 %1 · 最近 %2 · 编号 %3")
+                QString::fromUtf8("配对 %1 · 最近 %2 · IP %3 · 编号 %4")
                     .arg(fmtTime(device.value(QStringLiteral("pairedAt"))),
                          fmtTime(device.value(QStringLiteral("lastSeen"))),
+                         ip.isEmpty() ? QString::fromUtf8("—") : ip,
                          id.left(6)));
             meta->setObjectName("muted");
             meta->setToolTip(
-                QString::fromUtf8("首次配对：%1\n最近访问：%2\n设备编号：%3")
+                QString::fromUtf8(
+                    "首次配对：%1\n最近访问：%2\nIP：%3\n设备编号：%4")
                     .arg(device.value(QStringLiteral("pairedAt")).toString(),
                          device.value(QStringLiteral("lastSeen")).toString(),
-                         id));
+                         ip.isEmpty() ? QString::fromUtf8("—") : ip, id));
             col->addWidget(meta);
             rl->addLayout(col, 1);
             auto *revoke = new QPushButton(QString::fromUtf8("吊销"));

@@ -1,6 +1,11 @@
 // LanWebServer 自测（移动端 M1）：配对/鉴权/白名单/路径越界/吊销/防爆破/开关。
 // 顺带锁死 AgentBridge 必须回环——暴露到局域网的只能是 LanWebServer。
 // 全部走本机临时端口（start(0)），不碰真实 45915/45916。
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#endif
+
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
@@ -38,7 +43,8 @@ void check(bool cond, const char *what, const QByteArray &context = QByteArray()
 // 发一个请求，收全响应（服务端 Connection: close，以断开为收齐信号）再校验。
 void request(QCoreApplication &app, quint16 port, const QByteArray &raw,
              const std::function<void(const QByteArray &)> &onResponse,
-             const std::function<void()> &next) {
+             const std::function<void()> &next,
+             const QByteArray &localAddr = QByteArray()) {
     auto *socket = new QTcpSocket(&app);
     auto *buf = new QByteArray();
     QObject::connect(socket, &QTcpSocket::connected, socket,
@@ -52,6 +58,29 @@ void request(QCoreApplication &app, quint16 port, const QByteArray &raw,
                          socket->deleteLater();
                          next();
                      });
+    // 不同「设备」用不同 loopback 源地址模拟不同手机 IP（服务端按 IP 复用）。
+    // Qt 的 QTcpSocket::bind 在 Windows 上报 Unsupported socket operation，
+    // 所以这里先用原生 Winsock 建并绑定 socket，再交给 QTcpSocket 去连接。
+    if (!localAddr.isEmpty()) {
+#ifdef _WIN32
+        SOCKET raw = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = 0;
+        const bool parsed =
+            ::inet_pton(AF_INET, localAddr.constData(), &addr.sin_addr) == 1;
+        const bool bound =
+            raw != INVALID_SOCKET && parsed &&
+            ::bind(raw, reinterpret_cast<const sockaddr *>(&addr),
+                   sizeof(addr)) == 0;
+        if (bound) {
+            socket->setSocketDescriptor(static_cast<qintptr>(raw),
+                                        QAbstractSocket::UnconnectedState);
+        } else if (raw != INVALID_SOCKET) {
+            ::closesocket(raw);
+        }
+#endif
+    }
     socket->connectToHost(QHostAddress::LocalHost, port);
 }
 
@@ -336,11 +365,15 @@ int main(int argc, char **argv) {
 
     QByteArray token;       // 配对成功后拿到的设备令牌
     QByteArray retiredToken;  // 重复配对前的旧令牌，轮换后必须失效
+    QByteArray secondToken;
     QString deviceId;
+    QString secondDeviceId;
     QString firstPairedAt;
     QString otherDeviceId;
     QString dupFirstId;
     QString dupSecondId;
+    QString ipDupFirstId;
+    QString ipDupSecondId;
     QByteArray pairingCode;
 
     Seq seq;
@@ -349,6 +382,12 @@ int main(int argc, char **argv) {
         return [&, raw, verify](std::function<void()> next) {
             request(app, port, raw, verify, next);
         };
+    };
+    const auto requestFrom = [&](const QByteArray &raw,
+                                 const QByteArray &localAddr,
+                                 const std::function<void(const QByteArray &)> &verify,
+                                 const std::function<void()> &next) {
+        request(app, port, raw, verify, next, localAddr);
     };
 
     // 1. 静态页免鉴权。
@@ -553,6 +592,9 @@ int main(int argc, char **argv) {
                     check(dev.value(QStringLiteral("name")).toString() ==
                               QString::fromUtf8("测试手机"),
                           "device name");
+                    check(dev.value(QStringLiteral("ip")).toString() ==
+                              QStringLiteral("127.0.0.1"),
+                          "device stores peer ip");
                     // 落盘的只能是哈希：原始令牌与配对码都不许出现。
                     const QByteArray dump =
                         QJsonDocument(persisted).toJson();
@@ -573,6 +615,7 @@ int main(int argc, char **argv) {
                 next);
     });
     // 9b. 助记词格式 + 空格归一化：12 个词；手机连着打（去空格）也能配对。
+    // 用不同 loopback 源 IP 模拟另一台手机（同 IP 会被当成同一台复用）。
     seq.add([&](std::function<void()> next) {
         const QString code = lan.beginPairing();
         const QStringList words = code.split(QLatin1Char(' '));
@@ -581,19 +624,27 @@ int main(int argc, char **argv) {
         noSpace.remove(QLatin1Char(' '));
         const QByteArray body =
             QByteArray("{\"code\":\"") + noSpace.toUtf8() + "\"}";
-        request(app, port, post("/m/pair", body, csrf()),
-                [&](const QByteArray &resp) {
-                    check(resp.startsWith("HTTP/1.1 200"),
-                          "pair no-space normalized 200", resp);
-                    const QJsonArray devs = lan.devices();
-                    check(devs.size() == 2, "new unnamed device appended",
-                          QByteArray::number(devs.size()));
-                    check(devs.last().toObject()
-                                  .value(QStringLiteral("name"))
-                                  .toString() == QString::fromUtf8("手机"),
-                          "unnamed device falls back to 手机");
-                },
-                next);
+        requestFrom(post("/m/pair", body, csrf()), "127.0.0.2",
+                    [&](const QByteArray &resp) {
+                        check(resp.startsWith("HTTP/1.1 200"),
+                              "pair no-space normalized 200", resp);
+                        const QJsonArray devs = lan.devices();
+                        check(devs.size() == 2, "new device from other ip appended",
+                              QByteArray::number(devs.size()));
+                        const QJsonObject last = devs.last().toObject();
+                        check(last.value(QStringLiteral("name")).toString() ==
+                                  QString::fromUtf8("手机"),
+                              "unnamed device falls back to 手机");
+                        check(last.value(QStringLiteral("ip")).toString() ==
+                                  QStringLiteral("127.0.0.2"),
+                              "second device stores its ip");
+                        secondDeviceId =
+                            last.value(QStringLiteral("id")).toString();
+                        secondToken = tokenFromResponse(resp);
+                        check(!secondToken.isEmpty(), "second device token",
+                              resp);
+                    },
+                    next);
     });
     // 9b2. 同一浏览器（有效设备 cookie）再次配对：复用原记录不新增，令牌轮换，
     // 旧 cookie 立即失效，首次配对时间保留、lastSeen 刷新。
@@ -660,68 +711,123 @@ int main(int argc, char **argv) {
                 },
                 next);
     });
-    // 9b4. 真正不同的设备（没带 cookie）仍正常配对新增，绝不按同名误合并。
+    // 9b4. 真正不同的设备（没带 cookie、不同 IP）仍正常配对新增，绝不按同名误合并。
     seq.add([&](std::function<void()> next) {
         const QString code = lan.beginPairing();
         const QByteArray body = QByteArray("{\"code\":\"") + code.toUtf8() +
                                 "\",\"name\":\"另一台手机\"}";
-        request(app, port, post("/m/pair", body, csrf()),
-                [&](const QByteArray &resp) {
-                    check(resp.startsWith("HTTP/1.1 200"),
-                          "separate new device pair 200", resp);
-                    const QByteArray newToken = tokenFromResponse(resp);
-                    check(!newToken.isEmpty(), "separate new device token", resp);
-                    const QJsonArray devs = lan.devices();
-                    check(devs.size() == 3, "separate new device appended",
-                          QByteArray::number(devs.size()));
-                    const QJsonObject last = devs.last().toObject();
-                    otherDeviceId =
-                        last.value(QStringLiteral("id")).toString();
-                    check(!otherDeviceId.isEmpty() &&
-                              otherDeviceId != deviceId,
-                          "separate new device has its own id");
-                    check(last.value(QStringLiteral("name")).toString() ==
-                              QString::fromUtf8("另一台手机"),
-                          "separate new device name kept");
+        requestFrom(post("/m/pair", body, csrf()), "127.0.0.3",
+                    [&](const QByteArray &resp) {
+                        check(resp.startsWith("HTTP/1.1 200"),
+                              "separate new device pair 200", resp);
+                        const QByteArray newToken = tokenFromResponse(resp);
+                        check(!newToken.isEmpty(), "separate new device token",
+                              resp);
+                        const QJsonArray devs = lan.devices();
+                        check(devs.size() == 3, "separate new device appended",
+                              QByteArray::number(devs.size()));
+                        const QJsonObject last = devs.last().toObject();
+                        otherDeviceId =
+                            last.value(QStringLiteral("id")).toString();
+                        check(!otherDeviceId.isEmpty() &&
+                                  otherDeviceId != deviceId &&
+                                  otherDeviceId != secondDeviceId,
+                              "separate new device has its own id");
+                        check(last.value(QStringLiteral("name")).toString() ==
+                                  QString::fromUtf8("另一台手机"),
+                              "separate new device name kept");
+                        check(last.value(QStringLiteral("ip")).toString() ==
+                                  QStringLiteral("127.0.0.3"),
+                              "separate new device stores its ip");
+                    },
+                    next);
+    });
+    // 9b4b. 同一台手机 cookie 丢了（无 Cookie）但还从同一个 IP 来配对：按 IP
+    // 复用原记录，不新增一条，也不再产生「一机多条」；旧令牌轮换失效。
+    seq.add([&](std::function<void()> next) {
+        const QString code = lan.beginPairing();
+        const QByteArray body = QByteArray("{\"code\":\"") + code.toUtf8() +
+                                "\",\"name\":\"手机新版\"}";
+        const QByteArray oldToken = secondToken;
+        retiredToken = oldToken;
+        requestFrom(post("/m/pair", body, csrf()), "127.0.0.2",
+                    [&, oldToken](const QByteArray &resp) {
+                        check(resp.startsWith("HTTP/1.1 200"),
+                              "same-ip re-pair 200", resp);
+                        const QByteArray newToken = tokenFromResponse(resp);
+                        check(!newToken.isEmpty(), "same-ip re-pair new token",
+                              resp);
+                        check(newToken != oldToken, "same-ip re-pair rotates token");
+                        const QJsonArray devs = lan.devices();
+                        check(devs.size() == 3,
+                              "same-ip re-pair does not append device",
+                              QByteArray::number(devs.size()));
+                        const QJsonObject reused = devs.at(1).toObject();
+                        check(reused.value(QStringLiteral("id")).toString() ==
+                                  secondDeviceId,
+                              "same-ip re-pair keeps device id");
+                        check(reused.value(QStringLiteral("name")).toString() ==
+                                  QString::fromUtf8("手机新版"),
+                              "same-ip re-pair updates name");
+                        check(reused.value(QStringLiteral("ip")).toString() ==
+                                  QStringLiteral("127.0.0.2"),
+                              "same-ip re-pair keeps ip");
+                        const QByteArray dump =
+                            QJsonDocument(persisted).toJson();
+                        const QByteArray oldHash =
+                            QCryptographicHash::hash(
+                                oldToken, QCryptographicHash::Sha256)
+                                .toHex();
+                        check(!dump.contains(oldHash),
+                              "same-ip re-pair drops old token hash", dump);
+                    },
+                    next);
+    });
+    seq.add([&](std::function<void()> next) {
+        request(app, port, get("/m/state", cookieHeader(retiredToken)),
+                [](const QByteArray &resp) {
+                    check(resp.startsWith("HTTP/1.1 401"),
+                          "same-ip re-pair old token revoked", resp);
                 },
                 next);
     });
-    // 9b5. 现有重复数据清理：同名两条只保留最近访问的一条；不同名设备不动。
+    // 9b5. 现有重复数据清理：同名两条（不同 IP）只保留最近访问的一条；
+    // 不同名设备不动。
     seq.add([&](std::function<void()> next) {
         const QString code = lan.beginPairing();
         const QByteArray body = QByteArray("{\"code\":\"") + code.toUtf8() +
                                 "\",\"name\":\"Android 手机\"}";
-        request(app, port, post("/m/pair", body, csrf()),
-                [&](const QByteArray &resp) {
-                    check(resp.startsWith("HTTP/1.1 200"),
-                          "duplicate fixture pair 1", resp);
-                    const QJsonArray devs = lan.devices();
-                    check(devs.size() == 4, "duplicate fixture count 4",
-                          QByteArray::number(devs.size()));
-                    dupFirstId =
-                        devs.last().toObject().value(QStringLiteral("id"))
-                            .toString();
-                },
-                next);
+        requestFrom(post("/m/pair", body, csrf()), "127.0.0.4",
+                    [&](const QByteArray &resp) {
+                        check(resp.startsWith("HTTP/1.1 200"),
+                              "duplicate fixture pair 1", resp);
+                        const QJsonArray devs = lan.devices();
+                        check(devs.size() == 4, "duplicate fixture count 4",
+                              QByteArray::number(devs.size()));
+                        dupFirstId =
+                            devs.last().toObject().value(QStringLiteral("id"))
+                                .toString();
+                    },
+                    next);
     });
     seq.add([&](std::function<void()> next) {
         const QString code = lan.beginPairing();
         const QByteArray body = QByteArray("{\"code\":\"") + code.toUtf8() +
                                 "\",\"name\":\"Android 手机\"}";
-        request(app, port, post("/m/pair", body, csrf()),
-                [&](const QByteArray &resp) {
-                    check(resp.startsWith("HTTP/1.1 200"),
-                          "duplicate fixture pair 2", resp);
-                    const QJsonArray devs = lan.devices();
-                    check(devs.size() == 5, "duplicate fixture count 5",
-                          QByteArray::number(devs.size()));
-                    dupSecondId =
-                        devs.last().toObject().value(QStringLiteral("id"))
-                            .toString();
-                    check(dupSecondId != dupFirstId,
-                          "duplicate fixtures have distinct ids");
-                },
-                next);
+        requestFrom(post("/m/pair", body, csrf()), "127.0.0.5",
+                    [&](const QByteArray &resp) {
+                        check(resp.startsWith("HTTP/1.1 200"),
+                              "duplicate fixture pair 2", resp);
+                        const QJsonArray devs = lan.devices();
+                        check(devs.size() == 5, "duplicate fixture count 5",
+                              QByteArray::number(devs.size()));
+                        dupSecondId =
+                            devs.last().toObject().value(QStringLiteral("id"))
+                                .toString();
+                        check(dupSecondId != dupFirstId,
+                              "duplicate fixtures have distinct ids");
+                    },
+                    next);
     });
     seq.add([&](std::function<void()> next) {
         // 秒级时间戳可能撞在同一秒：显式安排两条同名记录的 lastSeen，验「留最近」。
@@ -776,6 +882,90 @@ int main(int argc, char **argv) {
         check(persisted.size() == 4, "dedupe persists cleaned list",
               QByteArray::number(persisted.size()));
         check(lan.dedupeDevices() == 0, "dedupe is idempotent");
+        next();
+    });
+    // 9b6. 同 IP 不同名的旧记录（同一台手机改过名）：清理时也并成一条，
+    // 保留最近访问的一条。
+    seq.add([&](std::function<void()> next) {
+        const QString code = lan.beginPairing();
+        const QByteArray body = QByteArray("{\"code\":\"") + code.toUtf8() +
+                                "\",\"name\":\"同IP甲\"}";
+        requestFrom(post("/m/pair", body, csrf()), "127.0.0.6",
+                    [&](const QByteArray &resp) {
+                        check(resp.startsWith("HTTP/1.1 200"),
+                              "same-ip fixture pair 1", resp);
+                        const QJsonArray devs = lan.devices();
+                        check(devs.size() == 5, "same-ip fixture count 5",
+                              QByteArray::number(devs.size()));
+                        ipDupFirstId =
+                            devs.last().toObject().value(QStringLiteral("id"))
+                                .toString();
+                    },
+                    next);
+    });
+    seq.add([&](std::function<void()> next) {
+        const QString code = lan.beginPairing();
+        const QByteArray body = QByteArray("{\"code\":\"") + code.toUtf8() +
+                                "\",\"name\":\"同IP乙\"}";
+        requestFrom(post("/m/pair", body, csrf()), "127.0.0.7",
+                    [&](const QByteArray &resp) {
+                        check(resp.startsWith("HTTP/1.1 200"),
+                              "same-ip fixture pair 2", resp);
+                        const QJsonArray devs = lan.devices();
+                        check(devs.size() == 6, "same-ip fixture count 6",
+                              QByteArray::number(devs.size()));
+                        ipDupSecondId =
+                            devs.last().toObject().value(QStringLiteral("id"))
+                                .toString();
+                    },
+                    next);
+    });
+    seq.add([&](std::function<void()> next) {
+        QJsonArray arranged = persisted;
+        bool firstFound = false, secondFound = false;
+        for (int i = 0; i < arranged.size(); ++i) {
+            QJsonObject d = arranged.at(i).toObject();
+            const QString id = d.value(QStringLiteral("id")).toString();
+            if (id == ipDupFirstId || id == ipDupSecondId) {
+                d.insert(QStringLiteral("ip"),
+                         QStringLiteral("192.168.9.9"));
+                if (id == ipDupFirstId) {
+                    d.insert(QStringLiteral("lastSeen"),
+                             QStringLiteral("2026-02-01T00:00:00Z"));
+                    firstFound = true;
+                } else {
+                    d.insert(QStringLiteral("lastSeen"),
+                             QStringLiteral("2026-02-02T00:00:00Z"));
+                    secondFound = true;
+                }
+                arranged.replace(i, d);
+            }
+        }
+        check(firstFound && secondFound, "same-ip fixtures located");
+        lan.setDevices(arranged);
+        const int removed = lan.dedupeDevices();
+        check(removed == 1, "dedupe merges same-ip different-name records",
+              QByteArray::number(removed));
+        const QJsonArray after = lan.devices();
+        check(after.size() == 5, "dedupe leaves one record per ip",
+              QByteArray::number(after.size()));
+        bool firstGone = true, secondKept = false, originalKept = false;
+        for (const QJsonValue &value : after) {
+            const QString id =
+                value.toObject().value(QStringLiteral("id")).toString();
+            if (id == ipDupFirstId) {
+                firstGone = false;
+            }
+            if (id == ipDupSecondId) {
+                secondKept = true;
+            }
+            if (id == deviceId) {
+                originalKept = true;
+            }
+        }
+        check(firstGone, "same-ip dedupe drops older record");
+        check(secondKept, "same-ip dedupe keeps most recently seen record");
+        check(originalKept, "same-ip dedupe leaves other devices untouched");
         next();
     });
     // 9c. 推荐地址排序：192.168 段（若有）必须排在其它网卡前面。

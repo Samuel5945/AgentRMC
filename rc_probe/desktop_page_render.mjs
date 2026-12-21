@@ -183,8 +183,8 @@ const SYSTEM = {
     urls: ['http://192.168.2.11:45916/m/', 'http://10.144.144.2:45916/m/'],
     pairing: { active: false, code: '' },
     devices: [
-      { id: 'd1', name: 'Android 手机', pairedAt: NOW - 3 * 3600e3, lastSeen: NOW - 6 * 60e3 },
-      { id: 'd2', name: 'PC2', pairedAt: NOW - 5 * 3600e3, lastSeen: NOW - 90 * 60e3 },
+      { id: 'd1', name: 'Android 手机', ip: '192.168.2.11', pairedAt: NOW - 3 * 3600e3, lastSeen: NOW - 6 * 60e3 },
+      { id: 'd2', name: 'PC2', ip: '192.168.2.24', pairedAt: NOW - 5 * 3600e3, lastSeen: NOW - 90 * 60e3 },
     ],
   },
   cursor: { enabled: true },

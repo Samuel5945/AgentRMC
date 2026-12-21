@@ -178,6 +178,47 @@ QString isoNow() {
     return QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
 }
 
+QString normalizedIp(const QString &raw) {
+    QString ip = raw.trimmed();
+    if (ip.startsWith(QStringLiteral("::ffff:"))) {
+        ip = ip.mid(7);
+    }
+    return ip;
+}
+
+QString deviceNameKey(const QJsonObject &device) {
+    QString name =
+        device.value(QStringLiteral("name")).toString().simplified();
+    if (name.isEmpty()) {
+        name = QString::fromUtf8("手机");
+    }
+    return name.toCaseFolded();
+}
+
+QString deviceIp(const QJsonObject &device) {
+    return normalizedIp(device.value(QStringLiteral("ip")).toString());
+}
+
+// 设备记录的「最近有效时间」：优先 lastSeen，缺失时退回 pairedAt。
+QDateTime deviceTime(const QJsonObject &device) {
+    const auto parse = [](const QString &raw) {
+        QDateTime t = QDateTime::fromString(raw, Qt::ISODateWithMs);
+        if (!t.isValid()) {
+            t = QDateTime::fromString(raw, Qt::ISODate);
+        }
+        return t;
+    };
+    QDateTime seen =
+        parse(device.value(QStringLiteral("lastSeen")).toString());
+    if (!seen.isValid()) {
+        seen = parse(device.value(QStringLiteral("pairedAt")).toString());
+    }
+    if (!seen.isValid()) {
+        seen = QDateTime::fromSecsSinceEpoch(0, Qt::UTC);
+    }
+    return seen;
+}
+
 // 上传/列目录/下载共用的定位字段（?id=&session=&project=&name=），
 // 一律 percent 解码。白名单之外的键直接丢，不往下游传。
 QJsonObject queryMeta(const QByteArray &query) {
@@ -396,51 +437,69 @@ bool LanWebServer::revokeDevice(const QString &id) {
 }
 
 int LanWebServer::dedupeDevices() {
-    // 同名重复合并：每个规范化设备名只留最近有效（lastSeen 最新，缺失时退回
-    // pairedAt）的一条。只按同名合并——不同手机自动生成的「Android 手机」本来
-    // 就同名，所以这个动作只由用户在系统页显式触发，不在配对时偷偷做。
-    const auto timeOf = [](const QJsonObject &device, const char *key) {
-        const QString raw =
-            device.value(QString::fromLatin1(key)).toString();
-        QDateTime t = QDateTime::fromString(raw, Qt::ISODateWithMs);
-        if (!t.isValid()) {
-            t = QDateTime::fromString(raw, Qt::ISODate);
+    // 重复设备合并：同一规范化设备名，或同一局域网 IP（非空）的记录并成一组
+    //（两组条件可传递），每组只留最近有效（lastSeen 最新，缺失时退回 pairedAt）
+    // 的一条。只由用户在系统页显式触发，不在配对时按名字偷偷合并。
+    const int n = devices_.size();
+    QList<int> parent;
+    parent.reserve(n);
+    for (int i = 0; i < n; ++i) {
+        parent.append(i);
+    }
+    const auto findRoot = [&parent](int x) {
+        while (parent.at(x) != x) {
+            const int p = parent.at(x);
+            parent[x] = parent.at(p);
+            x = parent.at(x);
         }
-        return t;
+        return x;
     };
-    QHash<QString, int> keepIndex;
-    QHash<QString, QDateTime> keepTime;
-    QStringList keys(devices_.size());
-    for (int i = 0; i < devices_.size(); ++i) {
+    const auto unite = [&parent, &findRoot](int a, int b) {
+        a = findRoot(a);
+        b = findRoot(b);
+        if (a != b) {
+            parent[b] = a;
+        }
+    };
+    QHash<QString, int> firstByName;
+    QHash<QString, int> firstByIp;
+    for (int i = 0; i < n; ++i) {
         const QJsonObject device = devices_.at(i).toObject();
-        QString name = device.value(QStringLiteral("name"))
-                           .toString()
-                           .simplified();
-        if (name.isEmpty()) {
-            name = QString::fromUtf8("手机");
+        const QString nameKey = deviceNameKey(device);
+        const auto nameIt = firstByName.constFind(nameKey);
+        if (nameIt == firstByName.constEnd()) {
+            firstByName.insert(nameKey, i);
+        } else {
+            unite(i, nameIt.value());
         }
-        const QString key = name.toCaseFolded();
-        keys[i] = key;
-        QDateTime seen = timeOf(device, "lastSeen");
-        if (!seen.isValid()) {
-            seen = timeOf(device, "pairedAt");
+        const QString ip = deviceIp(device);
+        if (!ip.isEmpty()) {
+            const auto ipIt = firstByIp.constFind(ip);
+            if (ipIt == firstByIp.constEnd()) {
+                firstByIp.insert(ip, i);
+            } else {
+                unite(i, ipIt.value());
+            }
         }
-        if (!seen.isValid()) {
-            seen = QDateTime::fromSecsSinceEpoch(0, Qt::UTC);
+    }
+    QHash<int, int> winner;
+    for (int i = 0; i < n; ++i) {
+        const int root = findRoot(i);
+        const auto it = winner.constFind(root);
+        if (it == winner.constEnd()) {
+            winner.insert(root, i);
+            continue;
         }
-        const auto it = keepIndex.constFind(key);
-        if (it == keepIndex.constEnd()) {
-            keepIndex.insert(key, i);
-            keepTime.insert(key, seen);
-        } else if (seen > keepTime.value(key)) {
-            keepIndex[key] = i;
-            keepTime[key] = seen;
+        const QJsonObject current = devices_.at(i).toObject();
+        const QJsonObject best = devices_.at(it.value()).toObject();
+        if (deviceTime(current) > deviceTime(best)) {
+            winner[root] = i;
         }
     }
     QJsonArray kept;
     int removed = 0;
-    for (int i = 0; i < devices_.size(); ++i) {
-        if (keepIndex.value(keys.at(i)) == i) {
+    for (int i = 0; i < n; ++i) {
+        if (winner.value(findRoot(i)) == i) {
             kept.append(devices_.at(i));
         } else {
             ++removed;
@@ -1204,7 +1263,7 @@ void LanWebServer::routePair(QTcpSocket *socket,
         finish(socket, "403 Forbidden");
         return;
     }
-    const QString ip = socket->peerAddress().toString();
+    const QString ip = normalizedIp(socket->peerAddress().toString());
     const QDateTime now = QDateTime::currentDateTimeUtc();
     PairFail &fail = pairFails_[ip];
     if (fail.lockedUntil.isValid() && now < fail.lockedUntil) {
@@ -1232,14 +1291,16 @@ void LanWebServer::routePair(QTcpSocket *socket,
         obj.value(QStringLiteral("name")).toString().simplified().left(40);
     const QString name =
         providedName.isEmpty() ? QString::fromUtf8("手机") : providedName;
-    // 同一个浏览器带着有效设备 cookie 再来配对（重复扫码 / 刷新带码链接 /
-    // 已配对手机再次打开二维码）：复用原设备记录，只换新令牌，不再 append
-    // 一条新的。只认有效令牌，绝不按设备名合并——不同手机的默认名可能一样。
+    // 同一台手机再来配对（重复扫码 / 刷新带码链接 / cookie 丢了但还在同一
+    // 局域网 IP）：复用原设备记录，只换新令牌，不再 append 一条新的。先认
+    // 有效设备令牌（最准），没有令牌再认配对来源 IP；绝不按设备名自动合并
+    // ——不同手机的默认名可能一样。
     QByteArray existingToken = headerValue(headerLines, "x-agentrmc-token");
     if (existingToken.isEmpty()) {
         existingToken = cookieToken(headerLines);
     }
     int existingIndex = -1;
+    bool matchedByToken = false;
     if (!existingToken.isEmpty()) {
         const QByteArray existingHash =
             QCryptographicHash::hash(existingToken, QCryptographicHash::Sha256)
@@ -1253,9 +1314,27 @@ void LanWebServer::routePair(QTcpSocket *socket,
                         .toString()
                         .toUtf8())) {
                 existingIndex = i;
+                matchedByToken = true;
                 break;
             }
         }
+    }
+    bool matchedByIp = false;
+    if (existingIndex < 0 && !ip.isEmpty()) {
+        // 同一 IP 若已有多条（老数据/并发配对残留），挑最近访问的一条，其余
+        // 在同 IP 复用时一起清掉。
+        for (int i = 0; i < devices_.size(); ++i) {
+            const QJsonObject device = devices_.at(i).toObject();
+            if (deviceIp(device) != ip) {
+                continue;
+            }
+            if (existingIndex < 0 ||
+                deviceTime(device) >
+                    deviceTime(devices_.at(existingIndex).toObject())) {
+                existingIndex = i;
+            }
+        }
+        matchedByIp = existingIndex >= 0;
     }
     const QByteArray token = randomBytes(16).toHex();
     const QString tokenHash = QString::fromLatin1(
@@ -1266,17 +1345,36 @@ void LanWebServer::routePair(QTcpSocket *socket,
             updated.insert(QStringLiteral("name"), providedName);
         }
         updated.insert(QStringLiteral("tokenHash"), tokenHash);
+        if (!ip.isEmpty()) {
+            updated.insert(QStringLiteral("ip"), ip);
+        }
         if (!updated.contains(QStringLiteral("pairedAt"))) {
             updated.insert(QStringLiteral("pairedAt"), isoNow());
         }
         updated.insert(QStringLiteral("lastSeen"), isoNow());
-        devices_.replace(existingIndex, updated);
+        if (matchedByIp && !matchedByToken) {
+            QJsonArray kept;
+            for (int i = 0; i < devices_.size(); ++i) {
+                if (i == existingIndex) {
+                    kept.append(updated);
+                    continue;
+                }
+                if (deviceIp(devices_.at(i).toObject()) == ip) {
+                    continue;  // 同一 IP 的其余重复记录
+                }
+                kept.append(devices_.at(i));
+            }
+            devices_ = kept;
+        } else {
+            devices_.replace(existingIndex, updated);
+        }
     } else {
         const QJsonObject device{
             {QStringLiteral("id"),
              QString::fromLatin1(randomBytes(4).toHex())},
             {QStringLiteral("name"), name},
             {QStringLiteral("tokenHash"), tokenHash},
+            {QStringLiteral("ip"), ip},
             {QStringLiteral("pairedAt"), isoNow()},
             {QStringLiteral("lastSeen"), isoNow()},
         };

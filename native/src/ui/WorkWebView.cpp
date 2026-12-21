@@ -1727,7 +1727,7 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
       <div class="lanrow" id="lanDevRow">
         <span class="mutedline" id="lanDevSummary"></span>
         <span class="spacer"></span>
-        <button class="btn" id="lanCleanBtn" hidden title="同名设备只保留最近访问的一条，其余删除">清理同名重复</button>
+        <button class="btn" id="lanCleanBtn" hidden title="同名或同 IP 的设备只保留最近访问的一条，其余删除">清理重复设备</button>
       </div>
       <div id="lanDevices"></div>
     </div>
@@ -2081,6 +2081,21 @@ function hhmmD(iso){const t=Date.parse(iso||'');if(isNaN(t)) return '—';
   const hm=String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
   return d.toDateString()===n.toDateString()?hm:(d.getMonth()+1)+'/'+d.getDate()+' '+hm;}
 function devKey(name){return String(name||'手机').trim().replace(/\s+/g,' ').toLowerCase();}
+function dupDevCount(devs){
+ // 同名或同 IP（非空）的设备并成一组，和 LanWebServer::dedupeDevices 同一口径。
+ const p=devs.map((_,i)=>i);
+ const find=x=>{while(p[x]!==x){p[x]=p[p[x]];x=p[x];}return x;};
+ const unite=(a,b)=>{a=find(a);b=find(b);if(a!==b)p[b]=a;};
+ const byName={},byIp={};
+ devs.forEach((d,i)=>{
+  const nk=devKey(d.name);
+  if(nk in byName)unite(i,byName[nk]);else byName[nk]=i;
+  const ip=String(d.ip||'').trim();
+  if(ip){if(ip in byIp)unite(i,byIp[ip]);else byIp[ip]=i;}
+ });
+ const roots=new Set();devs.forEach((_,i)=>roots.add(find(i)));
+ return devs.length-roots.size;
+}
 function rank(s){return s==='needs-me'?0:s==='review'?1:s==='working'?2:3;}
 // 必须 post 对象：postMessage(JSON.stringify(obj)) 传的是字符串，
 // C++ 侧 get_WebMessageAsJson 拿到的是带引号的字符串字面量，.object() 解出空，
@@ -2354,14 +2369,12 @@ function renderLan(l){
     wrap.hidden=true;$('lanQr').dataset.sig='';
   }
   const devs=l.devices||[];
-  const nameCounts={};
-  devs.forEach(d=>{const k=devKey(d.name);nameCounts[k]=(nameCounts[k]||0)+1;});
-  const dupCount=devs.length-Object.keys(nameCounts).length;
+  const dupCount=dupDevCount(devs);
   $('lanDevSummary').textContent=devs.length
-    ?('已配对 '+devs.length+' 台'+(dupCount?('（同名重复 '+dupCount+' 条）'):'')):'';
+    ?('已配对 '+devs.length+' 台'+(dupCount?('（重复 '+dupCount+' 条）'):'')):'';
   const clean=$('lanCleanBtn');
   clean.hidden=dupCount<=0;
-  clean.textContent=dupCount?('清理同名重复（'+dupCount+'）'):'清理同名重复';
+  clean.textContent=dupCount?('清理重复设备（'+dupCount+'）'):'清理重复设备';
   clean.onclick=()=>postObj({cmd:'lanDedupe'});
   const dv=$('lanDevices');dv.replaceChildren();
   devs.forEach(d=>{
@@ -2369,9 +2382,9 @@ function renderLan(l){
     const n=document.createElement('span');n.className='dn';n.textContent=d.name||'手机';
     const m=document.createElement('span');m.className='dm';
     m.textContent='配对 '+hhmmD(d.pairedAt)+' · 最近 '+hhmmD(d.lastSeen)
-      +(d.id?' · 编号 '+String(d.id).slice(0,6):'');
+      +(d.ip?' · IP '+d.ip:'')+(d.id?' · 编号 '+String(d.id).slice(0,6):'');
     m.title='首次配对 '+(d.pairedAt||'—')+' · 最近访问 '+(d.lastSeen||'—')
-      +(d.id?' · 设备编号 '+d.id:'');
+      +(d.ip?' · IP '+d.ip:'')+(d.id?' · 设备编号 '+d.id:'');
     const rev=document.createElement('button');rev.className='btn';
     rev.textContent='吊销';rev.style.padding='2px 8px';
     rev.title='吊销后这台手机的令牌立即失效，要重新配对';

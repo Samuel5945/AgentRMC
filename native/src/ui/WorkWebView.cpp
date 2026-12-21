@@ -692,6 +692,7 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
     return QString::fromUtf8(R"HTML(<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <style>
  :root{
+  color-scheme:light;
   --bg:#f3f5f8;
   /* classic 浅色两停同色（平涂）；美术主题由 state.theme 覆写为各自的 card.bg/card.bg2。 */
   --surface:#ffffff;--surface2:#ffffff;
@@ -737,6 +738,14 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
    border:1px solid var(--w14);border-radius:8px;padding:3px 6px}
  select:hover{background:var(--w10);border-color:var(--w30)}
  select:focus{outline:none;background:var(--w10);border-color:var(--accent)}
+ /* 原生 select 展开层（WebView2/Chromium）：底用 applyTheme 算出的实色 --panel，
+    字用主题主字色；配合 html 的 color-scheme 深/浅，禁止深色主题下白底浅字。
+    option:checked/hover 给主题色高亮，所有页面（按键映射/模型/文件等）统一。 */
+ select option, select optgroup{background-color:var(--panel,var(--raised));
+   color:var(--text)}
+ select option:checked, select option:hover{
+   background-color:var(--option-hi,var(--a36,var(--a26)));color:var(--text)}
+ select option:disabled{color:var(--faint)}
  .ghost{border:0;background:transparent;color:var(--text-dim);
    font-size:var(--f11);padding:2px 6px;cursor:default}
  .ghost:hover{color:var(--accent)}
@@ -1727,7 +1736,7 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
       <div class="lanrow" id="lanDevRow">
         <span class="mutedline" id="lanDevSummary"></span>
         <span class="spacer"></span>
-        <button class="btn" id="lanCleanBtn" hidden title="同名或同 IP 的设备只保留最近访问的一条，其余删除">清理重复设备</button>
+        <button class="btn" id="lanCleanBtn" hidden title="同一设备标识或同一令牌的重复记录只保留最近访问的一条，同名或同 IP 的不同设备不合并">清理重复设备</button>
       </div>
       <div id="lanDevices"></div>
     </div>
@@ -2007,6 +2016,22 @@ function applyTheme(t){
   const panel = panelSolid(t);
   if(panel) s.setProperty('--panel', panel);
   setPanelSolid(panel);
+  // 原生控件（select 展开层/滚动条/输入框）跟随主题明暗：按面板实测亮度切
+  // color-scheme，深色主题下不会再弹出系统白底浅字的下拉列表。
+  const pcol = rgbaOf(panel || t['card.bg'] || t.bg);
+  if(pcol){
+    const lum = pcol[0]*0.299 + pcol[1]*0.587 + pcol[2]*0.114;
+    s.colorScheme = lum > 140 ? 'light' : 'dark';
+  }
+  // 下拉选中/悬停高亮：把主题强调色按透明度合到实色面板上，得到**实色**高亮
+  // （原生 option 在 WebView2 里叠加半透明底不可靠，且要保证文字对比度）。
+  const hiSrc = rgbaOf(t.a36 || t.a26 || t.accent);
+  if(pcol && hiSrc){
+    const hiA = Math.max(0.18, Math.min(0.42, hiSrc[3] || 0.28));
+    const mixCh = i => Math.round(hiSrc[i]*hiA + pcol[i]*(1-hiA));
+    s.setProperty('--option-hi',
+      'rgb('+mixCh(0)+','+mixCh(1)+','+mixCh(2)+')');
+  }
   // 字号倍率：和 ThemeManager::scaledPx 同一套算法（四舍五入到整像素、下限 7px），
   // 否则 QSS 缩了、这一页还是老尺寸，一眼看出不齐。
   const fs = t.fontScale || 1;
@@ -2080,22 +2105,7 @@ function hhmmD(iso){const t=Date.parse(iso||'');if(isNaN(t)) return '—';
   const d=new Date(t),n=new Date();
   const hm=String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
   return d.toDateString()===n.toDateString()?hm:(d.getMonth()+1)+'/'+d.getDate()+' '+hm;}
-function devKey(name){return String(name||'手机').trim().replace(/\s+/g,' ').toLowerCase();}
-function dupDevCount(devs){
- // 同名或同 IP（非空）的设备并成一组，和 LanWebServer::dedupeDevices 同一口径。
- const p=devs.map((_,i)=>i);
- const find=x=>{while(p[x]!==x){p[x]=p[p[x]];x=p[x];}return x;};
- const unite=(a,b)=>{a=find(a);b=find(b);if(a!==b)p[b]=a;};
- const byName={},byIp={};
- devs.forEach((d,i)=>{
-  const nk=devKey(d.name);
-  if(nk in byName)unite(i,byName[nk]);else byName[nk]=i;
-  const ip=String(d.ip||'').trim();
-  if(ip){if(ip in byIp)unite(i,byIp[ip]);else byIp[ip]=i;}
- });
- const roots=new Set();devs.forEach((_,i)=>roots.add(find(i)));
- return devs.length-roots.size;
-}
+
 function rank(s){return s==='needs-me'?0:s==='review'?1:s==='working'?2:3;}
 // 必须 post 对象：postMessage(JSON.stringify(obj)) 传的是字符串，
 // C++ 侧 get_WebMessageAsJson 拿到的是带引号的字符串字面量，.object() 解出空，
@@ -2369,7 +2379,8 @@ function renderLan(l){
     wrap.hidden=true;$('lanQr').dataset.sig='';
   }
   const devs=l.devices||[];
-  const dupCount=dupDevCount(devs);
+  // 只按同一 deviceId / 有效令牌统计（服务端口径），同名或同 IP 不算重复。
+  const dupCount=Number(l.duplicateCount)||0;
   $('lanDevSummary').textContent=devs.length
     ?('已配对 '+devs.length+' 台'+(dupCount?('（重复 '+dupCount+' 条）'):'')):'';
   const clean=$('lanCleanBtn');

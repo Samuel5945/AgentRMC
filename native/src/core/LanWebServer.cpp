@@ -155,16 +155,21 @@ QByteArray headerValue(const QList<QByteArray> &lines, const QByteArray &name) {
     return QByteArray();
 }
 
-QByteArray cookieToken(const QList<QByteArray> &lines) {
+QByteArray cookieValue(const QList<QByteArray> &lines, const QByteArray &name) {
     const QByteArray cookie = headerValue(lines, "cookie");
     const QList<QByteArray> parts = cookie.split(';');
+    const QByteArray prefix = name + '=';
     for (const QByteArray &part : parts) {
         const QByteArray p = part.trimmed();
-        if (p.startsWith("armc_dev=")) {
-            return p.mid(9);
+        if (p.startsWith(prefix)) {
+            return p.mid(prefix.size());
         }
     }
     return QByteArray();
+}
+
+QByteArray cookieToken(const QList<QByteArray> &lines) {
+    return cookieValue(lines, "armc_dev");
 }
 
 // CSRF 闸：POST 必须带自定义头。跨站表单带不上自定义头；跨站 fetch 带自定义头
@@ -186,19 +191,6 @@ QString normalizedIp(const QString &raw) {
     return ip;
 }
 
-QString deviceNameKey(const QJsonObject &device) {
-    QString name =
-        device.value(QStringLiteral("name")).toString().simplified();
-    if (name.isEmpty()) {
-        name = QString::fromUtf8("手机");
-    }
-    return name.toCaseFolded();
-}
-
-QString deviceIp(const QJsonObject &device) {
-    return normalizedIp(device.value(QStringLiteral("ip")).toString());
-}
-
 // 设备记录的「最近有效时间」：优先 lastSeen，缺失时退回 pairedAt。
 QDateTime deviceTime(const QJsonObject &device) {
     const auto parse = [](const QString &raw) {
@@ -217,6 +209,95 @@ QDateTime deviceTime(const QJsonObject &device) {
         seen = QDateTime::fromSecsSinceEpoch(0, Qt::UTC);
     }
     return seen;
+}
+
+// 只合并「同一 deviceIdHash」或「同一有效 tokenHash」的重复记录（两者可传递），
+// 每组保留最近有效的一条；名字/IP 相同一律不算重复——共用出口 IP 的不同手机
+// 必须各自独立。返回删除条数，keptOut 非空时写入去重后的数组。
+int pruneDuplicateDevices(const QJsonArray &devices, QJsonArray *keptOut) {
+    const int n = devices.size();
+    QList<int> parent;
+    parent.reserve(n);
+    for (int i = 0; i < n; ++i) {
+        parent.append(i);
+    }
+    const auto findRoot = [&parent](int x) {
+        while (parent.at(x) != x) {
+            const int p = parent.at(x);
+            parent[x] = parent.at(p);
+            x = parent.at(x);
+        }
+        return x;
+    };
+    const auto unite = [&parent, &findRoot](int a, int b) {
+        a = findRoot(a);
+        b = findRoot(b);
+        if (a != b) {
+            parent[b] = a;
+        }
+    };
+    QHash<QString, int> firstByDeviceId;
+    QHash<QString, int> firstByToken;
+    for (int i = 0; i < n; ++i) {
+        const QJsonObject device = devices.at(i).toObject();
+        const QString deviceIdHash =
+            device.value(QStringLiteral("deviceIdHash")).toString();
+        if (!deviceIdHash.isEmpty()) {
+            const auto it = firstByDeviceId.constFind(deviceIdHash);
+            if (it == firstByDeviceId.constEnd()) {
+                firstByDeviceId.insert(deviceIdHash, i);
+            } else {
+                unite(i, it.value());
+            }
+        }
+        const QString tokenHash =
+            device.value(QStringLiteral("tokenHash")).toString();
+        if (!tokenHash.isEmpty()) {
+            const auto it = firstByToken.constFind(tokenHash);
+            if (it == firstByToken.constEnd()) {
+                firstByToken.insert(tokenHash, i);
+            } else {
+                unite(i, it.value());
+            }
+        }
+    }
+    QHash<int, int> winner;
+    for (int i = 0; i < n; ++i) {
+        const int root = findRoot(i);
+        const auto it = winner.constFind(root);
+        if (it == winner.constEnd()) {
+            winner.insert(root, i);
+            continue;
+        }
+        const QJsonObject current = devices.at(i).toObject();
+        const QJsonObject best = devices.at(it.value()).toObject();
+        if (deviceTime(current) > deviceTime(best)) {
+            winner[root] = i;
+        }
+    }
+    QJsonArray kept;
+    int removed = 0;
+    for (int i = 0; i < n; ++i) {
+        if (winner.value(findRoot(i)) == i) {
+            kept.append(devices.at(i));
+        } else {
+            ++removed;
+        }
+    }
+    if (keptOut != nullptr) {
+        *keptOut = kept;
+    }
+    return removed;
+}
+
+QString deviceIdentityHash(const QString &raw) {
+    const QString id = raw.trimmed().toCaseFolded().left(128);
+    if (id.isEmpty()) {
+        return QString();
+    }
+    return QString::fromLatin1(
+        QCryptographicHash::hash(id.toUtf8(), QCryptographicHash::Sha256)
+            .toHex());
 }
 
 // 上传/列目录/下载共用的定位字段（?id=&session=&project=&name=），
@@ -418,7 +499,9 @@ QJsonArray LanWebServer::devices() const {
     QJsonArray out;
     for (const QJsonValue &value : devices_) {
         QJsonObject device = value.toObject();
-        device.remove(QStringLiteral("tokenHash"));  // 哈希只留在服务端
+        // tokenHash / deviceIdHash 只留在服务端，UI 只拿展示字段。
+        device.remove(QStringLiteral("tokenHash"));
+        device.remove(QStringLiteral("deviceIdHash"));
         out.append(device);
     }
     return out;
@@ -436,75 +519,13 @@ bool LanWebServer::revokeDevice(const QString &id) {
     return false;
 }
 
+int LanWebServer::duplicateDeviceCount() const {
+    return pruneDuplicateDevices(devices_, nullptr);
+}
+
 int LanWebServer::dedupeDevices() {
-    // 重复设备合并：同一规范化设备名，或同一局域网 IP（非空）的记录并成一组
-    //（两组条件可传递），每组只留最近有效（lastSeen 最新，缺失时退回 pairedAt）
-    // 的一条。只由用户在系统页显式触发，不在配对时按名字偷偷合并。
-    const int n = devices_.size();
-    QList<int> parent;
-    parent.reserve(n);
-    for (int i = 0; i < n; ++i) {
-        parent.append(i);
-    }
-    const auto findRoot = [&parent](int x) {
-        while (parent.at(x) != x) {
-            const int p = parent.at(x);
-            parent[x] = parent.at(p);
-            x = parent.at(x);
-        }
-        return x;
-    };
-    const auto unite = [&parent, &findRoot](int a, int b) {
-        a = findRoot(a);
-        b = findRoot(b);
-        if (a != b) {
-            parent[b] = a;
-        }
-    };
-    QHash<QString, int> firstByName;
-    QHash<QString, int> firstByIp;
-    for (int i = 0; i < n; ++i) {
-        const QJsonObject device = devices_.at(i).toObject();
-        const QString nameKey = deviceNameKey(device);
-        const auto nameIt = firstByName.constFind(nameKey);
-        if (nameIt == firstByName.constEnd()) {
-            firstByName.insert(nameKey, i);
-        } else {
-            unite(i, nameIt.value());
-        }
-        const QString ip = deviceIp(device);
-        if (!ip.isEmpty()) {
-            const auto ipIt = firstByIp.constFind(ip);
-            if (ipIt == firstByIp.constEnd()) {
-                firstByIp.insert(ip, i);
-            } else {
-                unite(i, ipIt.value());
-            }
-        }
-    }
-    QHash<int, int> winner;
-    for (int i = 0; i < n; ++i) {
-        const int root = findRoot(i);
-        const auto it = winner.constFind(root);
-        if (it == winner.constEnd()) {
-            winner.insert(root, i);
-            continue;
-        }
-        const QJsonObject current = devices_.at(i).toObject();
-        const QJsonObject best = devices_.at(it.value()).toObject();
-        if (deviceTime(current) > deviceTime(best)) {
-            winner[root] = i;
-        }
-    }
     QJsonArray kept;
-    int removed = 0;
-    for (int i = 0; i < n; ++i) {
-        if (winner.value(findRoot(i)) == i) {
-            kept.append(devices_.at(i));
-        } else {
-            ++removed;
-        }
-    }
+    const int removed = pruneDuplicateDevices(devices_, &kept);
     if (removed > 0) {
         devices_ = kept;
         emit devicesChanged(devices_);
@@ -1291,16 +1312,24 @@ void LanWebServer::routePair(QTcpSocket *socket,
         obj.value(QStringLiteral("name")).toString().simplified().left(40);
     const QString name =
         providedName.isEmpty() ? QString::fromUtf8("手机") : providedName;
-    // 同一台手机再来配对（重复扫码 / 刷新带码链接 / cookie 丢了但还在同一
-    // 局域网 IP）：复用原设备记录，只换新令牌，不再 append 一条新的。先认
-    // 有效设备令牌（最准），没有令牌再认配对来源 IP；绝不按设备名自动合并
-    // ——不同手机的默认名可能一样。
+    // 同一台手机再来配对：复用原设备记录，只换新令牌，不再 append 一条新的。
+    // 身份只看两样：① 有效设备令牌（Cookie / X-AgentRMC-Token，最准）；
+    // ② 手机浏览器自行持久化的稳定 deviceId（请求体 deviceId，或兜底 cookie
+    // armc_did），服务端只存它的 SHA-256。IP 只记下来展示/排查，绝不作为身份
+    // ——多台手机可能共用同一个出口 IP；没有 deviceId 就按新设备新增。
+    QString rawDeviceId =
+        obj.value(QStringLiteral("deviceId")).toString().trimmed();
+    if (rawDeviceId.isEmpty()) {
+        rawDeviceId = QUrl::fromPercentEncoding(
+                          cookieValue(headerLines, "armc_did"))
+                          .trimmed();
+    }
+    const QString deviceIdHash = deviceIdentityHash(rawDeviceId);
     QByteArray existingToken = headerValue(headerLines, "x-agentrmc-token");
     if (existingToken.isEmpty()) {
         existingToken = cookieToken(headerLines);
     }
     int existingIndex = -1;
-    bool matchedByToken = false;
     if (!existingToken.isEmpty()) {
         const QByteArray existingHash =
             QCryptographicHash::hash(existingToken, QCryptographicHash::Sha256)
@@ -1314,18 +1343,17 @@ void LanWebServer::routePair(QTcpSocket *socket,
                         .toString()
                         .toUtf8())) {
                 existingIndex = i;
-                matchedByToken = true;
                 break;
             }
         }
     }
-    bool matchedByIp = false;
-    if (existingIndex < 0 && !ip.isEmpty()) {
-        // 同一 IP 若已有多条（老数据/并发配对残留），挑最近访问的一条，其余
-        // 在同 IP 复用时一起清掉。
+    if (existingIndex < 0 && !deviceIdHash.isEmpty()) {
+        // 同一 deviceId 若已有多条（并发配对/老数据残留），挑最近访问的一条，
+        // 其余同 deviceId 的重复记录一起收拢。
         for (int i = 0; i < devices_.size(); ++i) {
             const QJsonObject device = devices_.at(i).toObject();
-            if (deviceIp(device) != ip) {
+            if (device.value(QStringLiteral("deviceIdHash")).toString() !=
+                deviceIdHash) {
                 continue;
             }
             if (existingIndex < 0 ||
@@ -1334,7 +1362,6 @@ void LanWebServer::routePair(QTcpSocket *socket,
                 existingIndex = i;
             }
         }
-        matchedByIp = existingIndex >= 0;
     }
     const QByteArray token = randomBytes(16).toHex();
     const QString tokenHash = QString::fromLatin1(
@@ -1345,6 +1372,9 @@ void LanWebServer::routePair(QTcpSocket *socket,
             updated.insert(QStringLiteral("name"), providedName);
         }
         updated.insert(QStringLiteral("tokenHash"), tokenHash);
+        if (!deviceIdHash.isEmpty()) {
+            updated.insert(QStringLiteral("deviceIdHash"), deviceIdHash);
+        }
         if (!ip.isEmpty()) {
             updated.insert(QStringLiteral("ip"), ip);
         }
@@ -1352,15 +1382,18 @@ void LanWebServer::routePair(QTcpSocket *socket,
             updated.insert(QStringLiteral("pairedAt"), isoNow());
         }
         updated.insert(QStringLiteral("lastSeen"), isoNow());
-        if (matchedByIp && !matchedByToken) {
+        if (!deviceIdHash.isEmpty()) {
             QJsonArray kept;
             for (int i = 0; i < devices_.size(); ++i) {
                 if (i == existingIndex) {
                     kept.append(updated);
                     continue;
                 }
-                if (deviceIp(devices_.at(i).toObject()) == ip) {
-                    continue;  // 同一 IP 的其余重复记录
+                if (devices_.at(i)
+                        .toObject()
+                        .value(QStringLiteral("deviceIdHash"))
+                        .toString() == deviceIdHash) {
+                    continue;  // 同一 deviceId 的其余重复记录
                 }
                 kept.append(devices_.at(i));
             }
@@ -1369,7 +1402,7 @@ void LanWebServer::routePair(QTcpSocket *socket,
             devices_.replace(existingIndex, updated);
         }
     } else {
-        const QJsonObject device{
+        QJsonObject device{
             {QStringLiteral("id"),
              QString::fromLatin1(randomBytes(4).toHex())},
             {QStringLiteral("name"), name},
@@ -1378,6 +1411,9 @@ void LanWebServer::routePair(QTcpSocket *socket,
             {QStringLiteral("pairedAt"), isoNow()},
             {QStringLiteral("lastSeen"), isoNow()},
         };
+        if (!deviceIdHash.isEmpty()) {
+            device.insert(QStringLiteral("deviceIdHash"), deviceIdHash);
+        }
         devices_.append(device);
     }
     lastPersist_ = now;
@@ -1868,6 +1904,7 @@ QString LanWebServer::mobileHtml() const {
 <title>AgentRMC</title>
 <style>
  :root{
+  color-scheme:light;
   /* classic 浅色两停同色（平涂）；美术主题由 state.theme 覆写为各自的 card.bg/card.bg2。 */
   --bg:#f3f5f8;--surface:#ffffff;--surface2:#ffffff;
   --text:#171e2a;--text-soft:#1c2331;--text-dim:#2a323f;--muted:#48525f;--muted2:#5a6472;
@@ -1877,6 +1914,15 @@ QString LanWebServer::mobileHtml() const {
   --w6:rgba(15,23,42,.047);--w8:rgba(15,23,42,.063);--w10:rgba(15,23,42,.078);
   --w14:rgba(15,23,42,.110);--w18:rgba(15,23,42,.141);--w30:rgba(15,23,42,.235);
   --a26:rgba(79,140,255,.102);--a36:rgba(79,140,255,.141);--a64:rgba(79,140,255,.251)}
+ /* 手机页若有原生 select（以及未来新增）：展开层同样跟主题实色面板+主题字色，
+    配合 applyTheme 设置的 color-scheme，深色主题下不会白底浅字。 */
+ select{font-size:13px;color:var(--text);background:var(--w8);
+   border:1px solid var(--w14);border-radius:8px;padding:6px 8px}
+ select option, select optgroup{background-color:var(--panel,var(--surface));
+   color:var(--text)}
+ select option:checked, select option:hover{
+   background-color:var(--option-hi,var(--a36,var(--a26)));color:var(--text)}
+ select option:disabled{color:var(--faint)}
  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
  html,body{margin:0;height:100%;color:var(--text);
    font-family:"Microsoft YaHei UI","Segoe UI",system-ui,sans-serif}
@@ -2893,6 +2939,19 @@ function applyTheme(t){
  const panel=panelSolid(t);
  if(panel)s.setProperty('--panel',panel);
  setPanelSolid(panel);
+ // 原生控件（select 展开层/滚动条/输入框）跟随主题明暗。
+ const pcol=rgbaOf(panel||t['card.bg']||t.bg);
+ if(pcol){
+  const lum=pcol[0]*0.299+pcol[1]*0.587+pcol[2]*0.114;
+  s.colorScheme=lum>140?'light':'dark';
+ }
+ // 下拉选中/悬停高亮：强调色合到实色面板上，得到实色高亮（对比度可控）。
+ const hiSrc=rgbaOf(t.a36||t.a26||t.accent);
+ if(pcol&&hiSrc){
+  const hiA=Math.max(0.18,Math.min(0.42,hiSrc[3]||0.28));
+  const mixCh=i=>Math.round(hiSrc[i]*hiA+pcol[i]*(1-hiA));
+  s.setProperty('--option-hi','rgb('+mixCh(0)+','+mixCh(1)+','+mixCh(2)+')');
+ }
  const b=document.body.style;
  b.backgroundColor=t.bg||'var(--bg)';
  if(t.image){
@@ -2908,6 +2967,36 @@ function autoName(){
  if(/Android/i.test(u)) return 'Android 手机';
  if(/iPhone|iPad/i.test(u)) return 'iPhone';
  return '手机';
+}
+// 这台浏览器自己的稳定标识：首次打开生成 UUID 并持久化到 localStorage，
+// 同时落一个非敏感持久 cookie（armc_did）兜底 localStorage 被清的情况。
+// 服务端只用它区分「同一台设备」——多台手机可能共用同一个出口 IP，不能按 IP 合并。
+const DEVICE_ID_KEY='armc_did';
+function ensureDeviceId(){
+ let id='';
+ try{id=localStorage.getItem(DEVICE_ID_KEY)||'';}catch(e){}
+ if(!id){
+  try{
+   const m=document.cookie.match(/(?:^|;\s*)armc_did=([^;]+)/);
+   if(m){try{id=decodeURIComponent(m[1]);}catch(e){id=m[1];}}
+  }catch(e){}
+ }
+ if(!id){
+  try{
+   if(typeof crypto!=='undefined'&&typeof crypto.randomUUID==='function'){
+    id=crypto.randomUUID();
+   }else if(typeof crypto!=='undefined'&&typeof crypto.getRandomValues==='function'){
+    const b=new Uint8Array(16);crypto.getRandomValues(b);
+    b[6]=(b[6]&15)|64;b[8]=(b[8]&63)|128;
+    const h=[];for(let i=0;i<16;i++)h.push((b[i]+256).toString(16).slice(1));
+    id=h.slice(0,4).join('')+'-'+h.slice(4,6).join('')+'-'+h.slice(6,8).join('')+'-'+h.slice(8,10).join('')+'-'+h.slice(10).join('');
+   }
+  }catch(e){}
+ }
+ if(!id){id='dev-'+Date.now().toString(16)+'-'+Math.random().toString(16).slice(2)+Math.random().toString(16).slice(2);}
+ try{localStorage.setItem(DEVICE_ID_KEY,id);}catch(e){}
+ try{document.cookie='armc_did='+encodeURIComponent(id)+'; Path=/m; Max-Age=31536000; SameSite=Strict';}catch(e){}
+ return id;
 }
 function setNet(ok){
  $('netDot').className='dot'+(ok?' on':' bad');
@@ -2969,10 +3058,11 @@ document.addEventListener('visibilitychange',()=>{
 async function doPair(code){
  $('pairErr').textContent='';pairTech('');$('pairBtn').disabled=true;
  const name=($('pairName').value||'').trim()||autoName();
+ const deviceId=ensureDeviceId();
  try{
   const r=await fetch('/m/pair',{method:'POST',
    headers:{'Content-Type':'application/json','X-Requested-With':'fetch'},
-   body:JSON.stringify({code:(code||'').trim(),name})});
+   body:JSON.stringify({code:(code||'').trim(),name,deviceId})});
   if(r.ok){
    // 这两步哪一步炸了都不该说「连不上电脑」——那会让人去查 Wi-Fi。
    try{history.replaceState(null,'',location.pathname);}catch(e){pairTech('replaceState: '+errText(e));}
@@ -5501,6 +5591,7 @@ async function pairFromLink(c){
 }
 (function(){
  $('pairName').value=autoName();
+ ensureDeviceId();
  const m=location.hash.match(/pair=([^&]+)/);
  if(m){let c=m[1];try{c=decodeURIComponent(c);}catch(e){}
   $('pairCode').value=c;pairFromLink(c);}

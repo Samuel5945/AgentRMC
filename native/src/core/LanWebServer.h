@@ -21,9 +21,10 @@ class QTcpSocket;
 // 桥是无鉴权本机 IPC（hooks/插件专用，保持回环不动）；这个口暴露给局域网，
 // 除静态页与配对外全路由要设备令牌。方案见 docs/mobile-lan-web-plan.md。
 //   GET  /m/            → 手机页（静态 HTML，免鉴权；数据全走下面的路由）
-//   POST /m/pair        {"code":"配对码","name":"设备名"} → 换设备令牌（Set-Cookie）；
-//                        有效设备令牌或同一局域网 IP 再配对时复用原记录并轮换
-//                        令牌，不新增条目；设备记录带 ip 便于识别/清理重复
+//   POST /m/pair        {"code":"配对码","name":"设备名","deviceId":"浏览器UUID"}
+//                       → 换设备令牌（Set-Cookie）；有效设备令牌或同一 deviceId
+//                       再配对时复用原记录并轮换令牌，不按 IP/名字合并；设备记录
+//                       带 ip 仅作展示/排查，不参与身份判定
 //   GET  /m/state       → 裁剪版外壳状态 JSON（work/health/events/theme/dispatch/meta）
 //   GET  /m/sessions    → 最近会话目录（按 Agent 分组，手机派发页用）
 //   GET  /m/session     ?exe=&session=&offset=&limit= → 任意会话聊天记录
@@ -145,12 +146,15 @@ public:
     void endPairing();
     // {active, code, expiresAt}——code 只给桌面 UI 显示，不下发手机。
     QJsonObject pairingInfo() const;
-    // 给 UI 的设备列表（不含哈希）：[{id,name,ip,pairedAt,lastSeen}]。
+    // 给 UI 的设备列表（不含 tokenHash/deviceIdHash）：
+    // [{id,name,ip,pairedAt,lastSeen}]。
     QJsonArray devices() const;
     bool revokeDevice(const QString &id);
-    // 清理重复设备：同名或同 IP（非空）的记录合并，每组只保留最近访问
-    //（lastSeen 最新，缺失退回 pairedAt）的一条，返回删除数。
+    // 清理重复设备：只合并同一 deviceIdHash 或同一有效 tokenHash 的重复记录，
+    // 每组保留最近访问（lastSeen 最新，缺失退回 pairedAt）的一条；返回删除数。
     int dedupeDevices();
+    // 当前设备列表里按上述口径可清理的重复条数（系统页按钮计数用）。
+    int duplicateDeviceCount() const;
 
     // 本机局域网 IPv4 → http://<ip>:<port>/m/（192.168 段优先，多网卡都列出来）。
     static QStringList lanUrls(quint16 port);
@@ -276,7 +280,7 @@ private:
     QHash<QTcpSocket *, SendState> sends_;
     std::function<QJsonObject(const QJsonObject &)> actionHandler_;
     QString themeRoot_;
-    QJsonArray devices_;  // {id,name,tokenHash,ip,pairedAt,lastSeen}
+    QJsonArray devices_;  // {id,name,tokenHash,deviceIdHash,ip,pairedAt,lastSeen}
     QString pairingCode_;
     QDateTime pairingExpires_;
     qint64 pairingTtlMs_ = 10 * 60 * 1000;

@@ -499,21 +499,29 @@ QComboBox QAbstractItemView {
     /* 兜底：即使某些平台不认 ::item:selected，也还有一层主题色选中底，
        不会出现「点了没反应」。 */
     selection-background-color: @a58@;
+    selection-color: @text@;
 }
 
 QComboBox QAbstractItemView::item {
     min-height: 28px;
     padding: 0 8px;
     border-radius: 8px;
+    background: transparent;
+    color: @text@;
 }
 
 QComboBox QAbstractItemView::item:hover {
-    background: @w8@;
+    background: @a26@;
+    color: @text@;
 }
 
 QComboBox QAbstractItemView::item:selected {
-    background: @a26@;
+    background: @a58@;
     color: @text@;
+}
+
+QComboBox QAbstractItemView::item:disabled {
+    color: @faint@;
 }
 
 QPushButton#ghostSmall {
@@ -1230,6 +1238,7 @@ QLabel#petDetail {
     background: @dialog.bg@;
     color: @text@;
     selection-background-color: @a58@;
+    selection-color: @text@;
     border: 1px solid @w16@;
 }
 

@@ -88,6 +88,19 @@ const THEMES = {
     a36: 'rgba(79,140,255,.28)', a64: 'rgba(79,140,255,.46)',
   },
 };
+// 美术主题（鲸鱼娘）的卡片是半透明 rgba：只覆盖卡片相关 token，其余沿用
+// classic 浅/深；与 theme.json / ThemeManager::effectivePalette 同口径。
+THEMES.artDark = {
+  ...THEMES.dark,
+  bg: '#0b0e14',
+  'card.bg': 'rgba(8,12,20,55)', 'card.bg2': 'rgba(10,15,24,48)',
+  w18: 'rgba(255,255,255,14)', raised: '#161d2a',
+};
+THEMES.artLight = {
+  ...THEMES.light,
+  'card.bg': 'rgba(255,255,255,200)', 'card.bg2': 'rgba(255,255,255,176)',
+  w18: 'rgba(15,23,42,36)', raised: '#ffffff',
+};
 
 const NOW = Date.now();
 const iso = (ms) => new Date(ms).toISOString();
@@ -186,6 +199,7 @@ const SYSTEM = {
       { id: 'd1', name: 'Android 手机', ip: '192.168.2.11', pairedAt: NOW - 3 * 3600e3, lastSeen: NOW - 6 * 60e3 },
       { id: 'd2', name: 'PC2', ip: '192.168.2.24', pairedAt: NOW - 5 * 3600e3, lastSeen: NOW - 90 * 60e3 },
     ],
+    duplicateCount: 0,
   },
   cursor: { enabled: true },
 };
@@ -415,6 +429,108 @@ const PAGES = [
   { key: 'chat', tab: 0, name: '会话聊天' },
 ];
 
+// 下拉主题探针：真实点击原生 select 并截图（无头 Chromium 能截到弹层），
+// 同时断言 option 的计算样式：实色面板底、主题文字色、对比度达标、colorScheme
+// 跟随主题（classic 浅/深 + 美术主题浅/深）。
+async function runSelectShots(browser, tmp) {
+  const dir = path.join(HERE, 'select_shots');
+  fs.mkdirSync(dir, { recursive: true });
+  // 原生 select 弹层只有在 deviceScaleFactor=1 时才会被无头截图捕到（实测
+  // 1.509/2 倍率下弹层不进入 Page.captureScreenshot）。这里单独开 1x 页面，
+  // 保证交付的截图里能看到真实展开的下拉列表。
+  const page = await browser.newPage({ viewport: VIEWPORT, deviceScaleFactor: 1 });
+  let fails = 0;
+  const ok = (cond, what, extra = '') => {
+    console.log((cond ? 'PASS ' : 'FAIL ') + what + (extra ? ' | ' + extra : ''));
+    if (!cond) fails++;
+  };
+  const parseColor = (s) => {
+    const m = /rgba?\(([^)]+)\)/.exec(String(s || ''));
+    if (!m) return null;
+    const p = m[1].split(',').map((x) => Number(x.trim()));
+    return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 };
+  };
+  const relLum = (c) => {
+    const ch = (v) => {
+      v /= 255;
+      return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b);
+  };
+  const contrast = (a, b) => {
+    const l1 = relLum(a), l2 = relLum(b);
+    const hi = Math.max(l1, l2), lo = Math.min(l1, l2);
+    return (hi + 0.05) / (lo + 0.05);
+  };
+  const themes = [
+    ['light', 'light'], ['dark', 'dark'],
+    ['artDark', 'dark'], ['artLight', 'light'],
+  ];
+  for (const [themeName, expectScheme] of themes) {
+    await page.goto('file://' + tmp.replace(/\\/g, '/'));
+    await page.waitForTimeout(120);
+    await page.evaluate(({ s, tab }) => {
+      window.__setState(s);
+      const btns = [...document.querySelectorAll('.tab')];
+      if (btns[tab]) btns[tab].click();
+    }, { s: stateFor('keymap', themeName), tab: 4 });
+    await page.waitForTimeout(220);
+    await page.click('#kmScene');
+    await page.waitForTimeout(260);
+    const file = path.join(dir, `desktop_keymap_${themeName}.png`);
+    await page.screenshot({ path: file });
+    console.log('saved', path.basename(file));
+    const info = await page.evaluate(() => {
+      const rootCs = getComputedStyle(document.documentElement);
+      const sel = document.getElementById('kmScene');
+      const opt = sel.options[1] || sel.options[0];
+      const all = [...document.querySelectorAll('select')]
+        .filter((s) => s.options.length)
+        .map((s) => {
+          const o = s.options[0];
+          const oc = getComputedStyle(o);
+          const sc = getComputedStyle(s);
+          return {
+            id: s.id,
+            optBg: oc.backgroundColor, optColor: oc.color,
+            selBg: sc.backgroundColor, selColor: sc.color,
+          };
+        });
+      return {
+        colorScheme: rootCs.colorScheme,
+        panel: rootCs.getPropertyValue('--panel').trim(),
+        optBg: getComputedStyle(opt).backgroundColor,
+        optColor: getComputedStyle(opt).color,
+        all,
+      };
+    });
+    const bg = parseColor(info.optBg), fg = parseColor(info.optColor);
+    ok(info.colorScheme === expectScheme,
+      `桌面 ${themeName} color-scheme=${expectScheme}`, info.colorScheme);
+    ok(bg && fg && bg.a === 1, `桌面 ${themeName} option 实色底`,
+      `${info.optBg} / ${info.optColor}`);
+    ok(bg && fg && contrast(bg, fg) >= 4.5,
+      `桌面 ${themeName} option 对比度达标`,
+      bg && fg ? contrast(bg, fg).toFixed(2) : 'n/a');
+    ok(bg && (expectScheme === 'dark' ? relLum(bg) < 0.12 : relLum(bg) > 0.7),
+      `桌面 ${themeName} option 底明暗与主题一致`,
+      bg ? relLum(bg).toFixed(3) : 'n/a');
+    const panel = parseColor(info.panel);
+    ok(panel && bg && Math.abs(panel.r - bg.r) < 2 &&
+      Math.abs(panel.g - bg.g) < 2 && Math.abs(panel.b - bg.b) < 2,
+      `桌面 ${themeName} option 底使用 --panel 实色`, `${info.panel} vs ${info.optBg}`);
+    const bad = info.all.filter((s) => {
+      const b = parseColor(s.optBg), f = parseColor(s.optColor);
+      return !b || !f || b.a !== 1 || contrast(b, f) < 4.5 ||
+        (expectScheme === 'dark' ? relLum(b) >= 0.12 : relLum(b) <= 0.7);
+    });
+    ok(info.all.length >= 2 && bad.length === 0,
+      `桌面 ${themeName} 所有 select option 都跟随主题`,
+      bad.map((s) => s.id).join(',') + `（共 ${info.all.length} 个）`);
+  }
+  return fails;
+}
+
 async function main() {
   const only = process.argv[2];
   if (!CHROME) { console.error('找不到本机 Chromium（ms-playwright）'); process.exit(2); }
@@ -430,6 +546,13 @@ async function main() {
   const page = await browser.newPage({
     viewport: VIEWPORT, deviceScaleFactor: OUT_WIDTH / VIEWPORT.width,
   });
+  if (only === 'selects') {
+    const fails = await runSelectShots(browser, tmp);
+    await browser.close();
+    fs.unlinkSync(tmp);
+    console.log(fails ? `${fails} 项失败` : '全部通过');
+    process.exit(fails ? 1 : 0);
+  }
 
   const jobs = [];
   for (const p of PAGES) {

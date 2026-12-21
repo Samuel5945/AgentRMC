@@ -4193,6 +4193,9 @@ QJsonObject MainWindow::lanState() {
          lan_ != nullptr ? lan_->pairingInfo() : QJsonObject()},
         {QStringLiteral("devices"),
          lan_ != nullptr ? lan_->devices() : QJsonArray()},
+        // 只按同一 deviceIdHash / tokenHash 可合并的重复条数（不按同名/同 IP）。
+        {QStringLiteral("duplicateCount"),
+         lan_ != nullptr ? lan_->duplicateDeviceCount() : 0},
     };
 }
 
@@ -6820,7 +6823,8 @@ void MainWindow::showLanDialog() {
     auto *cleanBtn = new QPushButton(QString::fromUtf8("清理重复设备"));
     cleanBtn->setObjectName("ghostSmall");
     cleanBtn->setToolTip(QString::fromUtf8(
-        "同名或同 IP 的设备只保留最近访问的一条，其余重复记录删除"));
+        "同一设备标识或同一令牌的重复记录只保留最近访问的一条，"
+        "同名或同 IP 的不同设备不会合并"));
     devHead->addWidget(cleanBtn);
     lay->addLayout(devHead);
     auto *devBox = new QVBoxLayout;
@@ -6867,62 +6871,10 @@ void MainWindow::showLanDialog() {
         }
         const QJsonArray devices =
             lan.value(QStringLiteral("devices")).toArray();
-        // 重复设备计数与 LanWebServer::dedupeDevices 同一口径：规范化同名
-        //（trim + 折叠空白 + 忽略大小写）或同一非空 IP 的记录并成一组。
-        const int devCount = devices.size();
-        QList<int> parent;
-        parent.reserve(devCount);
-        for (int i = 0; i < devCount; ++i) {
-            parent.append(i);
-        }
-        const auto findRoot = [&parent](int x) {
-            while (parent.at(x) != x) {
-                const int p = parent.at(x);
-                parent[x] = parent.at(p);
-                x = parent.at(x);
-            }
-            return x;
-        };
-        const auto unite = [&parent, &findRoot](int a, int b) {
-            a = findRoot(a);
-            b = findRoot(b);
-            if (a != b) {
-                parent[b] = a;
-            }
-        };
-        QHash<QString, int> firstByName;
-        QHash<QString, int> firstByIp;
-        for (int i = 0; i < devCount; ++i) {
-            const QJsonObject device = devices.at(i).toObject();
-            const QString raw = device.value(QStringLiteral("name"))
-                                    .toString()
-                                    .simplified();
-            const QString nameKey =
-                (raw.isEmpty() ? QString::fromUtf8("手机") : raw)
-                    .toCaseFolded();
-            const auto nameIt = firstByName.constFind(nameKey);
-            if (nameIt == firstByName.constEnd()) {
-                firstByName.insert(nameKey, i);
-            } else {
-                unite(i, nameIt.value());
-            }
-            const QString ip = device.value(QStringLiteral("ip"))
-                                   .toString()
-                                   .trimmed();
-            if (!ip.isEmpty()) {
-                const auto ipIt = firstByIp.constFind(ip);
-                if (ipIt == firstByIp.constEnd()) {
-                    firstByIp.insert(ip, i);
-                } else {
-                    unite(i, ipIt.value());
-                }
-            }
-        }
-        QSet<int> roots;
-        for (int i = 0; i < devCount; ++i) {
-            roots.insert(findRoot(i));
-        }
-        const int dupCount = devCount - roots.size();
+        // 重复计数直接用服务端口径：只按同一 deviceIdHash / tokenHash，
+        // 同名或同 IP 的不同设备不算重复。
+        const int dupCount =
+            lan.value(QStringLiteral("duplicateCount")).toInt(0);
         cleanBtn->setVisible(dupCount > 0);
         cleanBtn->setText(
             dupCount > 0

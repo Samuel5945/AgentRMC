@@ -83,6 +83,23 @@ const DARK = {
   w14: 'rgba(255,255,255,.13)', w18: 'rgba(255,255,255,.17)', w30: 'rgba(255,255,255,.30)',
   a26: 'rgba(79,140,255,.20)', a36: 'rgba(79,140,255,.28)', a64: 'rgba(79,140,255,.46)'
 };
+// 美术主题（鲸鱼娘）半透明卡片：与 theme.json / 桌面探针同一套值。
+const ART_DARK = {
+  ...DARK, bg: '#0b0e14',
+  'card.bg': 'rgba(8,12,20,55)', 'card.bg2': 'rgba(10,15,24,48)',
+  w18: 'rgba(255,255,255,14)'
+};
+const ART_LIGHT = {
+  ...LIGHT,
+  'card.bg': 'rgba(255,255,255,200)', 'card.bg2': 'rgba(255,255,255,176)',
+  w18: 'rgba(15,23,42,36)'
+};
+function themeOf(name) {
+  if (name === 'dark') return DARK;
+  if (name === 'artDark') return ART_DARK;
+  if (name === 'artLight') return ART_LIGHT;
+  return LIGHT;
+}
 
 const NOW = Date.now();
 const iso = (ms) => new Date(ms).toISOString();
@@ -278,7 +295,7 @@ function sessionTranscript(exe, session) {
 
 function state(theme) {
   return {
-    theme: theme === 'dark' ? DARK : LIGHT,
+    theme: themeOf(theme),
     work: { items: ITEMS().map((i) => ({ ...i, done: i.done || ACK.has(i.id) })), attention_count: Math.max(0, 3 - ACK.size) },
         dispatch: { noticeId: '', notice: '', noticeExe: '', draftId: '', draftText: '' },
     health: { bridge: true, uptime_seconds: 5400, workers: [{ alive: true }, { alive: true }], spool_pending: 0, problems: [] },
@@ -313,9 +330,10 @@ const ACK = new Set();
 // 配对流程夹具（重复配对用例用；平时 on=false，/m/state 不鉴权，不影响其他场景）。
 // 行为对齐 LanWebServer：有效设备 cookie 再配对复用原记录并轮换令牌，无 cookie
 // 的新设备才新增一条。
-const PAIR = { on: false, code: '测试配对码', devices: [], next: 1, calls: 0 };
-function pairCookie(req) {
-  const m = /(?:^|;\s*)armc_dev=([^;]+)/.exec(req.headers.cookie || '');
+const PAIR = { on: false, code: '测试配对码', devices: [], next: 1, calls: 0, reqs: [] };
+function pairCookie(req, name = 'armc_dev') {
+  const re = new RegExp('(?:^|;\\s*)' + name + '=([^;]+)');
+  const m = re.exec(req.headers.cookie || '');
   return m ? m[1] : '';
 }
 const UPLOADS = [];  // /m/upload 收到的定位参数 + 文件名/字节数，附件断言用
@@ -455,20 +473,25 @@ function startServer() {
           PAIR.calls++;
           let obj = {};
           try { obj = JSON.parse(body || '{}'); } catch { /* 坏请求按错码处理 */ }
+          PAIR.reqs.push(obj);
           if (!PAIR.on || String(obj.code || '').trim() !== PAIR.code) {
             res.writeHead(401, { 'Content-Type': 'application/json' });
             return res.end('{"ok":false}');
           }
           const token = pairCookie(req);
+          const deviceId = String(obj.deviceId || pairCookie(req, 'armc_did') || '').trim();
           let dev = PAIR.devices.find((d) => d.token === token);
+          if (!dev && deviceId) dev = PAIR.devices.find((d) => d.deviceId === deviceId);
           if (dev) {
             const nm = String(obj.name || '').trim();
             if (nm) dev.name = nm;
+            if (deviceId) dev.deviceId = deviceId;
             dev.lastSeen = iso(Date.now());
           } else {
             dev = {
               id: 'd' + (PAIR.next++),
               name: String(obj.name || '手机').trim() || '手机',
+              deviceId,
               pairedAt: iso(Date.now()), lastSeen: iso(Date.now()),
               token: 'tok-' + (PAIR.next++),
             };
@@ -808,6 +831,42 @@ async function runShots(names) {
       console.log('shot', path.basename(file));
       await ctx.close();
     }
+  }
+  await browser.close();
+}
+
+async function runSelectShots() {
+  const { chromium } = loadPlaywright();
+  const dir = path.join(HERE, 'select_shots');
+  fs.mkdirSync(dir, { recursive: true });
+  const browser = await chromium.launch({ executablePath: CHROME });
+  for (const themeName of ['light', 'dark', 'artDark', 'artLight']) {
+    // deviceScaleFactor=1：原生 select 弹层只有在 1x 下会被无头截图捕到（实测）。
+    const ctx = await browser.newContext({
+      viewport: { width: 390, height: 844 }, deviceScaleFactor: 1,
+      isMobile: true, hasTouch: true,
+      userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Mobile Safari/537.36'
+    });
+    const page = await ctx.newPage();
+    await page.goto(`http://127.0.0.1:4600/m/?theme=${themeName}`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('#list .card');
+    // 手机页当前没有原生 select；注入一个同规则样例（不覆盖颜色，走全局 CSS）
+    // 用来出真实展开弹层截图，验证浅/深/美术主题下都是实色底+主题字色。
+    await page.evaluate(() => {
+      const sel = document.createElement('select');
+      sel.id = '_probeSel';
+      ['跟随前台', 'Qoder', 'ZCode', 'WorkBuddy'].forEach((t) => {
+        const o = document.createElement('option'); o.textContent = t; sel.append(o);
+      });
+      sel.style.cssText = 'position:fixed;left:16px;top:70px;z-index:99999;font-size:13px;';
+      document.body.append(sel);
+    });
+    await page.click('#_probeSel');
+    await page.waitForTimeout(260);
+    const file = path.join(dir, `mobile_select_${themeName}.png`);
+    await page.screenshot({ path: file });
+    console.log('shot', path.basename(file));
+    await ctx.close();
   }
   await browser.close();
 }
@@ -1736,7 +1795,57 @@ async function runFlow() {
   ok(hexPanel.panel === 'rgb(23,29,38)', 'dark 主题（十六进制卡片色）的面板是深蓝灰、不发绿',
     hexPanel.panel);
 
-  // —— 重复配对：带 #pair= 打开不重复新增、同设备再配对复用、新设备仍能配对 ——
+  // —— 原生 select 展开层主题探针（手机页当前没有 select，注入同规则样例
+  //    验证全局 select/option 样式 + color-scheme 在浅/深/美术主题下都正确） ——
+  {
+    const selInfo = await page.evaluate((themes) => {
+      const sel = document.createElement('select');
+      sel.id = '_probeSel';
+      ['跟随前台', 'Qoder', 'ZCode'].forEach((t) => {
+        const o = document.createElement('option'); o.textContent = t; sel.append(o);
+      });
+      document.body.append(sel);
+      const parse = (s) => {
+        const m = /rgba?\(([^)]+)\)/.exec(String(s || ''));
+        if (!m) return null;
+        const p = m[1].split(',').map((x) => Number(x.trim()));
+        return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 };
+      };
+      const ch = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+      const rel = (c) => 0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b);
+      const contrast = (a, b) => {
+        const l1 = rel(a), l2 = rel(b), hi = Math.max(l1, l2), lo = Math.min(l1, l2);
+        return (hi + 0.05) / (lo + 0.05);
+      };
+      const out = {};
+      for (const k of Object.keys(themes)) {
+        applyTheme(themes[k]);
+        const o = sel.options[0], cs = getComputedStyle(o);
+        const rs = getComputedStyle(document.documentElement);
+        const bg = parse(cs.backgroundColor), fg = parse(cs.color);
+        out[k] = {
+          bg: cs.backgroundColor, color: cs.color, colorScheme: rs.colorScheme,
+          contrast: bg && fg ? contrast(bg, fg) : 0,
+          lum: bg ? rel(bg) : -1, isSolid: !!(bg && bg.a === 1),
+        };
+      }
+      sel.remove();
+      applyTheme(STATE && STATE.theme ? STATE.theme : themes.light);
+      return out;
+    }, { light: LIGHT, dark: DARK, artDark: ART_DARK, artLight: ART_LIGHT });
+    const expect = { light: 'light', dark: 'dark', artDark: 'dark', artLight: 'light' };
+    for (const k of Object.keys(expect)) {
+      const r = selInfo[k];
+      ok(r.colorScheme === expect[k], `手机页 select ${k} color-scheme`, r.colorScheme);
+      ok(r.isSolid && r.contrast >= 4.5, `手机页 select ${k} option 实色底+对比度`,
+        `${r.bg} / ${r.color} contrast=${r.contrast.toFixed(2)}`);
+      ok(expect[k] === 'dark' ? r.lum < 0.12 : r.lum > 0.7,
+        `手机页 select ${k} option 底明暗与主题一致`, r.lum.toFixed(3));
+    }
+  }
+
+  // —— 设备标识与重复配对：localStorage 生成/发送 deviceId、重复扫码不新增、
+  //    同 deviceId 重配复用、不同手机（同 IP 同 UA 同名）按各自 deviceId 分开 ——
   {
     const base = 'http://127.0.0.1:4600/m/?theme=light';
     const mk = () => browser.newContext({
@@ -1745,7 +1854,7 @@ async function runFlow() {
       userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Mobile Safari/537.36'
     });
     PAIR.on = true; PAIR.code = '测试配对码';
-    PAIR.devices = []; PAIR.next = 1; PAIR.calls = 0;
+    PAIR.devices = []; PAIR.next = 1; PAIR.calls = 0; PAIR.reqs = [];
     const c1 = await mk();
     const p1 = await c1.newPage();
     p1.on('pageerror', (e) => console.log('[pair pageerror]', e.message));
@@ -1755,6 +1864,12 @@ async function runFlow() {
     ok(PAIR.calls === 1, '新设备带配对码打开只配对一次', String(PAIR.calls));
     ok(PAIR.devices.length === 1, '新设备配对生成一条记录', String(PAIR.devices.length));
     ok(!(await p1.evaluate(() => location.hash)), '配对成功后清掉地址栏配对码');
+    const did1 = await p1.evaluate(() => localStorage.getItem('armc_did'));
+    ok(!!did1 && /^[0-9a-f-]{36}$/i.test(did1), '首次打开在 localStorage 生成 UUID deviceId', did1);
+    ok(PAIR.reqs[0] && PAIR.reqs[0].deviceId === did1,
+      '配对请求带上了同一 deviceId', JSON.stringify(PAIR.reqs[0]));
+    ok(await p1.evaluate(() => document.cookie.includes('armc_did=')),
+      '同时落非敏感持久 cookie armc_did 兜底');
     // 已配对 cookie 的浏览器再次带配对码打开（重复扫码 / 刷新带码链接）：不新增。
     await p1.evaluate((c) => { location.hash = 'pair=' + encodeURIComponent(c); }, PAIR.code);
     await p1.reload({ waitUntil: 'networkidle' });
@@ -1764,21 +1879,37 @@ async function runFlow() {
     ok(PAIR.devices.length === 1, '已配对 cookie 再带码打开不新增条目',
       String(PAIR.devices.length));
     ok(!(await p1.evaluate(() => location.hash)), '已配对打开也会清掉地址栏配对码');
+    ok(await p1.evaluate(() => localStorage.getItem('armc_did')) === did1,
+      '刷新后 deviceId 保持不变');
     // 同一浏览器手动再配对：复用原记录、只轮换令牌。
     await p1.evaluate((c) => doPair(c), PAIR.code);
     await p1.waitForTimeout(400);
     ok(PAIR.calls === 2 && PAIR.devices.length === 1,
       '同设备重复配对复用原记录不新增',
       `calls=${PAIR.calls} devices=${PAIR.devices.length}`);
-    // 另一台新设备（无 cookie）仍能正常配对，不误合并。
+    // 清掉 cookie（模拟过期/被清）但 localStorage 还在：凭 deviceId 重配复用原记录。
+    await c1.clearCookies();
+    await p1.evaluate((c) => { location.hash = 'pair=' + encodeURIComponent(c); }, PAIR.code);
+    await p1.reload({ waitUntil: 'networkidle' });
+    await p1.waitForSelector('#list .card');
+    await p1.waitForTimeout(150);
+    ok(PAIR.calls === 3 && PAIR.devices.length === 1,
+      '无 cookie 时凭 localStorage deviceId 重配复用不新增',
+      `calls=${PAIR.calls} devices=${PAIR.devices.length}`);
+    ok(PAIR.reqs[2] && PAIR.reqs[2].deviceId === did1,
+      '重配请求继续带同一 deviceId', JSON.stringify(PAIR.reqs[2]));
+    // 另一台新手机（独立 context：新 deviceId，同 UA/同名/同 IP）：独立成条不误合并。
     const c2 = await mk();
     const p2 = await c2.newPage();
     await p2.goto(base + '#pair=' + encodeURIComponent(PAIR.code), { waitUntil: 'networkidle' });
     await p2.waitForSelector('#list .card');
     await p2.waitForTimeout(150);
-    ok(PAIR.calls === 3 && PAIR.devices.length === 2,
-      '正常新设备配对仍成功且不误合并',
+    ok(PAIR.calls === 4 && PAIR.devices.length === 2,
+      '不同手机（deviceId 不同）各自独立成条',
       `calls=${PAIR.calls} devices=${PAIR.devices.length}`);
+    const did2 = await p2.evaluate(() => localStorage.getItem('armc_did'));
+    ok(!!did2 && did2 !== did1 && PAIR.reqs[3] && PAIR.reqs[3].deviceId === did2,
+      '第二台手机生成并发送自己的 deviceId', `${did1} vs ${did2}`);
     await c2.close();
     await c1.close();
     PAIR.on = false;
@@ -1791,10 +1922,13 @@ async function runFlow() {
 }
 
 const mode = process.argv[2] || 'serve';
-if (mode === 'flow' || mode === 'shots') {
+if (mode === 'flow' || mode === 'shots' || mode === 'selects') {
   await startServer();
   if (mode === 'flow') await runFlow();
-  else {
+  else if (mode === 'selects') {
+    await runSelectShots();
+    process.exit(0);
+  } else {
     await runShots(process.argv.slice(3).length ? process.argv.slice(3) : Object.keys(SCENES));
     process.exit(0);   // 假服务还挂着监听，不显式退会一直等
   }

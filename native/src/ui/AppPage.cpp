@@ -778,7 +778,7 @@ void AppPage::rebuild() {
             target.found && !editing_);
 
         auto *v = new QVBoxLayout(card);
-        v->setContentsMargins(6, 8, 6, 8);
+        v->setContentsMargins(6, 6, 6, 7);
         v->setSpacing(4);
 
         // 图标行：图标居中；普通态不出现删除键，只有「编辑」模式才在右上角

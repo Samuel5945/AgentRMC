@@ -2296,12 +2296,12 @@ body.dling #toast{bottom:calc(132px + env(safe-area-inset-bottom))}
    删除/隐藏不常驻显示 ×，长按卡片弹出确认（点按仍是启动），界面保持干净。 */
  #appsGrid{column-gap:8px}
  .appcard{position:relative;break-inside:avoid;display:flex;flex-direction:column;
-   align-items:center;gap:4px;padding:10px 5px 8px;border-radius:12px;
-   border:1px solid var(--w14);background:var(--surface);cursor:default;
+   align-items:center;gap:4px;padding:8px 5px 7px;border-radius:12px;
+   border:0;background:transparent;cursor:default;
    margin:0 0 8px;min-width:0;-webkit-user-select:none;user-select:none;
    -webkit-touch-callout:none}
  .appcard.on{cursor:pointer}
- .appcard:active{background:var(--w8);border-color:var(--w30)}
+ .appcard:active{background:var(--w6)}
  .appcard .aico{width:40px;height:40px;display:flex;align-items:center;
    justify-content:center}
  .appcard .aico img{width:40px;height:40px;display:block;border-radius:9px}
@@ -2316,12 +2316,12 @@ body.dling #toast{bottom:calc(132px + env(safe-area-inset-bottom))}
  .appcard .abadge.accent{color:var(--accent);background:var(--a26);
    border-color:var(--a64)}
  .appcard .abadge.miss{color:var(--warn);border-color:var(--w30)}
- .appcard.editing:active{background:var(--surface);border-color:var(--w14)}
- .appcard .adel{position:absolute;top:4px;right:4px;width:28px;height:28px;
+ .appcard.editing:active{background:transparent}
+ .appcard .adel{position:absolute;top:2px;right:2px;width:28px;height:28px;
    border-radius:8px;border:0;background:var(--w10);color:var(--muted);
    font-size:14px;font-weight:700;line-height:1;display:flex;align-items:center;
    justify-content:center;padding:0}
- .appcard .adel::after{content:'';position:absolute;inset:-4px;border-radius:9px}
+ .appcard .adel::after{content:'';position:absolute;inset:-6px;border-radius:9px}
  .appcard .adel:active{background:var(--danger);color:var(--on-accent)}
  /* 应用页编辑：工具条 + 添加/移除弹层。颜色走主题 token；弹层和来源列表
     各自内部滚，不出现可见滚动条；来源列表固定高度 + 底部渐隐提示可滚。 */

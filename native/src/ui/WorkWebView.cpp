@@ -844,12 +844,10 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
    紧凑排布，卡片高度随内容变化，短列自动补位（CSS columns 天然瀑布流）。 */
 #apList{column-gap:8px}
 .appcard{position:relative;break-inside:avoid;display:flex;flex-direction:column;
-  align-items:center;gap:4px;padding:9px 6px 8px;border-radius:12px;
-  border:1px solid var(--w14);background:var(--surface);cursor:default;
-  margin:0 0 8px;transition:border-color .12s ease,transform .12s ease}
+  align-items:center;gap:4px;padding:7px 6px;border-radius:12px;
+  border:0;background:transparent;cursor:default;margin:0 0 8px}
 .appcard::before{content:'';position:absolute;inset:0;border-radius:inherit;
   background:var(--w6);opacity:0;pointer-events:none;transition:opacity .12s ease}
-.appcard:hover{border-color:var(--w30);transform:translateY(-1px)}
 .appcard:hover::before{opacity:1}
 .appcard.on{cursor:pointer}
 .appcard .aico{width:40px;height:40px;display:flex;align-items:center;
@@ -866,8 +864,7 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
   background:var(--a26)}
 .appcard .astate.miss{color:var(--warn);border-color:var(--w30)}
 .appcard.editing{cursor:default}
-.appcard.editing:hover{transform:none}
-.appcard .adel{position:absolute;top:4px;right:4px;width:22px;height:22px;
+.appcard .adel{position:absolute;top:2px;right:2px;width:24px;height:24px;
   border-radius:7px;border:0;background:var(--w10);color:var(--muted);
   font-size:13px;font-weight:700;line-height:1;display:flex;align-items:center;
   justify-content:center;cursor:pointer;padding:0;

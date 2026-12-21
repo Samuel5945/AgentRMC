@@ -632,17 +632,16 @@ QWidget#appHolder {
     background: transparent;
 }
 
-/* 应用卡片：干净的卡片表面（classic 浅色白底 / 深色平面色，美术主题走
-   半透明 card.bg），细描边 + hover 提亮；不再用 w6 灰底块。 */
+/* 应用项：普通态不要常驻卡片表面（图标+名字直接落在页面底上），只在 hover
+   时给一层很轻的圆角高亮；编辑态的 × 由布局放在右上角，不压图标。 */
 QFrame#appCard {
-    background: @card.bg@;
-    border: 1px solid @w14@;
+    background: transparent;
+    border: none;
     border-radius: 12px;
 }
 
 QFrame#appCard:hover {
     background: @w8@;
-    border-color: @w30@;
 }
 
 QLabel#appIcon {

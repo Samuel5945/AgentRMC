@@ -291,40 +291,49 @@ int main(int argc, char *argv[]) {
                 "unknown source has no roots");
 
     const QStringList parsedHidden = AppLauncher::parseHiddenApps(QJsonArray{
-        QStringLiteral("browser"),
-        QJsonObject{{QStringLiteral("id"), QStringLiteral("chrome")}},
-        QStringLiteral("browser"),
+        QStringLiteral("custom:我的工具"),
+        QJsonObject{{QStringLiteral("id"), QStringLiteral("opensquilla")}},
+        QStringLiteral("custom:我的工具"),
         QStringLiteral("  "),
     });
     ok &= check(parsedHidden.size() == 2 &&
-                    parsedHidden.contains(QStringLiteral("browser")) &&
-                    parsedHidden.contains(QStringLiteral("chrome")),
+                    parsedHidden.contains(QStringLiteral("custom:我的工具")) &&
+                    parsedHidden.contains(QStringLiteral("opensquilla")),
                 "parse hidden apps accepts strings/objects and dedupes");
     AppLauncher::setHiddenApps(parsedHidden);
-    bool browserVisible = false;
+    bool customHidden = true;
     for (const AppEntry &entry : AppLauncher::appPageCatalog()) {
-        if (entry.id == QStringLiteral("browser")) {
-            browserVisible = true;
+        if (entry.id == QStringLiteral("custom:我的工具")) {
+            customHidden = false;
         }
     }
-    ok &= check(!browserVisible, "hidden built-in is filtered from app page");
-    bool browserIdentity = false;
+    ok &= check(customHidden, "hidden entry is filtered from app page");
+    bool browserInCatalog = false;
     for (const AppEntry &entry : AppLauncher::catalog()) {
         if (entry.id == QStringLiteral("browser")) {
-            browserIdentity = true;
+            browserInCatalog = true;
         }
     }
-    ok &= check(browserIdentity, "hidden built-in stays in identity catalog (voice)");
-    ok &= check(AppLauncher::hiddenApps().contains(QStringLiteral("chrome")),
-                "hidden apps accessor");
-    AppLauncher::setHiddenApps({});
-    bool browserBack = false;
+    bool browserOnPage = false;
     for (const AppEntry &entry : AppLauncher::appPageCatalog()) {
         if (entry.id == QStringLiteral("browser")) {
-            browserBack = true;
+            browserOnPage = true;
         }
     }
-    ok &= check(browserBack, "restore defaults shows built-in again");
+    ok &= check(browserInCatalog && !browserOnPage,
+                "default-browser entry stays in catalog but not on app page");
+    ok &= check(AppLauncher::resolve(QStringLiteral("browser")).found,
+                "voice/default browser launch target still resolves");
+    ok &= check(AppLauncher::hiddenApps().contains(QStringLiteral("opensquilla")),
+                "hidden apps accessor");
+    AppLauncher::setHiddenApps({});
+    bool customBack = false;
+    for (const AppEntry &entry : AppLauncher::appPageCatalog()) {
+        if (entry.id == QStringLiteral("custom:我的工具")) {
+            customBack = true;
+        }
+    }
+    ok &= check(customBack, "restore defaults shows hidden entry again");
 
     // 「启动应用」预设要能写回 profiles.json，并原样读回来给 Router 用。
     QTemporaryDir dir;

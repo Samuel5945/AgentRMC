@@ -840,27 +840,54 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
  /* 应用页 */
  .sectitle{font-size:var(--f12);font-weight:700;color:var(--text)}
  .mutedline{font-size:var(--f11);color:var(--muted);line-height:1.6}
-/* 应用页：图标瀑布流。列数在 renderApps 里按容器宽度算，卡片高度随内容
-   变化，短列自动补位（CSS columns 天然瀑布流，不用 JS 摆位）。 */
-#apList{column-count:4;column-gap:10px}
-.appcard{break-inside:avoid;display:flex;flex-direction:column;align-items:center;
-  gap:5px;padding:9px 8px;border-radius:10px;border:1px solid var(--w14);
-  background:var(--w6);cursor:default;margin:0 0 10px}
-.appcard:hover{background:var(--w10);border-color:var(--w30)}
+/* 应用页：图标瀑布流。列数在 renderApps 里按容器宽度和条目数挑最均衡的
+   紧凑排布，卡片高度随内容变化，短列自动补位（CSS columns 天然瀑布流）。 */
+#apList{column-gap:8px}
+.appcard{position:relative;break-inside:avoid;display:flex;flex-direction:column;
+  align-items:center;gap:4px;padding:9px 6px 8px;border-radius:12px;
+  border:1px solid var(--w14);background:var(--surface);cursor:default;
+  margin:0 0 8px;transition:border-color .12s ease,transform .12s ease}
+.appcard::before{content:'';position:absolute;inset:0;border-radius:inherit;
+  background:var(--w6);opacity:0;pointer-events:none;transition:opacity .12s ease}
+.appcard:hover{border-color:var(--w30);transform:translateY(-1px)}
+.appcard:hover::before{opacity:1}
 .appcard.on{cursor:pointer}
-.appcard .aico{width:44px;height:44px;display:flex;align-items:center;
-  justify-content:center;position:relative}
-.appcard .aico img{width:44px;height:44px;display:block}
+.appcard .aico{width:40px;height:40px;display:flex;align-items:center;
+  justify-content:center}
+.appcard .aico img{width:40px;height:40px;display:block;border-radius:9px}
 .appcard .aname{font-size:var(--f11);color:var(--text);font-weight:600;
-  text-align:center;line-height:1.3;word-break:break-word}
-.appcard .astate{font-size:var(--f10);color:var(--muted);text-align:center;
-  line-height:1.3;word-break:break-word}
-.appcard .astate.miss{color:var(--warn)}
-.appcard .adel{position:absolute;top:-7px;right:-7px;width:20px;height:20px;
-  border-radius:6px;border:0;background:var(--w10);color:var(--muted);
-  font-size:12px;font-weight:700;line-height:1;display:flex;align-items:center;
-  justify-content:center;cursor:pointer;padding:0}
-.appcard .adel:hover{background:var(--danger);color:var(--on-accent)}
+  text-align:center;line-height:1.25;word-break:break-word;display:-webkit-box;
+  -webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;max-width:100%}
+.appcard .astate{font-size:9px;color:var(--muted2);text-align:center;
+  line-height:1.4;border:1px solid var(--w14);background:var(--w6);
+  border-radius:6px;padding:1px 6px;max-width:100%;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.appcard .astate.accent{color:var(--accent);border-color:var(--a64);
+  background:var(--a26)}
+.appcard .astate.miss{color:var(--warn);border-color:var(--w30)}
+.appcard.editing{cursor:default}
+.appcard.editing:hover{transform:none}
+.appcard .adel{position:absolute;top:4px;right:4px;width:22px;height:22px;
+  border-radius:7px;border:0;background:var(--w10);color:var(--muted);
+  font-size:13px;font-weight:700;line-height:1;display:flex;align-items:center;
+  justify-content:center;cursor:pointer;padding:0;
+  transition:background .12s ease,color .12s ease}
+.appcard .adel::after{content:'';position:absolute;inset:-5px;border-radius:8px}
+.appcard .adel:hover,.appcard .adel:focus-visible{background:var(--danger);
+  color:var(--on-accent)}
+/* 头部动作主次：添加应用是主按钮，恢复默认/重新扫描/编辑成组弱化；长提示压一行。 */
+.apacts{display:flex;align-items:center;gap:2px}
+.apacts .ghost{padding:4px 7px;border-radius:7px}
+.apacts .ghost:hover{background:var(--w8);color:var(--text)}
+.btn.apedit{padding:4px 9px;border-radius:7px}
+.btn.apedit.on{border-color:var(--a64);background:var(--a26);color:var(--accent);
+  font-weight:600}
+.btn.primary.apadd{padding:4px 12px;border-radius:8px;font-size:var(--f11);
+  line-height:1.3}
+.aphint{margin-top:4px;overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap}
+#apSummary{flex:1 1 220px;min-width:0;white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis}
  /* 应用页编辑：添加/移除弹层（深色卡片风格、颜色走主题 token、无可见滚动条）、
     来源目录列表、操作提示条。弹层整体收紧纵向留白；来源列表固定高度内部滚，
     底部用渐隐提示还有内容，不出现可见滚动条。 */
@@ -1736,16 +1763,19 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
   <div class="head">
     <span class="sectitle">应用启动</span>
     <span class="spacer"></span>
-    <button class="ghost" id="apRestore" hidden title="把所有被隐藏的内置应用重新显示到应用页">恢复默认</button>
-    <button class="ghost" id="apAdd" title="加一个自定义应用：从开始菜单 / 桌面直接挑，或手填名字和一个 exe/快捷方式/网址路径，之后说「打开 名字」就能启动">添加应用</button>
-    <button class="ghost" id="apRescan" title="装好或删掉应用后点这里，重新扫一遍开始菜单">重新扫描</button>
+    <div class="apacts">
+      <button class="ghost" id="apRestore" hidden title="把所有被隐藏的内置应用重新显示到应用页">恢复默认</button>
+      <button class="ghost" id="apRescan" title="装好或删掉应用后点这里，重新扫一遍开始菜单">重新扫描</button>
+      <button type="button" class="btn apedit" id="apEdit" aria-pressed="false" title="编辑应用：进入后可移除自定义应用或隐藏内置应用">编辑</button>
+    </div>
+    <button class="btn primary apadd" id="apAdd" title="加一个自定义应用：从开始菜单 / 桌面直接挑，或手填名字和一个 exe/快捷方式/网址路径，之后说「打开 名字」就能启动">添加应用</button>
   </div>
-  <div class="mutedline" style="margin-top:6px">说「打开剪映」「打开 Qoder」「打开浏览器」就启动，不用再打字；开始菜单里的其它应用按名字说也能开（例如「打开 WorkBuddy AI」）。</div>
+  <div class="mutedline aphint" id="apHint" title="说「打开剪映」「打开 Qoder」「打开浏览器」就启动，不用再打字；开始菜单里的其它应用按名字说也能开（例如「打开 WorkBuddy AI」）。">说「打开 xx」即可启动，开始菜单里的其它应用按名字也能开</div>
   <div class="hair" style="margin-top:8px"></div>
   <div class="apnotice" id="apNotice" hidden></div>
   <div class="list" id="apList"></div>
   <div class="foot" style="flex-wrap:wrap">
-    <span class="hint" id="apSummary" style="white-space:normal;line-height:1.5"></span>
+    <span class="hint" id="apSummary"></span>
     <span class="swlabel" title="开着：本地识别出的「打开 xx」直接启动应用，不再贴进输入框；想把这句话原样打给 Agent，就关掉它">语音启动</span>
     <button class="sw" id="apVoice"></button>
     <span class="swlabel" title="开着：说「音量调到 50」「亮度暗一点」「下一首」「关屏幕」直接执行，不再贴进输入框；关机/重启/睡眠/休眠要再说一句「确认关机」这样的口令才动手">语音系统控制</span>
@@ -1885,6 +1915,8 @@ const DEL_ICON='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strok
 const EVCOLOR = {error:'var(--danger)',voice:'var(--ok)',system:'var(--ok)',status:'var(--muted)'};
 let evSeen = 0;
 let SYSTEM = {}, KEYMAP = {}, APPS = {}, GUIDE = {};
+// 应用页：普通态点卡即启动，不出现删除入口；进「编辑」态才显示 × 且点卡不启动。
+let APPS_EDITING = false;
 let HEADER = {}, LEFT = {};
 const LABEL = {'needs-me':'等你处理','review':'待验收','working':'进行中'};
 const TABS = ['待我处理','派发','事件流','系统','按键映射','应用','使用引导'];
@@ -2666,13 +2698,44 @@ function apOnResult(res){
   }
 }
 window.__setAppResult=apOnResult;
+function apAppsColumns(cw,n){
+  const gap=8,minW=84,maxW=112,maxCols=12;
+  const count=Math.max(1,n||0);
+  let best=0,bestScore=Infinity;
+  for(let c=1;c<=maxCols&&c<=count;c++){
+    const w=(cw-(c-1)*gap)/c;
+    if(w<=0)continue;
+    if(c>1&&w<minW)continue;
+    if(w>maxW&&c<maxCols)continue;
+    const rows=Math.ceil(count/c);
+    const leftover=rows*c-count;
+    const score=leftover*1000+Math.abs(w-100);
+    if(score<bestScore){bestScore=score;best=c;}
+  }
+  if(!best)best=Math.max(2,Math.min(6,Math.floor((cw+gap)/(96+gap))));
+  return Math.max(2,Math.min(best,maxCols));
+}
+function apRenderEditButton(){
+  const b=$('apEdit'); if(!b)return;
+  b.textContent=APPS_EDITING?'完成':'编辑';
+  b.classList.toggle('on',APPS_EDITING);
+  b.setAttribute('aria-pressed',APPS_EDITING?'true':'false');
+  b.title=APPS_EDITING?'退出编辑，恢复点卡启动':
+    '编辑应用：进入后可移除自定义应用或隐藏内置应用';
+}
+function apToggleEdit(){
+  APPS_EDITING=!APPS_EDITING;
+  apRenderEditButton();
+  renderApps();
+}
 function renderApps(){
   const a=APPS||{};
   const list=$('apList'); const keep=list.scrollTop; list.replaceChildren();
-  // 列数按容器宽度算：卡片约 100px 宽 + 10px 间距，2~6 列。
+  const rows=a.rows||[];
+  apRenderEditButton();
+  // 列数按容器宽度和条目数选：卡片保持紧凑宽度，最后一行尽量不空太多。
   const cw=list.clientWidth||list.parentElement.clientWidth||640;
-  const cols=Math.max(2,Math.min(6,Math.floor((cw+10)/112)));
-  list.style.columnCount=String(cols);
+  list.style.columnCount=String(apAppsColumns(cw,rows.length));
   const hidden=a.hiddenApps||[];
   const rb=$('apRestore');
   if(rb){
@@ -2680,38 +2743,51 @@ function renderApps(){
     rb.title=hidden.length?'恢复被隐藏的内置应用：'+
       hidden.map(x=>x.name||x.id).join('、'):'恢复被隐藏的内置应用';
   }
-  (a.rows||[]).forEach(r=>{
+  rows.forEach(r=>{
     const card=document.createElement('div');
-    card.className='appcard'+(r.found?' on':'');
+    card.className='appcard'+(r.found?' on':'')+(APPS_EDITING?' editing':'');
     const ico=document.createElement('div'); ico.className='aico';
     if(r.icon){
       const im=document.createElement('img'); im.src=r.icon; im.alt='';
       ico.append(im);
     }
-    const del=document.createElement('button'); del.className='adel';
-    del.type='button'; del.textContent='×';
-    if(r.custom){
-      del.title='从自定义应用里移除（不影响应用本身）';
-      del.onclick=(e)=>{e.stopPropagation();apOpenConfirm('remove',r);};
-    }else{
-      del.title='从应用页隐藏（可在「恢复默认」找回）';
-      del.onclick=(e)=>{e.stopPropagation();apOpenConfirm('hide',r);};
-    }
-    ico.append(del);
     const n=document.createElement('span'); n.className='aname';
     n.textContent=r.name||'';
-    const s=document.createElement('span');
-    s.className='astate'+(r.found?'':' miss');
-    s.textContent=r.state||''; s.title=r.stateTip||'';
-    card.append(ico,n,s);
-    if(r.found){
+    card.append(ico,n);
+    const stateText=String(r.state||'');
+    if(stateText){
+      const s=document.createElement('span');
+      const accent=(stateText==='自定义'||stateText==='网址');
+      s.className='astate'+(r.found?'':' miss')+(accent?' accent':'');
+      s.textContent=stateText; s.title=r.stateTip||'';
+      card.append(s);
+    }
+    if(APPS_EDITING){
+      const del=document.createElement('button'); del.className='adel';
+      del.type='button'; del.textContent='×';
+      if(r.custom){
+        del.title='从自定义应用里移除（不影响应用本身）';
+        del.onclick=(e)=>{e.stopPropagation();apOpenConfirm('remove',r);};
+      }else{
+        del.title='从应用页隐藏（可在「恢复默认」找回）';
+        del.onclick=(e)=>{e.stopPropagation();apOpenConfirm('hide',r);};
+      }
+      card.append(del);
+    }
+    if(r.found && !APPS_EDITING){
       card.title='现在打开一次（语音说「打开 '+(r.name||'')+'」同样有效）';
       card.onclick=()=>postObj({cmd:'appOpen',id:r.id});
+    }else if(APPS_EDITING){
+      card.title='编辑模式：点右上角 × '+(r.custom?'移除自定义应用':'隐藏内置应用');
+    }else{
+      card.title=r.stateTip||'没装';
     }
     list.append(card);
   });
   list.scrollTop=keep;
-  $('apSummary').textContent=a.summary||'';
+  const sum=$('apSummary');
+  sum.textContent=a.summary||'';
+  sum.title=a.summaryTip||'';
   const v=$('apVoice');
   v.classList.toggle('on',!!a.voiceLaunch);
   v.onclick=()=>postObj({cmd:'appVoice',on:!a.voiceLaunch});
@@ -3931,6 +4007,7 @@ $('kmReload').onclick=()=>postObj({cmd:'keyReload'});
 $('apAdd').onclick=()=>apOpenForm();
 $('apRestore').onclick=()=>apOpenConfirm('restore');
 $('apRescan').onclick=()=>postObj({cmd:'appRescan'});
+$('apEdit').onclick=apToggleEdit;
 $('apDClose').onclick=apClose;
 $('apCancel').onclick=apClose;
 $('apSave').onclick=apSaveForm;

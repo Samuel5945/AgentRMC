@@ -384,6 +384,13 @@ int main(int argc, char **argv) {
         check(resp.contains("id=\"appsAdd\""), "GET /m/ apps add button", resp);
         check(resp.contains("id=\"appsRestore\""), "GET /m/ apps restore button", resp);
         check(resp.contains("id=\"appsRescan\""), "GET /m/ apps rescan button", resp);
+        // 应用页编辑模式：普通态不出现删除元素，点头部「编辑」后才渲染 × 且点卡不启动。
+        check(resp.contains("id=\"appsEdit\""), "GET /m/ apps edit toggle", resp);
+        check(resp.contains("APPS_EDITING"), "GET /m/ apps edit mode state", resp);
+        check(resp.contains("function apToggleEdit"), "GET /m/ apps edit toggle handler", resp);
+        check(resp.contains("if(APPS_EDITING)"), "GET /m/ delete only in edit mode", resp);
+        check(resp.contains("abadge"), "GET /m/ app card status badge", resp);
+        check(resp.contains("apAppsColumns"), "GET /m/ compact grid columns helper", resp);
         check(resp.contains("id=\"apMask\""), "GET /m/ apps editor modal", resp);
         check(resp.contains("id=\"apSrcList\""), "GET /m/ apps source picker", resp);
         check(resp.contains("data-src=\"startmenu\""), "GET /m/ source start menu", resp);

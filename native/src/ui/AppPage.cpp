@@ -39,12 +39,20 @@
 #include <QVBoxLayout>
 #include <QVector>
 
+#include <climits>
 #include <functional>
 
 namespace {
 
-// 底部汇总文案：Qt 页和 WebView 外壳共用，别让两处各写一份。
+// 底部汇总文案：Qt 页和 WebView 外壳共用，别让两处各写一份。主文案压成
+// 一行短句，完整说明放 tooltip（appSummaryTip）。
 QString appSummaryText(int installed, int total) {
+    return QString::fromUtf8("找到 %1 / %2 个 · 说「打开 xx」即可启动")
+        .arg(installed)
+        .arg(total);
+}
+
+QString appSummaryTip(int installed, int total) {
     return QString::fromUtf8(
                "本机找到 %1 / %2 个 · 语音启动要用本地识别（SenseVoice / Qwen3）；"
                "转发热键时语音交给前台应用。想用手上的遥控器，"
@@ -53,25 +61,28 @@ QString appSummaryText(int installed, int total) {
         .arg(total);
 }
 
-// 卡片上的状态短文案：窄卡里放不下「开始菜单 · Chrome.lnk」这种长串，
-// 只给类型，完整来源放 tooltip。
+// 卡片上的状态短文案：默认来源（开始菜单 / Windows 应用）和普通自定义应用
+// 都不画，避免每张卡下重复状态字；只保留「没装」「网址」这类非默认例外态。
+// 完整来源始终放 tooltip。
 QString appStateShort(const AppEntry &entry, const AppTarget &target) {
+    Q_UNUSED(entry);
     if (!target.found) {
         return QString::fromUtf8("没装");
-    }
-    if (!entry.customPath.isEmpty()) {
-        return QString::fromUtf8("自定义");
     }
     if (target.kind == QStringLiteral("url")) {
         return QString::fromUtf8("网址");
     }
-    if (target.kind == QStringLiteral("aumid")) {
-        return QString::fromUtf8("Windows 应用");
+    return {};
+}
+
+QString appBadgeObjectName(const QString &state, bool found) {
+    if (!found) {
+        return QStringLiteral("appBadgeMiss");
     }
-    if (target.kind == QStringLiteral("exe")) {
-        return QString::fromUtf8("默认浏览器");
+    if (state == QString::fromUtf8("网址")) {
+        return QStringLiteral("appBadgeAccent");
     }
-    return QString::fromUtf8("开始菜单");
+    return QStringLiteral("appBadge");
 }
 
 QString appStateTip(const AppEntry &entry, const AppTarget &target) {
@@ -244,9 +255,10 @@ public:
     }
 };
 
-constexpr int kIconPx = 44;          // 卡片图标边长
-constexpr int kCardMinWidth = 96;    // 瀑布流单卡最小宽（决定列数）
-constexpr int kCardMaxColumns = 6;   // 最多几列，宽屏也不铺太密
+constexpr int kIconPx = 40;          // 卡片图标边长
+constexpr int kCardMinWidth = 84;    // 瀑布流单卡最小宽
+constexpr int kCardMaxWidth = 112;   // 单卡最大宽，避免卡片被拉得又宽又大
+constexpr int kCardMaxColumns = 12;  // 宽屏上限
 
 // —— 图标瀑布流布局 ——
 // 每张卡高度随名字/状态行数变化，普通 QVBoxLayout 会把卡片顶对齐成等高网格，
@@ -343,8 +355,37 @@ private:
     }
 
     int columnCount(int width) const {
-        const int cols = (width + spacing_) / (kCardMinWidth + spacing_);
-        return qBound(1, cols, kCardMaxColumns);
+        if (width <= 0) {
+            return 1;
+        }
+        const int n = qMax(1, items_.size());
+        int bestCols = qBound(1, (width + spacing_) / (kCardMinWidth + spacing_),
+                              kCardMaxColumns);
+        int bestScore = INT_MAX;
+        for (int cols = 1; cols <= kCardMaxColumns; ++cols) {
+            if (cols > n) {
+                break;
+            }
+            const int cardW = cardWidth(width, cols);
+            if (cardW <= 0) {
+                continue;
+            }
+            if (cols > 1 && cardW < kCardMinWidth) {
+                continue;
+            }
+            if (cardW > kCardMaxWidth && cols < kCardMaxColumns) {
+                continue;
+            }
+            const int rows = (n + cols - 1) / cols;
+            const int leftover = rows * cols - n;
+            // 优先让最后一行不剩太多空位，其次让卡宽靠近紧凑的 ~100px。
+            const int score = leftover * 1000 + qAbs(cardW - 100);
+            if (score < bestScore) {
+                bestScore = score;
+                bestCols = cols;
+            }
+        }
+        return bestCols;
     }
     int cardWidth(int width, int cols) const {
         return (width - (cols - 1) * spacing_) / cols;
@@ -383,12 +424,13 @@ private:
 
     QVector<QLayoutItem *> items_;
     QRect geometry_;
-    int spacing_ = 10;
+    int spacing_ = 8;
     mutable QSize cached_;
     mutable bool cachedValid_ = false;
 };
 
-// 可点击的卡片：整卡点一下启动应用（按钮类子控件会自己吃掉点击，不会误触发）。
+// 可点击的卡片：普通态整卡点一下启动应用（按钮类子控件会自己吃掉点击，
+// 不会误触发）；编辑态由 AppPage 把 clickable 置 false，卡片不再启动。
 class AppCard : public QFrame {
 public:
     using LaunchFn = std::function<void()>;
@@ -541,18 +583,13 @@ AppPage::AppPage(ProfileStore *store, QWidget *parent)
     lay->setSpacing(9);
 
     auto *head = new QHBoxLayout;
+    head->setSpacing(4);
     auto *title = new QLabel(QString::fromUtf8("应用启动"));
     title->setObjectName("cardTitle");
-    auto *add = new QPushButton(QString::fromUtf8("添加应用"));
-    add->setObjectName("ghostText");
-    add->setCursor(Qt::PointingHandCursor);
-    add->setToolTip(QString::fromUtf8(
-        "加一个自定义应用：从开始菜单 / 桌面直接挑，或手填名字和一个 "
-        "exe/快捷方式/网址路径\n之后说「打开 名字」就能启动"));
-    connect(add, &QPushButton::clicked, this, [this] { addCustomApp(); });
     restoreBtn_ = new QPushButton(QString::fromUtf8("恢复默认"));
     restoreBtn_->setObjectName("ghostText");
     restoreBtn_->setCursor(Qt::PointingHandCursor);
+    restoreBtn_->setFixedHeight(28);
     restoreBtn_->setToolTip(QString::fromUtf8(
         "把所有被隐藏的内置应用重新显示到应用页"));
     restoreBtn_->setVisible(false);
@@ -560,25 +597,51 @@ AppPage::AppPage(ProfileStore *store, QWidget *parent)
     auto *rescan = new QPushButton(QString::fromUtf8("重新扫描"));
     rescan->setObjectName("ghostText");
     rescan->setCursor(Qt::PointingHandCursor);
+    rescan->setFixedHeight(28);
     rescan->setToolTip(QString::fromUtf8("装好或删掉应用后点这里，重新扫一遍开始菜单"));
     connect(rescan, &QPushButton::clicked, this, [this] {
         AppLauncher::refreshCache();
         rebuild();
         emit changed();
     });
+    auto *add = new QPushButton(QString::fromUtf8("添加应用"));
+    add->setObjectName("primarySmall");
+    add->setCursor(Qt::PointingHandCursor);
+    add->setFixedHeight(28);
+    add->setToolTip(QString::fromUtf8(
+        "加一个自定义应用：从开始菜单 / 桌面直接挑，或手填名字和一个 "
+        "exe/快捷方式/网址路径\n之后说「打开 名字」就能启动"));
+    connect(add, &QPushButton::clicked, this, [this] { addCustomApp(); });
+    editBtn_ = new QPushButton(QString::fromUtf8("编辑"));
+    editBtn_->setObjectName("ghostText");
+    editBtn_->setCheckable(true);
+    editBtn_->setCursor(Qt::PointingHandCursor);
+    editBtn_->setFixedHeight(28);
+    editBtn_->setToolTip(
+        QString::fromUtf8("编辑应用：进入后可移除自定义应用或隐藏内置应用"));
+    connect(editBtn_, &QPushButton::clicked, this, [this] {
+        editing_ = editBtn_->isChecked();
+        editBtn_->setText(editing_ ? QString::fromUtf8("完成")
+                                   : QString::fromUtf8("编辑"));
+        rebuild();
+    });
     head->addWidget(title);
     head->addStretch(1);
     head->addWidget(restoreBtn_);
-    head->addWidget(add);
     head->addWidget(rescan);
+    head->addWidget(editBtn_);
+    head->addSpacing(4);
+    head->addWidget(add);
     lay->addLayout(head);
 
-    auto *hint = new QLabel(QString::fromUtf8(
+    hint_ = new QLabel(QString::fromUtf8(
+        "说「打开 xx」即可启动，开始菜单里的其它应用按名字也能开"));
+    hint_->setObjectName("muted");
+    hint_->setWordWrap(false);
+    hint_->setToolTip(QString::fromUtf8(
         "说「打开剪映」「打开 Qoder」「打开浏览器」就启动，不用再打字；"
         "开始菜单里的其它应用按名字说也能开（例如「打开 WorkBuddy AI」）。"));
-    hint->setObjectName("muted");
-    hint->setWordWrap(true);
-    lay->addWidget(hint);
+    lay->addWidget(hint_);
 
     auto *hair = new QFrame;
     hair->setObjectName("mapHair");
@@ -600,7 +663,7 @@ AppPage::AppPage(ProfileStore *store, QWidget *parent)
     foot->setSpacing(8);
     summary_ = new QLabel;
     summary_->setObjectName("muted");
-    summary_->setWordWrap(true);
+    summary_->setWordWrap(false);
     const QString tip = QStringLiteral(
         "开着：本地识别出的「打开 xx」直接启动应用，不再贴进输入框\n"
         "想把这句话原样打给 Agent，就关掉它");
@@ -612,9 +675,9 @@ AppPage::AppPage(ProfileStore *store, QWidget *parent)
     connect(voiceSwitch_, &ToggleSwitch::toggled, this, [this](bool on) {
         store_->setUiBool(QStringLiteral("voice_launch"), on);
     });
-    foot->addWidget(summary_, 1);
+    foot->addWidget(summary_, 1, Qt::AlignVCenter);
     foot->addSpacing(6);
-    foot->addWidget(voiceLabel);
+    foot->addWidget(voiceLabel, 0, Qt::AlignVCenter);
     foot->addWidget(voiceSwitch_, 0, Qt::AlignVCenter);
     const QString systemTip = QStringLiteral(
         "开着：说「音量调到 50」「亮度暗一点」「下一首」「关屏幕」直接执行，不再贴进输入框\n"
@@ -630,7 +693,7 @@ AppPage::AppPage(ProfileStore *store, QWidget *parent)
         store_->setUiBool(SystemControlSettings::masterKey(), on);
     });
     foot->addSpacing(10);
-    foot->addWidget(systemLabel);
+    foot->addWidget(systemLabel, 0, Qt::AlignVCenter);
     foot->addWidget(systemSwitch_, 0, Qt::AlignVCenter);
     lay->addLayout(foot);
 
@@ -712,16 +775,18 @@ void AppPage::rebuild() {
                 const bool ok = AppLauncher::launch(entry.id, &error);
                 emit launched(entry.name, ok, error);
             },
-            target.found);
+            target.found && !editing_);
 
         auto *v = new QVBoxLayout(card);
-        v->setContentsMargins(8, 9, 8, 9);
-        v->setSpacing(5);
+        v->setContentsMargins(6, 8, 6, 8);
+        v->setSpacing(4);
 
-        // 图标行：图标居中；自定义应用在右上角放一个删除键。
+        // 图标行：图标居中；普通态不出现删除键，只有「编辑」模式才在右上角
+        // 显示 ×（固定槽位占位，图标始终居中、不压图标）。
         auto *top = new QHBoxLayout;
         top->setContentsMargins(0, 0, 0, 0);
         top->setSpacing(0);
+        top->addSpacing(24);
         top->addStretch(1);
         auto *iconLabel = new QLabel;
         iconLabel->setObjectName("appIcon");
@@ -730,50 +795,78 @@ void AppPage::rebuild() {
         iconLabel->setPixmap(icon.pixmap(kIconPx, kIconPx));
         top->addWidget(iconLabel, 0, Qt::AlignCenter);
         top->addStretch(1);
-        {
-            auto *del = new QPushButton(QString::fromUtf8("×"));
-            del->setObjectName("appDel");
-            del->setCursor(Qt::PointingHandCursor);
-            const QString name = entry.name;
-            if (custom) {
-                del->setToolTip(QString::fromUtf8(
-                    "从自定义应用里移除（不影响应用本身）"));
-                const QString path = entry.customPath;
-                connect(del, &QPushButton::clicked, this,
-                        [this, name, path] { removeCustomApp(name, path); });
-            } else {
-                del->setToolTip(QString::fromUtf8(
-                    "从应用页隐藏这个内置应用（可点「恢复默认」找回）"));
-                const QString appId = entry.id;
-                connect(del, &QPushButton::clicked, this,
-                        [this, appId, name] { hideBuiltinApp(appId, name); });
-            }
-            top->addWidget(del, 0, Qt::AlignRight | Qt::AlignTop);
+        auto *delSlot = new QWidget;
+        delSlot->setFixedSize(24, 24);
+        auto *delLayout = new QVBoxLayout(delSlot);
+        delLayout->setContentsMargins(0, 0, 0, 0);
+        QPushButton *del = new QPushButton(QString::fromUtf8("×"));
+        del->setObjectName("appDel");
+        del->setCursor(Qt::PointingHandCursor);
+        del->setFixedSize(24, 24);
+        del->setVisible(editing_);
+        const QString name = entry.name;
+        if (custom) {
+            del->setToolTip(QString::fromUtf8(
+                "从自定义应用里移除（不影响应用本身）"));
+            const QString path = entry.customPath;
+            connect(del, &QPushButton::clicked, this,
+                    [this, name, path] { removeCustomApp(name, path); });
+        } else {
+            del->setToolTip(QString::fromUtf8(
+                "从应用页隐藏这个内置应用（可点「恢复默认」找回）"));
+            const QString appId = entry.id;
+            connect(del, &QPushButton::clicked, this,
+                    [this, appId, name] { hideBuiltinApp(appId, name); });
         }
+        delLayout->addWidget(del);
+        top->addWidget(delSlot, 0, Qt::AlignRight | Qt::AlignTop);
         v->addLayout(top);
 
-        auto *name = new QLabel(entry.name);
-        name->setObjectName("appName");
-        name->setAlignment(Qt::AlignCenter);
-        name->setWordWrap(true);
-        name->setTextInteractionFlags(Qt::NoTextInteraction);
-        v->addWidget(name);
+        auto *nameLabel = new QLabel(entry.name);
+        nameLabel->setObjectName("appName");
+        nameLabel->setAlignment(Qt::AlignCenter);
+        nameLabel->setWordWrap(true);
+        nameLabel->setTextInteractionFlags(Qt::NoTextInteraction);
+        v->addWidget(nameLabel);
 
-        auto *state = new QLabel(appStateShort(entry, target));
-        state->setObjectName(target.found ? "appState" : "appStateMiss");
-        state->setAlignment(Qt::AlignCenter);
-        state->setWordWrap(true);
-        state->setTextInteractionFlags(Qt::NoTextInteraction);
-        state->setToolTip(appStateTip(entry, target));
-        v->addWidget(state);
+        const QString stateText = appStateShort(entry, target);
+        if (!stateText.isEmpty()) {
+            auto *state = new QLabel(stateText);
+            state->setObjectName(appBadgeObjectName(stateText, target.found));
+            state->setAlignment(Qt::AlignCenter);
+            state->setTextInteractionFlags(Qt::NoTextInteraction);
+            state->setToolTip(appStateTip(entry, target));
+            v->addWidget(state, 0, Qt::AlignHCenter);
+        }
 
-        card->setToolTip(QString::fromUtf8("现在打开一次（语音说「打开 %1」同样有效）")
-                             .arg(entry.name));
+        if (editing_) {
+            card->setToolTip(QString::fromUtf8(
+                "编辑模式：点右上角 × %1「%2」")
+                                 .arg(custom ? QString::fromUtf8("移除自定义应用")
+                                             : QString::fromUtf8("隐藏内置应用"),
+                                      entry.name));
+        } else if (target.found) {
+            card->setToolTip(
+                QString::fromUtf8("现在打开一次（语音说「打开 %1」同样有效）")
+                    .arg(entry.name));
+        } else {
+            card->setToolTip(appStateTip(entry, target));
+        }
 
         rows_->addWidget(card);
     }
 
     summary_->setText(appSummaryText(installed, catalog.size()));
+    summary_->setToolTip(appSummaryTip(installed, catalog.size()));
+    if (hint_ != nullptr) {
+        if (editing_) {
+            hint_->setText(QString::fromUtf8(
+                "编辑模式：点卡片右上角 × 移除自定义应用或隐藏内置应用；卡片不会启动"));
+        } else {
+            hint_->setText(QString::fromUtf8(
+                "说「打开 xx」即可启动，开始菜单里的其它应用按名字也能开"));
+        }
+    }
     const QStringList hidden = AppLauncher::hiddenApps();
     if (restoreBtn_ != nullptr) {
         restoreBtn_->setVisible(!hidden.isEmpty());
@@ -1298,6 +1391,8 @@ QJsonObject AppPage::webState() {
     return QJsonObject{
         {QStringLiteral("rows"), rows},
         {QStringLiteral("summary"), appSummaryText(installed, catalog.size())},
+        {QStringLiteral("summaryTip"),
+         appSummaryTip(installed, catalog.size())},
         {QStringLiteral("hiddenApps"), hiddenList},
         {QStringLiteral("hiddenCount"), hiddenList.size()},
         {QStringLiteral("voiceLaunch"),

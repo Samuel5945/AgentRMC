@@ -240,6 +240,22 @@ QPushButton#ghostText {
     font-size: 11px;
     background: transparent;
     border: none;
+    padding: 4px 8px;
+    border-radius: 7px;
+}
+
+QPushButton#ghostText:hover {
+    color: @text@;
+    background: @w8@;
+}
+
+QPushButton#ghostText:pressed {
+    background: @w14@;
+}
+
+QPushButton#ghostText:checked {
+    color: @accent.text@;
+    background: @a26@;
 }
 
 QPushButton#ghostText:disabled {
@@ -616,15 +632,17 @@ QWidget#appHolder {
     background: transparent;
 }
 
+/* 应用卡片：干净的卡片表面（classic 浅色白底 / 深色平面色，美术主题走
+   半透明 card.bg），细描边 + hover 提亮；不再用 w6 灰底块。 */
 QFrame#appCard {
-    background: @w6@;
+    background: @card.bg@;
     border: 1px solid @w14@;
-    border-radius: 10px;
+    border-radius: 12px;
 }
 
 QFrame#appCard:hover {
-    background: @w10@;
-    border: 1px solid @w30@;
+    background: @w8@;
+    border-color: @w30@;
 }
 
 QLabel#appIcon {
@@ -632,32 +650,54 @@ QLabel#appIcon {
 }
 
 QLabel#appName {
-    color: @text.soft@;
+    color: @text@;
     font-size: 11px;
     font-weight: 600;
 }
 
-QLabel#appState {
-    color: @ghost@;
-    font-size: 9.5px;
+/* 非默认态小徽标：默认的开始菜单/Windows 应用不显示，避免每张卡重复。 */
+QLabel#appBadge,
+QLabel#appBadgeAccent,
+QLabel#appBadgeMiss {
+    font-size: 9px;
+    border-radius: 6px;
+    padding: 1px 5px;
 }
 
-QLabel#appStateMiss {
+QLabel#appBadge {
+    color: @muted.2@;
+    background: @w6@;
+    border: 1px solid @w14@;
+}
+
+QLabel#appBadgeAccent {
+    color: @accent.text@;
+    background: @a26@;
+    border: 1px solid @a64@;
+}
+
+QLabel#appBadgeMiss {
     color: @warn@;
-    font-size: 9.5px;
+    background: @w6@;
+    border: 1px solid @w30@;
 }
 
 QPushButton#appDel {
     border: none;
     background: @w10@;
     color: @muted@;
-    font-size: 12px;
+    font-size: 13px;
     font-weight: 700;
-    border-radius: 6px;
-    padding: 0 5px;
+    border-radius: 7px;
+    padding: 0;
 }
 
 QPushButton#appDel:hover {
+    background: @danger@;
+    color: @on.accent@;
+}
+
+QPushButton#appDel:pressed {
     background: @danger@;
     color: @on.accent@;
 }

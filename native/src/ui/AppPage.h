@@ -55,7 +55,10 @@ private:
     ProfileStore *store_ = nullptr;
     QLayout *rows_ = nullptr;
     QLabel *summary_ = nullptr;
+    QLabel *hint_ = nullptr;
     QPushButton *restoreBtn_ = nullptr;
+    QPushButton *editBtn_ = nullptr;
+    bool editing_ = false;
     ToggleSwitch *voiceSwitch_ = nullptr;
     ToggleSwitch *systemSwitch_ = nullptr;
     // app id -> 图标。真实图标只解析一次；首帧解析不到时画占位（不缓存）。

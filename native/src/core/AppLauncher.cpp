@@ -853,6 +853,11 @@ const QVector<AppEntry> &AppLauncher::appPageCatalog() {
         if (g_hiddenApps.contains(entry.id)) {
             continue;
         }
+        // 「浏览器」是语音/按键打开默认浏览器的功能项，不是独立图标：应用页
+        // 不再显示它的卡片（Chrome/Edge 等已在这里），catalog 身份表照旧保留。
+        if (entry.id == QStringLiteral("browser")) {
+            continue;
+        }
         if (entry.customPath.isEmpty()) {
             bool present = entryPresent(entry, index);
             if (!present && !index.isEmpty() && !entry.aumid.isEmpty()) {

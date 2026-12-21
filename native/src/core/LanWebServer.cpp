@@ -2332,6 +2332,7 @@ body.dling #toast{bottom:calc(132px + env(safe-area-inset-bottom))}
    border-radius:11px;border:1px solid var(--w14);background:transparent;
    color:var(--muted2)}
  .apbar .hbtn svg{width:22px;height:22px;display:block;pointer-events:none}
+ .apbar .hbtn.apedit svg{width:24px;height:24px}
  .apbar .hbtn:active{background:var(--w10)}
  .apbar .hbtn[hidden]{display:none !important}
  .apbar .hbtn.apadd{background:var(--accent);border-color:transparent;
@@ -2503,7 +2504,7 @@ body.dling #toast{bottom:calc(132px + env(safe-area-inset-bottom))}
   </div>
   <div id="papps" class="page" hidden>
    <div class="apbar">
-    <button class="hbtn apedit" id="appsEdit" aria-pressed="false" aria-label="编辑应用" title="编辑应用：进入后可移除自定义应用或隐藏内置应用"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l4.2-1 10.2-10.2a2.1 2.1 0 0 0-3-3L5.2 16 4 20Z"/><path d="M13.8 5.8l3 3"/></svg></button>
+    <button class="hbtn apedit" id="appsEdit" aria-pressed="false" aria-label="编辑应用" title="编辑应用：进入后可移除自定义应用或隐藏内置应用"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H6.5A2.5 2.5 0 0 0 4 6.5v11A2.5 2.5 0 0 0 6.5 20h11a2.5 2.5 0 0 0 2.5-2.5V13"/><path d="M17.8 3.2a2.12 2.12 0 0 1 3 3L11 16l-4 1 1-4 9.8-9.8Z"/></svg></button>
     <button class="hbtn" id="appsRestore" hidden aria-label="恢复默认" title="恢复默认：显示被隐藏的内置应用"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 12a8.5 8.5 0 1 0 2.5-6L3 9"/><path d="M3 3v6h6"/></svg></button>
     <button class="hbtn" id="appsRescan" aria-label="重新扫描" title="重新扫描开始菜单"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 12a8.5 8.5 0 1 1-2.5-6L21 9"/><path d="M21 3v6h-6"/></svg></button>
     <button class="hbtn apadd" id="appsAdd" aria-label="添加应用" title="添加应用：从开始菜单 / 桌面直接挑，或手填名字和 exe/快捷方式/网址路径"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
@@ -2626,8 +2627,8 @@ body.dling #toast{bottom:calc(132px + env(safe-area-inset-bottom))}
 <div id="toast"></div>
 <script>
 )HTML") + QString::fromUtf8(R"HTML(let STATE=null,tab=0,timer=null,lastSig='',appsSig='',APPS_EDITING=false;
-const AP_ICON_EDIT='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l4.2-1 10.2-10.2a2.1 2.1 0 0 0-3-3L5.2 16 4 20Z"/><path d="M13.8 5.8l3 3"/></svg>';
-const AP_ICON_DONE='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"/></svg>';
+const AP_ICON_EDIT='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H6.5A2.5 2.5 0 0 0 4 6.5v11A2.5 2.5 0 0 0 6.5 20h11a2.5 2.5 0 0 0 2.5-2.5V13"/><path d="M17.8 3.2a2.12 2.12 0 0 1 3 3L11 16l-4 1 1-4 9.8-9.8Z"/></svg>';
+const AP_ICON_DONE='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 12.5l5 5L19.5 6.5"/></svg>';
 // 会话工作目录：待办本身可能没有 project（无工作区任务），这时用 transcript
 // 带回的 cwd 兜底——产物面板、上传、下载全靠它（2026-11-20 用户报：无工作区
 // 任务里 agent 生成的主题文件在 RMC 里下载不了）。

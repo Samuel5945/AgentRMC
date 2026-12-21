@@ -74,20 +74,30 @@ QIcon appHeaderIcon(const QString &kind, const QColor &color, int size = 18) {
         p.drawLine(QPointF(3.4, 8.0), QPointF(12.6, 8.0));
     } else if (kind == QStringLiteral("check")) {
         QPainterPath path;
-        path.moveTo(3.4, 8.3);
-        path.lineTo(6.7, 11.6);
-        path.lineTo(12.7, 4.7);
+        path.moveTo(3.1, 8.3);
+        path.lineTo(6.6, 11.8);
+        path.lineTo(13.4, 4.3);
         p.drawPath(path);
     } else if (kind == QStringLiteral("edit")) {
-        QPainterPath path;
-        path.moveTo(3.2, 12.8);
-        path.lineTo(4.2, 9.6);
-        path.lineTo(10.5, 3.3);
-        path.lineTo(12.7, 5.5);
-        path.lineTo(6.4, 11.8);
-        path.closeSubpath();
-        p.drawPath(path);
-        p.drawLine(QPointF(9.3, 4.5), QPointF(11.5, 6.7));
+        // 方框 + 铅笔（edit-square）：比单根细铅笔占满更多视觉面积。
+        QPainterPath frame;
+        frame.moveTo(7.2, 2.9);
+        frame.lineTo(4.7, 2.9);
+        frame.quadTo(3.1, 2.9, 3.1, 4.5);
+        frame.lineTo(3.1, 11.2);
+        frame.quadTo(3.1, 12.8, 4.7, 12.8);
+        frame.lineTo(11.4, 12.8);
+        frame.quadTo(13.0, 12.8, 13.0, 11.2);
+        frame.lineTo(13.0, 8.8);
+        p.drawPath(frame);
+        QPainterPath pencil;
+        pencil.moveTo(11.9, 2.1);
+        pencil.lineTo(14.0, 4.2);
+        pencil.lineTo(7.3, 10.8);
+        pencil.lineTo(4.5, 11.5);
+        pencil.lineTo(5.2, 8.7);
+        pencil.closeSubpath();
+        p.drawPath(pencil);
     } else if (kind == QStringLiteral("refresh") ||
                kind == QStringLiteral("restore")) {
         QPolygonF arrow;
@@ -789,8 +799,8 @@ void AppPage::updateHeaderIcons() {
     if (editBtn_ != nullptr) {
         editBtn_->setIcon(appHeaderIcon(
             editing_ ? QStringLiteral("check") : QStringLiteral("edit"),
-            editing_ ? accent : muted, 18));
-        editBtn_->setIconSize(QSize(18, 18));
+            editing_ ? accent : muted, 19));
+        editBtn_->setIconSize(QSize(19, 19));
         editBtn_->setAccessibleName(
             editing_ ? QString::fromUtf8("完成编辑") : QString::fromUtf8("编辑"));
         editBtn_->setToolTip(

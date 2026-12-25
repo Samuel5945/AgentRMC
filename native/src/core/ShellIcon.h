@@ -34,7 +34,9 @@ inline QIcon fromAumid(const QString &aumid);
 
 namespace shell_icon_detail {
 
-inline constexpr SIZE kIconSize = {64, 64};  // 卡片 44px，取大一点留高 DPI 余量
+// 桌面卡片 40px / 手机页图标 50px（高 DPI 屏）都要清晰：直接向 Shell 要 128px，
+// 用的时候再按需缩放（QIcon 自己挑/缩）。
+inline constexpr SIZE kIconSize = {128, 128};
 
 // thread_local 包在函数里：inline 变量要 C++17 且跨 TU 单例，函数静态更稳。
 inline void ensureComOnThread() {

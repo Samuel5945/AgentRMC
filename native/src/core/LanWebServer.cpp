@@ -429,6 +429,11 @@ void LanWebServer::setThemeRoot(const QString &root) {
     themeRoot_ = root;
 }
 
+void LanWebServer::setAppIconProvider(
+    std::function<QByteArray(const QString &id)> provider) {
+    appIconProvider_ = std::move(provider);
+}
+
 void LanWebServer::setUploadHandler(
     std::function<QJsonObject(const QJsonObject &, const QByteArray &)> handler) {
     uploadHandler_ = std::move(handler);
@@ -1264,6 +1269,24 @@ void LanWebServer::route(QTcpSocket *socket, const QByteArray &method,
         }
         serveDownload(socket, file, method == "HEAD",
                       headerValue(headerLines, "range"));
+        return;
+    }
+    // 手机应用页图标：轮询 state 里只带 URL，图片本体走这里（浏览器按 URL 缓存，
+    // 不再每 2.5s 重传一份 base64；128px 源图在所有手机 DPR 下都清晰）。
+    if (path == "/m/appicon" && method == "GET") {
+        if (authDevice(headerLines) < 0) {
+            finish(socket, "401 Unauthorized");
+            return;
+        }
+        const QString id = queryValue(query, "id");
+        const QByteArray png =
+            (!id.isEmpty() && appIconProvider_) ? appIconProvider_(id) : QByteArray();
+        if (png.isEmpty()) {
+            finish(socket, "404 Not Found");
+            return;
+        }
+        finish(socket, "200 OK", png, "image/png",
+               "X-Content-Type-Options: nosniff\r\n", "private, max-age=86400");
         return;
     }
     if (path.startsWith("/m/theme/") && method == "GET") {
@@ -2140,7 +2163,7 @@ body.dling #toast{bottom:calc(132px + env(safe-area-inset-bottom))}
 @keyframes bump{0%{transform:scale(1)}45%{transform:scale(1.32)}100%{transform:scale(1)}}
  #tabCount.bump{animation:bump .3s ease}
  @media(prefers-reduced-motion:reduce){
-  .face,.chk,.hint,#toast,#batchBar,.cnotice,.csend,.cbox,#dlHud{
+  .face,.chk,.hint,#toast,#batchBar,.cnotice,.csend,.cbox,#dlHud,.aico{
    transition-duration:.01ms !important;animation-duration:.01ms !important}
   .chk.pop,#tabCount.bump,.dload::before,.cnotice{animation:none !important}
   /* 不定长的滑动段不能关（关了 Chromium 里填充宽度归零），只放慢。特指度要
@@ -2546,55 +2569,68 @@ body.dling #toast{bottom:calc(132px + env(safe-area-inset-bottom))}
    border:2px solid var(--w18);border-top-color:var(--accent);
    animation:spin .8s linear infinite}
  @keyframes spin{to{transform:rotate(360deg)}}
- /* 应用页：手机上留图标 + 应用名 + 非默认态小徽标（自定义/网址/没装等）；
-   标题/说明/底部汇总与开关仍只在电脑端画。卡片用干净的 surface 底 + 细边；
-   删除/隐藏不常驻显示 ×，长按卡片弹出确认（点按仍是启动），界面保持干净。 */
- #appsGrid{column-gap:8px}
- .appcard{position:relative;break-inside:avoid;display:flex;flex-direction:column;
-   align-items:center;gap:4px;padding:8px 5px 7px;border-radius:12px;
-   border:0;background:transparent;cursor:default;
-   margin:0 0 8px;min-width:0;-webkit-user-select:none;user-select:none;
-   -webkit-touch-callout:none}
+ /* 应用页：手机桌面式四列网格 —— 图标直接落在页面底上（不加底板），下面跟
+    应用名；没装的图标/名字减淡且不可点，非默认态给个小徽标（网址/没装）。
+    标题/说明/底部汇总与开关仍只在电脑端画；删除/隐藏不常驻显示，进编辑态
+    后图标右上角出现红色 ×，点卡不启动。 */
+ #appsBody{padding:2px 12px 18px}
+ #appsGrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));
+   column-gap:6px;row-gap:14px;padding:6px 0 4px}
+ @media(min-width:620px){
+  #appsGrid{grid-template-columns:repeat(6,minmax(0,1fr));max-width:640px;
+    margin:0 auto}
+ }
+ .appcard{position:relative;display:flex;flex-direction:column;align-items:center;
+   gap:6px;padding:2px 2px 0;border:0;background:transparent;cursor:default;
+   min-width:0;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
  .appcard.on{cursor:pointer}
- .appcard:active{background:var(--w6)}
- .appcard .aico{width:40px;height:40px;display:flex;align-items:center;
-   justify-content:center}
- .appcard .aico img{width:40px;height:40px;display:block;border-radius:9px}
- .appcard .aname{font-size:12px;color:var(--text);font-weight:600;
-   text-align:center;line-height:1.25;word-break:break-word;
+ .appcard .aico{width:60px;height:60px;display:flex;
+   align-items:center;justify-content:center;transition:transform .12s ease}
+ .appcard .aico img{width:52px;height:52px;display:block;border-radius:13px;
+   object-fit:contain}
+ .appcard.on:active .aico{transform:scale(.92)}
+ .appcard:not(.on) .aico img{opacity:.42;filter:grayscale(.35)}
+ .appcard .aname{font-size:11.5px;color:var(--text);font-weight:600;
+   text-align:center;line-height:1.3;word-break:break-word;
    display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
    overflow:hidden;max-width:100%}
+ .appcard:not(.on) .aname{color:var(--muted2)}
  .appcard .abadge{font-size:9px;color:var(--muted2);line-height:1.4;
    background:var(--w6);border:1px solid var(--w14);border-radius:6px;
    padding:1px 5px;max-width:100%;overflow:hidden;text-overflow:ellipsis;
-   white-space:nowrap}
+   white-space:nowrap;margin-top:-2px}
  .appcard .abadge.accent{color:var(--accent);background:var(--a26);
    border-color:var(--a64)}
  .appcard .abadge.miss{color:var(--warn);border-color:var(--w30)}
- .appcard.editing:active{background:transparent}
- .appcard .adel{position:absolute;top:2px;right:2px;width:28px;height:28px;
-   border-radius:8px;border:0;background:var(--w10);color:var(--muted);
-   font-size:14px;font-weight:700;line-height:1;display:flex;align-items:center;
-   justify-content:center;padding:0}
- .appcard .adel::after{content:'';position:absolute;inset:-6px;border-radius:9px}
- .appcard .adel:active{background:var(--danger);color:var(--on-accent)}
- /* 应用页编辑：工具条 + 添加/移除弹层。颜色走主题 token；弹层和来源列表
-    各自内部滚，不出现可见滚动条；来源列表固定高度 + 底部渐隐提示可滚。 */
+ .appcard.editing .aico{transition:none}
+ .appcard.editing.on:active .aico{transform:none}
+ .appcard .adel{position:absolute;top:-3px;right:calc(50% - 38px);width:24px;
+   height:24px;border-radius:50%;border:2px solid var(--bg);
+   background:var(--danger);color:var(--on-accent);font-size:13px;font-weight:700;
+   line-height:1;display:flex;align-items:center;justify-content:center;padding:0;
+   box-shadow:0 1px 4px var(--w30)}
+ .appcard .adel::after{content:'';position:absolute;inset:-8px;border-radius:50%}
+ .appcard .adel:active{opacity:.8}
+ /* 应用页编辑：工具条 + 添加/移除弹层。三个次级图标动作与主色「＋」收进
+    同一枚胶囊（不再四个方框并排），整体靠右；颜色走主题 token；弹层和
+    来源列表各自内部滚，不出现可见滚动条。 */
  #papps .apbar{flex:0 0 auto;display:flex;align-items:center;
-   justify-content:flex-end;gap:8px;padding:8px 14px 4px}
+   justify-content:flex-end;gap:8px;padding:8px 12px 2px}
+ .apbar .apgroup{display:flex;align-items:center;gap:2px;padding:4px;
+   border:1px solid var(--w14);border-radius:16px;
+   background:linear-gradient(180deg,var(--surface),var(--surface2));
+   box-shadow:0 1px 2px var(--w6)}
  .apbar .hbtn{flex:0 0 auto;width:44px;height:44px;min-height:44px;padding:0;
    display:inline-flex;align-items:center;justify-content:center;
-   border-radius:11px;border:1px solid var(--w14);background:transparent;
-   color:var(--muted2)}
- .apbar .hbtn svg{width:22px;height:22px;display:block;pointer-events:none}
- .apbar .hbtn.apedit svg{width:24px;height:24px}
+   border-radius:12px;border:0;background:transparent;color:var(--muted2)}
+ .apbar .hbtn svg{width:21px;height:21px;display:block;pointer-events:none}
+ .apbar .hbtn.apedit svg{width:23px;height:23px}
  .apbar .hbtn:active{background:var(--w10)}
  .apbar .hbtn[hidden]{display:none !important}
- .apbar .hbtn.apadd{background:var(--accent);border-color:transparent;
+ .apbar .hbtn.apadd{margin-left:2px;background:var(--accent);
    color:var(--on-accent)}
  .apbar .hbtn.apadd:active{background:var(--accent-hover)}
- .apbar .hbtn.apedit.on{border-color:var(--a64);background:var(--a26);
-   color:var(--accent)}
+ .apbar .hbtn.apedit.on{background:var(--a26);color:var(--accent)}
  .apmask{position:fixed;inset:0;z-index:2147483000;background:rgba(0,0,0,.5);
    display:flex;align-items:flex-end;justify-content:center;padding:10px}
  .apbox{width:100%;max-width:520px;max-height:88dvh;display:flex;flex-direction:column;
@@ -2838,10 +2874,12 @@ body.dling #toast{bottom:calc(132px + env(safe-area-inset-bottom))}
   </div>
   <div id="papps" class="page" hidden>
    <div class="apbar">
-    <button class="hbtn apedit" id="appsEdit" aria-pressed="false" aria-label="编辑应用" title="编辑应用：进入后可移除自定义应用或隐藏内置应用"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H6.5A2.5 2.5 0 0 0 4 6.5v11A2.5 2.5 0 0 0 6.5 20h11a2.5 2.5 0 0 0 2.5-2.5V13"/><path d="M17.8 3.2a2.12 2.12 0 0 1 3 3L11 16l-4 1 1-4 9.8-9.8Z"/></svg></button>
-    <button class="hbtn" id="appsRestore" hidden aria-label="恢复默认" title="恢复默认：显示被隐藏的内置应用"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 12a8.5 8.5 0 1 0 2.5-6L3 9"/><path d="M3 3v6h6"/></svg></button>
-    <button class="hbtn" id="appsRescan" aria-label="重新扫描" title="重新扫描开始菜单"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 12a8.5 8.5 0 1 1-2.5-6L21 9"/><path d="M21 3v6h-6"/></svg></button>
-    <button class="hbtn apadd" id="appsAdd" aria-label="添加应用" title="添加应用：从开始菜单 / 桌面直接挑，或手填名字和 exe/快捷方式/网址路径"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+    <div class="apgroup">
+     <button class="hbtn apedit" id="appsEdit" aria-pressed="false" aria-label="编辑应用" title="编辑应用：进入后可移除自定义应用或隐藏内置应用"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H6.5A2.5 2.5 0 0 0 4 6.5v11A2.5 2.5 0 0 0 6.5 20h11a2.5 2.5 0 0 0 2.5-2.5V13"/><path d="M17.8 3.2a2.12 2.12 0 0 1 3 3L11 16l-4 1 1-4 9.8-9.8Z"/></svg></button>
+     <button class="hbtn" id="appsRestore" hidden aria-label="恢复默认" title="恢复默认：显示被隐藏的内置应用"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 12a8.5 8.5 0 1 0 2.5-6L3 9"/><path d="M3 3v6h6"/></svg></button>
+     <button class="hbtn" id="appsRescan" aria-label="重新扫描" title="重新扫描开始菜单"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 12a8.5 8.5 0 1 1-2.5-6L21 9"/><path d="M21 3v6h-6"/></svg></button>
+     <button class="hbtn apadd" id="appsAdd" aria-label="添加应用" title="添加应用：从开始菜单 / 桌面直接挑，或手填名字和 exe/快捷方式/网址路径"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+    </div>
    </div>
    <div id="appsBody" class="scroll"></div>
    <div class="apmask" id="apMask" hidden>
@@ -5881,23 +5919,6 @@ async function apRescan(){
  toast(res&&res.ok&&d&&d.ok?'已重新扫描':'重新扫描失败');
  load();
 }
-function apAppsColumns(cw,n){
- const gap=8,minW=88,maxW=120,maxCols=4;
- const count=Math.max(1,n||0);
- let best=0,bestScore=Infinity;
- for(let c=1;c<=maxCols&&c<=count;c++){
-  const w=(cw-(c-1)*gap)/c;
-  if(w<=0)continue;
-  if(c>1&&w<minW)continue;
-  if(w>maxW&&c<maxCols)continue;
-  const rows=Math.ceil(count/c);
-  const leftover=rows*c-count;
-  const score=leftover*1000+Math.abs(w-108);
-  if(score<bestScore){bestScore=score;best=c;}
- }
- if(!best)best=Math.max(2,Math.min(4,Math.floor((cw+gap)/(96+gap))));
- return Math.max(2,Math.min(best,maxCols));
-}
 function apRenderEditButton(){
  const b=$('appsEdit');if(!b)return;
  b.innerHTML=APPS_EDITING?AP_ICON_DONE:AP_ICON_EDIT;
@@ -5932,16 +5953,13 @@ function renderApps(){
  body.replaceChildren();
  const grid=document.createElement('div');grid.id='appsGrid';
  const rows=a.rows||[];
- // 列数按容器宽度/条目数挑紧凑均衡的列数（手机一般 3 列）。
- const cw=body.clientWidth||body.parentElement.clientWidth||360;
- grid.style.columnCount=String(apAppsColumns(cw,rows.length));
  rows.forEach(r=>{
   const card=document.createElement('div');
   card.className='appcard'+(r.found?' on':'')+(APPS_EDITING?' editing':'');
   const ico=document.createElement('div');ico.className='aico';
-  if(r.icon){const im=document.createElement('img');im.src=r.icon;im.alt='';ico.append(im);}
+  if(r.icon){const im=document.createElement('img');im.src=r.icon;im.alt='';im.decoding='async';ico.append(im);}
   // 图标 + 应用名：名字要留，否则一排图标认不出谁是谁（用户 2026-11-25）。
-  // 默认来源不画；非默认态（自定义/网址/没装/默认浏览器）给个小徽标。
+  // 默认来源不画；非默认态（网址/没装）给个小徽标。
   const n=document.createElement('span');n.className='aname';n.textContent=r.name||'';
   card.append(ico,n);
   const stateText=String(r.state||'');
@@ -6633,11 +6651,13 @@ function render(){
  }else renderApps();
 }
 function adopt(s){
- // 相同 state 不再清空结构签名：2.5s 轮询不该把整列卡片重建一遍。
- STATE=s;
- applyTheme(s.theme||{});
- render();
- if(ntOpen&&ntView!=='form')ntRender();
+  // 相同 state 不再清空结构签名：2.5s 轮询不该把整列卡片重建一遍。
+  // 新建任务面板的子页也一样不重画：adopt 每 2.5 秒跑一次，重画会
+  // replaceChildren 掉「新建子目录」输入框，安卓输入法立即收起（2026-12-25）。
+  // 各子页该刷新时由自己的异步回调调 ntRender()。
+  STATE=s;
+  applyTheme(s.theme||{});
+  render();
 }
 $('sessRefresh').onclick=()=>{
  $('sessRefresh').disabled=true;

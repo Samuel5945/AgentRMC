@@ -2419,6 +2419,44 @@ await check('任务通道: 宿主目录选择器是 native 后端（list 报 una
   });
 });
 
+await check('任务通道: mkdir 的 unavailable 只写在 error.code → fs 兜底建目录', async () => {
+  // 2026-12-25 手机截图：桌面宿主（12/23 版）的 directoryPickerController 没有
+  // 告诉我们 kind，createDirectory 抛出的 message 是 "needs the browse capability"，
+  // 而 "directory-picker/unavailable" 只在 e.code 里。只匹配 message 会把它重抛给手机。
+  const os = await import('node:os');
+  const fsMod = await import('node:fs');
+  const tmp = fsMod.mkdtempSync(path.join(os.tmpdir(), 'agentrmc-browse-code-'));
+  const { services, calls } = makeTaskServices();
+  services.directoryPickerController = {
+    list: async () => {
+      calls.list.push(['host-list']);
+      const err = new Error('directoryPicker.list needs the browse capability; the composed picker serves "native"');
+      err.code = 'directory-picker/unavailable';
+      throw err;
+    },
+    createDirectory: async () => {
+      calls.list.push(['host-mkdir-code']);
+      const err = new Error('directoryPicker.createDirectory needs the browse capability; the composed picker serves "native"');
+      err.code = 'directory-picker/unavailable';
+      throw err;
+    },
+  };
+  await withTaskHost([
+    { task_id: 't-b3', kind: 'browse', action: 'mkdir', parent: tmp, name: 'cloudtv' },
+  ], services, {}, async (seen) => {
+    assert.ok(await waitUntil(() => seen.acks.length > 0), 'ack 没到');
+    const ack = seen.acks[0];
+    assert.strictEqual(ack.ok, true, ack.error);
+    assert.ok(fsMod.existsSync(path.join(tmp, 'cloudtv')), 'fs 兜底把目录建出来了');
+    assert.strictEqual(
+      calls.list.filter((c) => c[0] === 'host-mkdir-code').length,
+      1,
+      '仍先尝试宿主 createDirectory，再兜底',
+    );
+    fsMod.rmSync(tmp, { recursive: true, force: true });
+  });
+});
+
 await check('任务通道: newTask=false 不轮询也不推目录', async () => {
   const { services } = makeTaskServices();
   await withTaskHost([], services, { newTask: false }, async (seen) => {

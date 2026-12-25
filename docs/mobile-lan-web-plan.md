@@ -112,9 +112,10 @@ app-server / DSH followup / OpenSquilla RPC）全部现成。
 |---|---|
 | `GET /m/` | 移动页 HTML（内嵌 C++ 字符串，沿用 `htmlFor` 的模式，不新增松散文件与打包项） |
 | `POST /m/pair` | 配对码换设备令牌（唯一免令牌路由，受防爆破约束） |
-| `GET /m/state` | `webShellState()` 的**裁剪版**：`work / health / events / theme / dispatch / header(精简)`；不下发 keymap/apps/guide/system 重交互页 |
+| `GET /m/state` | `webShellState()` 的**裁剪版**：`work / health / theme / dispatch / apps / meta`；不下发 keymap/guide/system 等重交互页。`apps.rows[].icon` 在手机端是 `/m/appicon?id=…&v=…` 地址（不走 data URL） |
 | `POST /m/action` | `{cmd,id,text}` → **白名单过滤后**转 `handleWebAction()` |
 | `GET /m/theme/<rel>` | 主题素材（背景图）。复用 `webThemeJson()` 同款相对路径校验（`MainWindow.cpp:2960` 附近：必须在 themesRoot 内、不许 `../`），越界 404 |
+| `GET /m/appicon?id=&v=` | 手机应用页图标（128px PNG，主窗接 `AppPage::webIconPng`）。带设备令牌 + 私有缓存头；`/m/state` 的 `apps.rows[].icon` 只给这个带 `?v=` 的地址（v 随图标 rebuild 递增），轮询体不再每 2.5s 重传 base64 |
 | `GET /m/stream`（M2） | SSE 推送，替代轮询 |
 
 **动作白名单（v1，已实现）**：`ack`（标为已处理）、`dispatch`（派回会话，带
@@ -136,13 +137,17 @@ text）、`open`（送到 Agent——在 PC 上拉起宿主，遥控器语义成
     （与桌面同口径）；`dispatch.supported` 之外的宿主隐藏派发行。
   - 派发：Agent 胶囊 + 按项目分组的会话目录。
   - 应用：与电脑端应用页**同一份** `AppPage::webState()`（`lanShellState` 的
-    `apps` 字段）——手机上画**图标 + 应用名**的瀑布流（CSS columns，手机
-    2~4 列），点卡即启动（`appOpen`）。标题/说明、卡片上的状态文案、底部汇总
-    以及「语音启动 / 语音系统控制」两个开关都只在电脑端有意义，手机端一概
-    不画（用户 2026-11-25 定）；名字必须留（只画图标认不出谁是谁），状态仍进
-    卡片 tooltip，点卡有 toast 提示。「添加应用 / 移除应用」会弹 Qt 对话框，
-    不进 `/m/action` 白名单；手机端不发 `appVoice` / `appSystem`，这两个动作
-    也不在白名单内。
+    `apps` 字段）——手机上是**桌面式四列网格**：52px 图标直接落在页面底上
+    （不加底板；`/m/appicon` 128px 源图，按 URL 缓存）+ 应用名；按行从左到右排布、没装的图标与
+    名字减淡，非默认态（网址/没装）给个小徽标；点卡即启动（`appOpen`）。
+    工具条是一枚胶囊（编辑 / 恢复默认 / 重新扫描）+ 主色「＋」；编辑态在
+    图标右上角出现红色 ×（点卡不启动），平时不占界面。标题/说明、卡片上的
+    状态文案、底部汇总以及「语音启动 / 语音系统控制」两个开关都只在电脑端
+    有意义，手机端一概不画（用户 2026-11-25 定）；名字必须留（只画图标认不
+    出谁是谁），状态仍进卡片 tooltip，点卡有 toast 提示。「添加应用 / 移除应用」
+    走 `/m/action` 的 `appAdd / appRemove / appHide / appRestore / appRescan /
+    appSources`（与桌面外壳共用 `handleAppAction`）；手机端不发 `appVoice` /
+    `appSystem`，这两个动作也不在白名单内。
 - 主题：复用 `theme` 字段里的 token（classic 明暗 + 美术主题背景走
   `/m/theme/`），验收照 UI 约定跑 classic×light / classic×dark / 美术主题
   三档截图。

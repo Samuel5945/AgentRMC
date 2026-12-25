@@ -4258,6 +4258,10 @@ void MainWindow::ensureLanServer() {
     lan_->setInboxFileResolveProvider(
         [this](const QJsonObject &meta) { return lanResolveFile(meta); });
     lan_->setThemeRoot(ThemeManager::themesRoot());
+    // 应用页图标走单独路由：高 DPI 清晰版按 URL 缓存，/m/state 轮询只带地址。
+    lan_->setAppIconProvider([this](const QString &id) {
+        return appPage_ != nullptr ? appPage_->webIconPng(id) : QByteArray();
+    });
     // 白名单已在服务端验过；这里与桌面外壳走同一个 handleWebAction，
     // 做完它内部统一 refresh，桌面外壳自动跟着刷新，双端一致免费。
     lan_->setActionHandler([this](const QJsonObject &action) {
@@ -4330,6 +4334,29 @@ QString MainWindow::lanShellState() {
     if (workItems_ != nullptr) {
         work = QJsonDocument::fromJson(workItemsJson().toUtf8()).object();
     }
+    // 手机第三个页签是应用页（与电脑端同一份 AppPage::webState）：
+    // 桌面外壳直接吃 data URL；手机这边把图标换成 /m/appicon 地址——图标
+    // 本体走独立路由、浏览器按 URL 缓存（?v= 随 rebuild 变），2.5s 的轮询体
+    // 不用每轮都背一遍 base64。
+    QJsonObject apps =
+        appPage_ != nullptr ? appPage_->webState() : QJsonObject();
+    if (apps.value(QStringLiteral("rows")).isArray()) {
+        QJsonArray rows = apps.value(QStringLiteral("rows")).toArray();
+        const QString rev = QString::number(
+            appPage_ != nullptr ? appPage_->webIconRev() : 0);
+        for (int i = 0; i < rows.size(); ++i) {
+            QJsonObject row = rows.at(i).toObject();
+            const QString id = row.value(QStringLiteral("id")).toString();
+            if (!id.isEmpty()) {
+                row.insert(QStringLiteral("icon"),
+                           QStringLiteral("/m/appicon?id=") +
+                               QString::fromLatin1(QUrl::toPercentEncoding(id)) +
+                               QStringLiteral("&v=") + rev);
+            }
+            rows.replace(i, row);
+        }
+        apps.insert(QStringLiteral("rows"), rows);
+    }
     const QJsonObject root{
         {QStringLiteral("work"), work},
         {QStringLiteral("health"),
@@ -4337,10 +4364,7 @@ QString MainWindow::lanShellState() {
         // 手机页不再展示事件流：目录/聊天/派发都用独立路由，轮询体里别带它。
         {QStringLiteral("theme"), webThemeJson()},
         {QStringLiteral("dispatch"), dispatchStateJson()},
-        // 手机第三个页签是应用页（与电脑端同一份 AppPage::webState）：
-        // 图标用 data URL，随轮询一起下发，手机点卡即启动。
-        {QStringLiteral("apps"),
-         appPage_ != nullptr ? appPage_->webState() : QJsonObject()},
+        {QStringLiteral("apps"), apps},
         {QStringLiteral("meta"),
          QJsonObject{
              {QStringLiteral("version"), appVersion()},

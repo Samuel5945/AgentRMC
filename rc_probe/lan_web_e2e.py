@@ -272,6 +272,31 @@ except Exception:
 check(st == 200 and ok_json, "state with cookie", str(st))
 check(code not in body and "lan" not in (state if ok_json else {}),
       "no pairing code leaks to phone")
+# 手机应用页图标：state 里 rows[].icon 是 /m/appicon 地址（不再塞 base64），
+# 图片本体另走路由 + 私有缓存头；未知 id 404。
+apps = state.get("apps") if ok_json else {}
+app_rows = (apps or {}).get("rows") or []
+icon_urls = [str(r.get("icon", "")) for r in app_rows if isinstance(r, dict)]
+check(bool(app_rows) and all(u.startswith("/m/appicon?") for u in icon_urls),
+      "apps rows carry /m/appicon urls", f"{len(app_rows)} rows")
+icon_bad = []
+icon_cache_ok = True
+for r in app_rows:
+    u = str(r.get("icon", ""))
+    if not u.startswith("/m/appicon?"):
+        icon_bad.append(f"{r.get('name')}:bad_url")
+        continue
+    st, hd, ibody = http("GET", base + u, headers=auth)
+    if not (st == 200 and hd.get("Content-Type", "").startswith("image/png")
+            and len(ibody) > 4 and ibody[1:4] == "PNG"):
+        icon_bad.append(f"{r.get('name')}:http={st}")
+    if "private, max-age=" not in hd.get("Cache-Control", ""):
+        icon_cache_ok = False
+check(bool(app_rows) and not icon_bad,
+      "all appicon urls return png", f"{len(app_rows)} rows, bad={icon_bad}")
+check(icon_cache_ok, "appicon is privately cacheable")
+st, _, _ = http("GET", base + "/m/appicon?id=nope", headers=auth)
+check(st == 404, "appicon unknown id 404", str(st))
 st, _, _ = http("POST", base + "/m/action", {"cmd": "sysUpgrade"},
                 {"X-Requested-With": "fetch", **auth})
 check(st == 403, "non-whitelisted action 403", str(st))

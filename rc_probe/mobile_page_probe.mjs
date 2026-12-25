@@ -338,7 +338,7 @@ function state(theme) {
         + '可以在「按键映射」里把「打开 xx」设成某个键的单击 / 双击 / 长按。',
       voiceLaunch: true,
       systemControl: true,
-      rows: APPS().map((r) => ({ ...r, icon: 'data:image/png;base64,' + PNG_1PX.toString('base64') }))
+      rows: APPS().map((r) => ({ ...r }))
     }
   };
 }
@@ -353,14 +353,25 @@ function DSH_MODELS() {
 }
 
 // 应用页行：名称/状态/是否可点，覆盖「能启动 / 没装 / 自定义」三种。
+// 应用页夹具图标：64px 圆角方块 + 首字母（真机由 AppPage 下发真实 exe 图标）。
+function appIconFixture(label, bg) {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">`
+    + `<rect width="64" height="64" rx="14" fill="${bg}"/>`
+    + `<text x="32" y="42" font-family="Segoe UI, sans-serif" font-size="28" font-weight="700"`
+    + ` fill="#fff" text-anchor="middle">${label}</text></svg>`;
+  return 'data:image/svg+xml;base64,' + Buffer.from(svg).toString('base64');
+}
+
+// 与 AppPage::webState 的 appStateShort 同口径：只有「没装 / 网址」会带 state 文案，
+// 装了的应用 state 为空（状态细节只在 tooltip）。
 function APPS() {
   return [
-    { id: 'browser', name: '浏览器', state: '默认浏览器', stateTip: '系统默认浏览器 · chrome.exe', found: true, custom: false, customPath: '' },
-    { id: 'chrome', name: 'Chrome', state: '开始菜单', stateTip: '开始菜单 · Chrome.lnk', found: true, custom: false, customPath: '' },
-    { id: 'jianying', name: '剪映', state: 'Windows 应用', stateTip: 'Windows 应用', found: true, custom: false, customPath: '' },
-    { id: 'qoder', name: 'Qoder', state: '开始菜单', stateTip: '开始菜单 · Qoder.lnk', found: true, custom: false, customPath: '' },
-    { id: 'codex', name: 'Codex', state: '没装', stateTip: '开始菜单里没有这个应用的快捷方式', found: false, custom: false, customPath: '' },
-    { id: 'custom:opensquilla', name: 'OpenSquilla', state: '自定义', stateTip: 'D:\\apps\\OpenSquilla\\OpenSquilla.exe', found: true, custom: true, customPath: 'D:\\apps\\OpenSquilla\\OpenSquilla.exe' }
+    { id: 'browser', name: '浏览器', state: '', stateTip: '系统默认浏览器 · chrome.exe', found: true, custom: false, customPath: '', icon: appIconFixture('M', '#4f8cff') },
+    { id: 'chrome', name: 'Chrome', state: '', stateTip: '开始菜单 · Chrome.lnk', found: true, custom: false, customPath: '', icon: appIconFixture('C', '#34a853') },
+    { id: 'jianying', name: '剪映', state: '', stateTip: 'Windows 应用', found: true, custom: false, customPath: '', icon: appIconFixture('剪', '#111827') },
+    { id: 'qoder', name: 'Qoder', state: '', stateTip: '开始菜单 · Qoder.lnk', found: true, custom: false, customPath: '', icon: appIconFixture('Q', '#111827') },
+    { id: 'codex', name: 'Codex', state: '没装', stateTip: '开始菜单里没有这个应用的快捷方式', found: false, custom: false, customPath: '', icon: appIconFixture('X', '#6b7280') },
+    { id: 'custom:opensquilla', name: 'OpenSquilla', state: '', stateTip: 'D:\\apps\\OpenSquilla\\OpenSquilla.exe', found: true, custom: true, customPath: 'D:\\apps\\OpenSquilla\\OpenSquilla.exe', icon: appIconFixture('OS', '#7c3aed') }
   ];
 }
 
@@ -877,6 +888,18 @@ const SCENES = {
     await page.locator('#sessList .projhead').first().click();
     await page.waitForTimeout(200);
   },
+  // 应用页：四列网格，图标直接落在页面底上（常态 / 编辑态）。
+  apps: async (page) => {
+    await page.click('#tabbar .tab[data-tab="2"]');
+    await page.waitForSelector('#papps:not([hidden]) .appcard');
+    await page.waitForTimeout(160);
+  },
+  appsEdit: async (page) => {
+    await page.click('#tabbar .tab[data-tab="2"]');
+    await page.waitForSelector('#papps:not([hidden]) .appcard');
+    await page.click('#appsEdit');
+    await page.waitForTimeout(160);
+  },
   // 新建任务 → 选择目录（工作区终选态：只有当前目录高亮，浏览入口收轻）。
   ntDir: async (page) => {
     await page.evaluate(() => {
@@ -1138,7 +1161,7 @@ async function runFlow() {
 
   ok((await page.textContent('#tabbar .tab[data-tab="1"]')).includes('派发'), '中间页签已改为派发');
   ok(!(await page.textContent('#tabbar .tab[data-tab="1"]')).includes('事件流'), '事件流不再出现在手机页');
-  // 第三个页签是应用页（2026-11-23 取代「状态」）：图标瀑布流 + 点卡启动 + 两个开关。
+  // 第三个页签是应用页（2026-11-23 取代「状态」）：四列网格 + 点卡启动 + 编辑入口。
   ok((await page.textContent('#tabbar .tab[data-tab="2"]')).includes('应用'),
     '第三个页签是应用', await page.textContent('#tabbar .tab[data-tab="2"]'));
   ok(!(await page.textContent('#tabbar .tab[data-tab="2"]')).includes('状态'),
@@ -1166,9 +1189,28 @@ async function runFlow() {
   ok(await page.locator('#papps #appsSummary').count() === 0, '应用页没有底部汇总');
   ok(await page.locator('#appsVoice').count() === 0, '应用页没有语音启动开关');
   ok(await page.locator('#appsSystem').count() === 0, '应用页没有语音系统控制开关');
-  // 瀑布流：CSS columns 生效，卡片按列排而不是单列。
-  const gridCols = await page.locator('#appsGrid').evaluate((el) => getComputedStyle(el).columnCount);
-  ok(gridCols !== 'auto' && Number(gridCols) >= 2, '应用页是瀑布流多列', gridCols);
+  // 桌面式四列网格：CSS Grid + 按行排，图标直接在页面底上（无底板）。
+  const gridInfo = await page.locator('#appsGrid').evaluate((el) => {
+    const cs = getComputedStyle(el);
+    const rs = [...el.querySelectorAll('.appcard')].map((c) => c.getBoundingClientRect());
+    return {
+      display: cs.display,
+      cols: cs.gridTemplateColumns.split(' ').filter(Boolean).length,
+      firstRow: rs.filter((r) => Math.abs(r.top - rs[0].top) < 2).length,
+    };
+  });
+  ok(gridInfo.display === 'grid' && gridInfo.cols === 4, '应用页是四列网格', JSON.stringify(gridInfo));
+  ok(gridInfo.firstRow === 4, '应用按行排（第一行 4 个）', JSON.stringify(gridInfo));
+  const icoBox = await page.locator('#papps .appcard .aico').first().evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const cs = getComputedStyle(el);
+    return {
+      w: Math.round(r.width), h: Math.round(r.height),
+      bg: cs.backgroundColor, border: cs.borderTopWidth,
+    };
+  });
+  ok(icoBox.w === 60 && icoBox.h === 60 && icoBox.bg === 'rgba(0, 0, 0, 0)' && icoBox.border === '0px',
+     '图标直接落在页面底上（60px 图标位、无底板）', JSON.stringify(icoBox));
   // 点卡启动 → appOpen（只发动作，不跳页）。
   await appCards.nth(0).click();
   await page.waitForTimeout(260);
@@ -1181,6 +1223,22 @@ async function runFlow() {
   await page.locator('#papps .appcard').nth(4).click({ force: true });
   await page.waitForTimeout(220);
   ok(posts.filter((p) => p.cmd === 'appOpen').length === 0, '没装的应用点了不发启动');
+  // 编辑态：× 只在进编辑后出现；点 × 打开确认弹层、不触发启动；退出编辑后消失。
+  await page.click('#appsEdit');
+  await page.waitForTimeout(160);
+  ok(await page.locator('#papps .appcard.editing').count() === 6, '编辑态所有卡片进入编辑');
+  ok(await page.locator('#papps .appcard .adel').count() === 6, '编辑态出现移除/隐藏按钮');
+  ok(await page.locator('#appsEdit').evaluate((el) => el.classList.contains('on')), '编辑按钮高亮');
+  posts.length = 0;
+  await page.locator('#papps .appcard .adel').nth(1).click();
+  await page.waitForSelector('#apMask:not([hidden])');
+  ok((await page.textContent('#apTitle')).includes('隐藏内置应用'), '点 × 打开隐藏确认', await page.textContent('#apTitle'));
+  ok(posts.filter((p) => p.cmd === 'appOpen').length === 0, '编辑态点 × 不触发启动');
+  await page.click('#apClose');
+  await page.waitForTimeout(120);
+  await page.click('#appsEdit');
+  await page.waitForTimeout(160);
+  ok(await page.locator('#papps .appcard .adel').count() === 0, '退出编辑态后删除按钮消失');
   await page.click('#tabbar .tab[data-tab="1"]');
   await page.waitForSelector('#sessList .sescard');
   ok(await page.locator('#agentChips .chip').count() === 2, '会话目录按 Agent 列出');
@@ -2253,6 +2311,17 @@ async function runFlow() {
     await page.waitForTimeout(300);
     await page.locator('#ntBody .shrow', { hasText: '新建子目录' }).click();
     await page.fill('#ntDirName', '新目录');
+    // 2.5s 的 /m/state 轮询会调 adopt：不能把正在输入的目录名框重建掉，
+    // 否则安卓输入法会被 blur 带着收起（2026-12-25 用户截图）。
+    const keptDirInput = await page.evaluate(() => {
+      const before = document.querySelector('#ntDirName');
+      adopt(JSON.parse(JSON.stringify(STATE)));
+      return document.querySelector('#ntDirName') === before &&
+        document.activeElement === before;
+    });
+    ok(keptDirInput, '状态轮询不重建新建子目录输入框、不丢焦点');
+    ok(await page.locator('#ntDirName').inputValue() === '新目录',
+      '状态轮询不丢已输入的目录名');
     await page.locator('#ntFoot .shbtn.primary', { hasText: '创建' }).click();
     await page.waitForTimeout(300);
     const mkReq = HOST_TASKS.filter((t) => t.kind === 'browse' && t.action === 'mkdir').pop();

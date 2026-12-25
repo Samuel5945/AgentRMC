@@ -2089,6 +2089,10 @@ export function apply(ctx, rawConfig) {
           }
           return picker;
         })();
+        const isPickerUnavailable = (e) =>
+          /unavailable|browse capability|composed picker serves\s+["']?native/i
+            .test(String((e && e.code) || '') + ' ' +
+                  String((e && e.message) || e || ''));
         if (item.action === 'mkdir') {
           const parent = String(item.parent || item.path || '').trim();
           const name = String(item.name || '').trim();
@@ -2098,7 +2102,9 @@ export function apply(ctx, rawConfig) {
             try {
               created = String((await hostBrowse.createDirectory(parent, name)) || '');
             } catch (e) {
-              if (!fsBrowse || !/unavailable/i.test(String((e && e.message) || e))) throw e;
+              // 宿主的 native 后端把 unavailable 放在 e.code，message 里只有
+              // "needs the browse capability"；不能只匹配 message（2026-12-25 手机截图）。
+              if (!isPickerUnavailable(e)) throw e;
               created = '';
             }
           }

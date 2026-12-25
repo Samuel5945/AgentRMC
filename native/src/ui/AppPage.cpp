@@ -10,6 +10,7 @@
 #include <QAbstractItemView>
 #include <QDialog>
 #include <QBuffer>
+#include <QDateTime>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileIconProvider>
@@ -321,6 +322,7 @@ public:
 };
 
 constexpr int kIconPx = 40;          // 卡片图标边长
+constexpr int kWebIconPx = 128;      // 手机页图标请求的边长：50 CSS px × 高 DPI 屏
 constexpr int kCardMinWidth = 84;    // 瀑布流单卡最小宽
 constexpr int kCardMaxWidth = 112;   // 单卡最大宽，避免卡片被拉得又宽又大
 constexpr int kCardMaxColumns = 12;  // 宽屏上限
@@ -587,36 +589,38 @@ QIcon fallbackAppIcon(const AppEntry &entry, const AppTarget &target) {
                       : (target.kind == QStringLiteral("url")
                              ? QStringLiteral("url")
                              : QStringLiteral("aumid"));
-    QPixmap pm(kIconPx, kIconPx);
+    // 画高分版：卡片用 pixmap(40) 缩下去，手机页直接取 128px，不糊。
+    const int px = kWebIconPx;
+    QPixmap pm(px, px);
     pm.fill(Qt::transparent);
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing, true);
     const QColor muted = ThemeManager::instance().color(QStringLiteral("muted"));
     const QColor faint = ThemeManager::instance().color(QStringLiteral("faint"));
-    const QRectF r(1.5, 1.5, kIconPx - 3.0, kIconPx - 3.0);
-    p.setPen(QPen(muted, qMax(1.0, kIconPx * 0.055)));
+    const QRectF r(px * 0.0375, px * 0.0375, px * 0.925, px * 0.925);
+    p.setPen(QPen(muted, qMax(1.0, px * 0.055)));
     p.setBrush(Qt::NoBrush);
     if (kind == QStringLiteral("url")) {
         p.drawEllipse(r);
-        p.drawEllipse(QRectF(r.center().x() - kIconPx * 0.2, r.top(),
-                             kIconPx * 0.4, kIconPx - 3.0));
-        p.drawLine(QPointF(r.center().x(), r.top() + 2),
-                   QPointF(r.center().x(), r.bottom() - 2));
-        p.drawLine(QPointF(r.left() + 2, r.center().y()),
-                   QPointF(r.right() - 2, r.center().y()));
+        p.drawEllipse(QRectF(r.center().x() - px * 0.2, r.top(),
+                             px * 0.4, px * 0.925));
+        p.drawLine(QPointF(r.center().x(), r.top() + px * 0.05),
+                   QPointF(r.center().x(), r.bottom() - px * 0.05));
+        p.drawLine(QPointF(r.left() + px * 0.05, r.center().y()),
+                   QPointF(r.right() - px * 0.05, r.center().y()));
     } else if (kind == QStringLiteral("aumid")) {
-        p.drawRoundedRect(r, kIconPx * 0.2, kIconPx * 0.2);
+        p.drawRoundedRect(r, px * 0.2, px * 0.2);
         p.drawRoundedRect(
-            QRectF(r.left() + kIconPx * 0.22, r.top() + kIconPx * 0.28,
-                   kIconPx * 0.56, kIconPx * 0.44),
-            kIconPx * 0.1, kIconPx * 0.1);
+            QRectF(r.left() + px * 0.22, r.top() + px * 0.28,
+                   px * 0.56, px * 0.44),
+            px * 0.1, px * 0.1);
     } else {
-        QPen dash(faint, qMax(1.0, kIconPx * 0.055), Qt::DashLine);
+        QPen dash(faint, qMax(1.0, px * 0.055), Qt::DashLine);
         p.setPen(dash);
-        p.drawRoundedRect(r, kIconPx * 0.2, kIconPx * 0.2);
-        p.setPen(QPen(faint, qMax(1.0, kIconPx * 0.07)));
-        p.drawLine(QPointF(r.center().x() - kIconPx * 0.12, r.center().y()),
-                   QPointF(r.center().x() + kIconPx * 0.12, r.center().y()));
+        p.drawRoundedRect(r, px * 0.2, px * 0.2);
+        p.setPen(QPen(faint, qMax(1.0, px * 0.07)));
+        p.drawLine(QPointF(r.center().x() - px * 0.12, r.center().y()),
+                   QPointF(r.center().x() + px * 0.12, r.center().y()));
     }
     return QIcon(pm);
 }
@@ -819,6 +823,14 @@ void AppPage::rebuild() {
         delete item;
     }
     iconUrls_.clear();
+    iconSources_.clear();
+    webIconCache_.clear();
+    // 版本号带进程启动时间做基底：重启后哪怕图标没变也会换 URL（浏览器对旧
+    // URL 的 24h 缓存不会把改过的图标钉住），同一进程内 rebuild 再递增。
+    if (iconRev_ == 0) {
+        iconRev_ = QDateTime::currentMSecsSinceEpoch();
+    }
+    ++iconRev_;
 
     int installed = 0;
     const QVector<AppEntry> &catalog = AppLauncher::appPageCatalog();
@@ -867,6 +879,7 @@ void AppPage::rebuild() {
             icon = fallbackAppIcon(entry, target);
         }
         iconUrls_.insert(entry.id, iconDataUrl(icon));
+        iconSources_.insert(entry.id, icon);
 
         auto *card = new AppCard(
             [this, entry] {
@@ -1447,6 +1460,31 @@ void AppPage::restoreHidden() {
         return;
     }
     persistHiddenApps({});
+}
+
+// 手机页的应用图标：按 128px 现取现转 PNG，缓存到下次 rebuild（换主题/改目录
+// 会清空并让 webIconRev 递增，URL 跟着变，浏览器缓存自然失效）。
+QByteArray AppPage::webIconPng(const QString &id) {
+    const auto cached = webIconCache_.constFind(id);
+    if (cached != webIconCache_.constEnd()) {
+        return cached.value();
+    }
+    const QIcon icon = iconSources_.value(id);
+    if (icon.isNull()) {
+        return {};
+    }
+    const QPixmap pm = icon.pixmap(kWebIconPx, kWebIconPx);
+    if (pm.isNull()) {
+        return {};
+    }
+    QByteArray png;
+    QBuffer buffer(&png);
+    buffer.open(QIODevice::WriteOnly);
+    if (!pm.save(&buffer, "PNG")) {
+        return {};
+    }
+    webIconCache_.insert(id, png);
+    return png;
 }
 
 QJsonObject AppPage::webState() {

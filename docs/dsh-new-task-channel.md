@@ -82,6 +82,10 @@ composed picker serves "native"`（手机截图实锤）。只有 compose 了 br
 `dsh-host-directory-picker-browse`：只列目录（含指向目录的符号链接）、按名排序、`.`
 开头算隐藏、单层 1000 条并在截断时标 `truncated`、`crumbs` 从根到当前目录。
 `capabilities.browse` 因此恒为 `true`。
+兜底判据必须同时读 `e.code` 与 `e.message`：桌面 native 后端的错误码是
+`directory-picker/unavailable`，而 message 只写 `needs the browse capability`；
+2026-12-25 手机端「新建子目录」只匹配 message，导致目录页能浏览、创建却报
+`directory-picker/unavailable`（已补回归，读 `error.code` 后走 fs `mkdir`）。
 
 `listing.drives` 是盘符根（Windows：`C:\`、`D:\`…；非 Windows `/`），由 fs 兜底用
 `fs.existsSync(<X>:\)` 枚举。crumbs 只给当前路径的祖先链，没有 drives 时手机端只能在
@@ -113,6 +117,11 @@ composed picker serves "native"`（手机截图实锤）。只有 compose 了 br
   `ntGoBack()` 再 pushState 把面板层垫回去，所以能连续一级级退，最后才关面板，不会
   把页面直接退掉。「关闭」按钮走 `ntDismiss()`（顺带 history.back 清掉面板层）；
   新建成功把面板层 replaceState 成 chat，聊天页返回回派发页。
+- 2026-12-25 手机反馈：新建子目录时输入法反复自动收起。根因是 2.5s 的
+  `/m/state` 轮询在 `adopt()` 里无条件 `ntRender()` 当前子页，`replaceChildren`
+  把 `#ntDirName` 输入框换掉、焦点丢失；现在轮询只更新 STATE/render 底层页，
+  子页由自己的异步回调触发重画。`mobile_page_probe flow` 增加了「adopt 后输入框
+  节点与焦点不变、已输内容不丢」断言。
 
 ## 手机聊天输入框：`/` 命令与技能菜单 / 权限档位（2026-12-21 夜间）
 

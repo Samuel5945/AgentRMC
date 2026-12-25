@@ -22,6 +22,10 @@ public:
     // WebView 外壳 / 手机页共用同一份状态与动作入口（动作由 MainWindow
     // handleAppAction 统一分发；页面只负责画和发命令）。
     QJsonObject webState();
+    // 手机页图标（GET /m/appicon?id=）：按 id 返回高分辨率 PNG 字节；
+    // 未知 id / 空图标返回空。图标版本号随 rebuild 递增，URL 带它做缓存失效。
+    QByteArray webIconPng(const QString &id);
+    qint64 webIconRev() const { return iconRev_; }
     void webLaunch(const QString &id);
     QJsonObject webAddApp(const QString &name, const QString &path,
                           const QJsonValue &aliases);
@@ -67,4 +71,8 @@ private:
     QHash<QString, QIcon> iconCache_;
     // app id -> 图标 data URL，给 WebView 外壳当 <img src>；rebuild 时刷新。
     QHash<QString, QString> iconUrls_;
+    // app id -> 解析后的 QIcon（含占位兜底），手机页 /m/appicon 按需转 PNG。
+    QHash<QString, QIcon> iconSources_;
+    QHash<QString, QByteArray> webIconCache_;
+    qint64 iconRev_ = 0;
 };

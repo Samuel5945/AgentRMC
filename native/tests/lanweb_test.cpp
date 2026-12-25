@@ -136,6 +136,16 @@ int main(int argc, char **argv) {
 
     LanWebServer lan;
     lan.setThemeRoot(themeRoot);
+    // 手机应用页图标：按 id 回 PNG；带冒号的自定义 id 要走 percent 解码。
+    lan.setAppIconProvider([](const QString &id) {
+        if (id == QStringLiteral("chrome")) {
+            return QByteArrayLiteral("\x89PNG\r\n\x1a\nCHROMEICON");
+        }
+        if (id == QStringLiteral("custom:demo")) {
+            return QByteArrayLiteral("\x89PNG\r\n\x1a\nCUSTOMICON");
+        }
+        return QByteArray();
+    });
     QString providerState = QStringLiteral(
         R"({"work":{"items":[]},"meta":{"version":"test"}})");
     lan.setStateProvider([&] { return providerState; });
@@ -397,7 +407,14 @@ int main(int argc, char **argv) {
         check(resp.contains("function apToggleEdit"), "GET /m/ apps edit toggle handler", resp);
         check(resp.contains("if(APPS_EDITING)"), "GET /m/ delete only in edit mode", resp);
         check(resp.contains("abadge"), "GET /m/ app card status badge", resp);
-        check(resp.contains("apAppsColumns"), "GET /m/ compact grid columns helper", resp);
+        // 应用页改成桌面式四列网格（图标底板 + 名字），列数交给 CSS Grid，
+        // 不再用按条目数现算列数的 CSS columns 瀑布流。
+        check(resp.contains("grid-template-columns:repeat(4,minmax(0,1fr))"),
+              "GET /m/ apps four-column grid", resp);
+        check(resp.contains("class=\"apgroup\""),
+              "GET /m/ apps toolbar grouped capsule", resp);
+        check(!resp.contains("apAppsColumns"),
+              "GET /m/ apps no JS column-count helper", resp);
         // 头部图标化：四个动作有 aria-label/tooltip + inline SVG，无文字按钮。
         check(resp.contains("aria-label=\"添加应用\"") &&
                   resp.contains("aria-label=\"编辑应用\"") &&
@@ -674,6 +691,44 @@ int main(int argc, char **argv) {
                 [](const QByteArray &resp) {
                     check(resp.startsWith("HTTP/1.1 200"),
                           "same-ip phone2 token works", resp);
+                },
+                next);
+    });
+    // 9b1a. 应用图标路由：免令牌 401；带令牌回 PNG + 缓存头；未知 id 404。
+    seq.add(ask(get("/m/appicon?id=chrome"), [](const QByteArray &resp) {
+        check(resp.startsWith("HTTP/1.1 401"), "appicon no token 401", resp);
+    }));
+    seq.add([&](std::function<void()> next) {
+        request(app, port,
+                get("/m/appicon?id=chrome&v=3", cookieHeader(token)),
+                [](const QByteArray &resp) {
+                    check(resp.startsWith("HTTP/1.1 200"), "appicon 200", resp);
+                    check(resp.contains("Content-Type: image/png"),
+                          "appicon is png", resp);
+                    check(resp.contains("Cache-Control: private, max-age="),
+                          "appicon is privately cacheable", resp);
+                    check(resp.contains("X-Content-Type-Options: nosniff"),
+                          "appicon nosniff", resp);
+                    check(resp.contains("CHROMEICON"), "appicon bytes", resp);
+                },
+                next);
+    });
+    seq.add([&](std::function<void()> next) {
+        request(app, port,
+                get("/m/appicon?id=custom%3Ademo", cookieHeader(token)),
+                [](const QByteArray &resp) {
+                    check(resp.startsWith("HTTP/1.1 200"),
+                          "appicon custom id decoded", resp);
+                    check(resp.contains("CUSTOMICON"), "appicon custom bytes",
+                          resp);
+                },
+                next);
+    });
+    seq.add([&](std::function<void()> next) {
+        request(app, port, get("/m/appicon?id=missing", cookieHeader(token)),
+                [](const QByteArray &resp) {
+                    check(resp.startsWith("HTTP/1.1 404"),
+                          "appicon unknown id 404", resp);
                 },
                 next);
     });

@@ -582,6 +582,16 @@ SessionTranscript::Result readJsonl(const QString &home, const QString &sessionI
         const QString rowType = obj.value(QStringLiteral("type")).toString();
         const QString rowAt =
             normalizeTs(obj.value(QStringLiteral("timestamp")));
+        if (rowType == QLatin1String("ai-title")) {
+            // WorkBuddy 会在会话进行中重新起标题：jsonl 里能有多条 ai-title，
+            // 最后一条才是宿主侧栏的当前标题（只取第一条就是「派发里名字跟实际
+            // 不一致、按旧名点不到行」的来路）。宿主库读不到时这里兜底。
+            const QString t = obj.value(QStringLiteral("aiTitle")).toString().trimmed();
+            if (!t.isEmpty()) {
+                full.title = t;
+            }
+            continue;
+        }
         if (rowType == QLatin1String("function_call")) {
             const QString callId = obj.value(QStringLiteral("callId")).toString();
             const QString name = obj.value(QStringLiteral("name")).toString();
@@ -704,13 +714,6 @@ SessionTranscript::Result readJsonl(const QString &home, const QString &sessionI
         }
         row.insert(QStringLiteral("files"), files);
         full.all.replace(lastAsst, row);
-    }
-    // 宿主里改过名：聊天页大标题也跟宿主一致（jsonl 的 aiTitle 不跟着改）。
-    {
-        const QString renamed = HostTitles::current(home, sessionId);
-        if (!renamed.isEmpty()) {
-            full.title = renamed;
-        }
     }
     // 还在跑的调用（会话最后一条就是它，没有结果行）：也要露一行，否则页面
     // 停在上一条回复上，看起来像卡住。
@@ -1335,9 +1338,9 @@ QVector<SessionTranscript::SessionInfo> listJsonlSessions(const QString &home,
     const int scanCap = qMax(60, maxSessions * 6);
     // 宿主侧已删除/已归档的会话（只有 WorkBuddy 系有这张表，其余宿主是空集）。
     const QSet<QString> hostArchived = workbuddyArchivedIds(home);
-    // 宿主里重命名过的会话：列表要显示新名字（jsonl 的 aiTitle 不会跟着改，
-    // 否则派发页/聊天页头都还是旧名，跟宿主对不上）。
-    const QHash<QString, QString> renamed = HostTitles::renames(home);
+    // 宿主当前标题（优先 custom_title，其次宿主自动标题）：列表要显示新名字
+    // （jsonl 的 aiTitle 可能有多条、只取第一条会跟宿主侧栏对不上）。
+    const QHash<QString, QString> hostTitles = HostTitles::titles(home);
     for (const QFileInfo &fi : files) {
         if (out.size() >= maxSessions || out.size() >= scanCap) {
             break;
@@ -1355,7 +1358,7 @@ QVector<SessionTranscript::SessionInfo> listJsonlSessions(const QString &home,
         const SessionMeta meta = jsonlMeta(fi.absoluteFilePath());
         SessionTranscript::SessionInfo info;
         info.id = id;
-        info.title = shortTitleOf(renamed.value(id, meta.title), id);
+        info.title = shortTitleOf(hostTitles.value(id, meta.title), id);
         info.project = meta.project;
         info.updatedAt =
             fi.lastModified().toUTC().toString(Qt::ISODateWithMs);
@@ -2097,8 +2100,15 @@ SessionTranscript::Result SessionTranscript::read(const QString &agentExe,
     offsetFromEnd = qMax(0, offsetFromEnd);
     const QString jsonlHome = jsonlHomeFor(agentExe);
     if (!jsonlHome.isEmpty()) {
-        return readJsonl(rootOverride.isEmpty() ? jsonlHome : rootOverride,
-                         sessionId, limit, offsetFromEnd);
+        const QString home = rootOverride.isEmpty() ? jsonlHome : rootOverride;
+        Result r = readJsonl(home, sessionId, limit, offsetFromEnd);
+        // 标题每次现查宿主库：改了名/宿主重新起了标题时 jsonl 的 mtime 不变，
+        // 只靠 FullCache 会在改名后一直显示旧标题，派发又点不到侧栏的新名字。
+        const QString live = HostTitles::current(home, sessionId);
+        if (!live.isEmpty() && r.error.isEmpty()) {
+            r.title = live;
+        }
+        return r;
     }
     if (agentExe.compare(QStringLiteral("ZCode.exe"), Qt::CaseInsensitive) == 0) {
         return readZcode(rootOverride.isEmpty() ? ZcodeDispatch::zcodeHome()

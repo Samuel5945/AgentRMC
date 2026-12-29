@@ -29,6 +29,7 @@
 #include "core/ModelImport.h"
 #include "core/Presets.h"
 #include "core/SessionDispatch.h"
+#include "core/UiDispatch.h"
 #include "core/SessionCleaner.h"
 #include "core/SessionDeleteQueue.h"
 #include "core/HostTasks.h"
@@ -5094,7 +5095,12 @@ QString MainWindow::dispatchToSession(const QString &agentExe,
     // OpenSquilla 的网关是它自己的子服务，进程不在就没有网关，外部桥只会回
     // 「网关没连上，未注入」（用户 2026-11-19 一句话点破）。
     // 拉起沿用遥控器那套（AppLauncher），和 UI 派发的兜底同源。
-    if (!AgentWindow::processRunning(agentExe)) {
+    // WorkBuddy 系走 UiDispatch：找不到窗口时它自己会异步拉起宿主（1.5s 一轮、
+    // 最多 8 轮），不需要在这里同步阻塞等待。这里先拉起再等最长 9s，宿主其实
+    // 开着但进程名对不上的那阵（2026-12-25 WorkBuddy 5.13.4 主进程改名），
+    // 手机 POST 被拖过 10s 半截请求超时 → 只看到「HTTP 0」。
+    if (!UiDispatch::supports(agentExe) &&
+        !AgentWindow::processRunning(agentExe)) {
         const QString appId = AppLauncher::appIdForExe(agentExe);
         if (!appId.isEmpty()) {
             QString launchErr;

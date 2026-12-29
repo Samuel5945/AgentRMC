@@ -14,6 +14,24 @@
 
 namespace {
 
+// 进程映像名的归一：去目录、.exe、空格与大小写，并并掉 WorkBuddy 新版
+// 5.13.4 的 Electron 主进程名（WorkBuddyAI-app.exe / WorkBuddy-app.exe）。
+// 2026-12-25 宿主的启动器和主进程分家后，只有启动器还叫 WorkBuddyAI.exe：
+// 主窗口挂在 WorkBuddyAI-app.exe 上，旧逻辑按老名字既看不到进程也找不到窗口
+// （手机派发因此误以为宿主没开，阻塞拉起 9s，HTTP 请求被超时掐成「HTTP 0」）。
+QString imageKey(const QString &name) {
+    QString key = QFileInfo(name).fileName();
+    if (key.endsWith(QStringLiteral(".exe"), Qt::CaseInsensitive)) {
+        key.chop(4);
+    }
+    key = key.toLower();
+    key.remove(QLatin1Char(' '));
+    if (key.endsWith(QStringLiteral("-app"))) {
+        key.chop(4);
+    }
+    return key;
+}
+
 bool matchesImage(HWND hwnd, const wchar_t *exe) {
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
@@ -28,13 +46,10 @@ bool matchesImage(HWND hwnd, const wchar_t *exe) {
     if (!ok) {
         return false;
     }
-    const wchar_t *name = wcsrchr(path, L'\\');
-    name = name != nullptr ? name + 1 : path;
     // 调用方可能传完整路径（会话记录/hook 上报的形态不统一）：只比 basename，
     // 否则永远匹配不上，表现就是「宿主明明在跑却说窗口被隐藏」。
-    const wchar_t *want = wcsrchr(exe, L'\\');
-    want = want != nullptr ? want + 1 : exe;
-    return _wcsicmp(name, want) == 0;
+    return imageKey(QString::fromWCharArray(path)) ==
+           imageKey(QString::fromWCharArray(exe));
 }
 
 struct FindAgentWindowCtx {
@@ -202,7 +217,6 @@ bool processAlive(const QString &exe) {
     }
     // 窗口枚举找不到它，但进程可能还在（收进托盘 / 隐藏窗口）：直接查
     // 进程快照按映像名对。Electron 宿主会有七八个子进程，命中一个就算在跑。
-    const std::wstring image = exe.toStdWString();
     HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snapshot == INVALID_HANDLE_VALUE) {
         return false;
@@ -212,7 +226,7 @@ bool processAlive(const QString &exe) {
     bool found = false;
     if (Process32FirstW(snapshot, &entry)) {
         do {
-            if (_wcsicmp(entry.szExeFile, image.c_str()) == 0) {
+            if (imageMatchesHost(QString::fromWCharArray(entry.szExeFile), exe)) {
                 found = true;
                 break;
             }
@@ -226,7 +240,6 @@ QString imagePath(const QString &exe) {
     if (exe.isEmpty()) {
         return QString();
     }
-    const std::wstring image = exe.toStdWString();
     HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snapshot == INVALID_HANDLE_VALUE) {
         return QString();
@@ -236,7 +249,7 @@ QString imagePath(const QString &exe) {
     QString found;
     if (Process32FirstW(snapshot, &entry)) {
         do {
-            if (_wcsicmp(entry.szExeFile, image.c_str()) != 0) {
+            if (!imageMatchesHost(QString::fromWCharArray(entry.szExeFile), exe)) {
                 continue;
             }
             HANDLE proc =
@@ -256,6 +269,12 @@ QString imagePath(const QString &exe) {
     }
     CloseHandle(snapshot);
     return found;
+}
+
+bool imageMatchesHost(const QString &imageName, const QString &hostExe) {
+    const QString image = imageKey(imageName);
+    const QString host = imageKey(hostExe);
+    return !image.isEmpty() && image == host;
 }
 
 QString foregroundExe() {
@@ -289,7 +308,7 @@ QString foregroundAgentExe() {
         return QString();
     }
     for (const QString &exe : knownExes()) {
-        if (exe.compare(fg, Qt::CaseInsensitive) == 0) {
+        if (imageMatchesHost(fg, exe)) {
             return exe;
         }
     }
@@ -396,8 +415,7 @@ bool processRunning(const QString &exe) {
     if (exe.isEmpty()) {
         return false;
     }
-    QString key = QFileInfo(exe).completeBaseName().toLower();
-    key.remove(QLatin1Char(' '));
+    const QString key = imageKey(exe);
     // 同一产品可能有多个映像名（WorkBuddy.exe / WorkBuddyAI.exe 共用一个
     // 安装），会话记录里的名字未必等于当前进程的名字——组内任一在跑就算在跑，
     // 否则会误判成「没启动」→ 去拉起一个装都没装的别名 → 报启动失败。
@@ -422,13 +440,7 @@ bool processRunning(const QString &exe) {
     bool found = false;
     if (Process32FirstW(snap, &pe)) {
         do {
-            QString name = QString::fromWCharArray(pe.szExeFile);
-            if (name.endsWith(QStringLiteral(".exe"), Qt::CaseInsensitive)) {
-                name.chop(4);
-            }
-            name = name.toLower();
-            name.remove(QLatin1Char(' '));
-            if (wanted.contains(name)) {
+            if (wanted.contains(imageKey(QString::fromWCharArray(pe.szExeFile)))) {
                 found = true;
                 break;
             }

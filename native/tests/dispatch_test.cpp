@@ -59,6 +59,21 @@ int main(int argc, char *argv[]) {
           UiDispatch::supports("WorkBuddy.exe") &&
               UiDispatch::supports("WorkBuddyAI.exe") &&
               !UiDispatch::supports("Qoder CN.exe"));
+    // 2026-12-25 WorkBuddy 5.13.4 起 Electron 主进程改叫 *-app.exe（启动器仍叫
+    // WorkBuddyAI.exe）：进程快照和窗口枚举都要认这个别名，否则手机会误判宿主
+    // 没开并阻塞拉起，最后 POST 超时成「HTTP 0」。
+    check("image alias: WorkBuddy 5.13.4 -app main process",
+          AgentWindow::imageMatchesHost("WorkBuddyAI-app.exe",
+                                        "WorkBuddyAI.exe") &&
+              AgentWindow::imageMatchesHost(
+                  "D:/apps/AIAPPS/WorkBuddyAI/WorkBuddyAI-app.exe",
+                  "WorkBuddyAI.exe") &&
+              AgentWindow::imageMatchesHost("WorkBuddy-app.exe",
+                                            "WorkBuddy.exe") &&
+              !AgentWindow::imageMatchesHost("WorkBuddyAI-app.exe",
+                                             "WorkBuddy.exe") &&
+              !AgentWindow::imageMatchesHost("chrome.exe",
+                                             "WorkBuddyAI.exe"));
     check("row name: time suffix stripped, prefix match both ways",
           UiDispatch::cleanRowName("暮霞蓝橙昼夜双动态图标制作 2天前") ==
               QStringLiteral("暮霞蓝橙昼夜双动态图标制作") &&
@@ -149,10 +164,10 @@ int main(int argc, char *argv[]) {
                                                       &alt, &hints);
         check("findSession: 重命名后取宿主当前标题",
               ok2 && t == QStringLiteral("改过的名字") &&
-                  hints.contains(QStringLiteral("改过的名字")) &&
-                  hints.contains(QStringLiteral("hi")));
+                  hints == QStringList{QStringLiteral("改过的名字")});
     }
-    // 没重命名（custom_title 为空）就保持原逻辑，别被宿主自动标题盖掉。
+    // 没重命名（custom_title 为空）：当前标题是宿主 sessions.title（会随对话更新），
+    // 不再是 jsonl 首句。旧 aiTitle/首句不能继续当候选——可能指向另一条会话。
     {
         QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"),
                                                     QStringLiteral("dispatch_titles2"));
@@ -165,9 +180,71 @@ int main(int argc, char *argv[]) {
     QSqlDatabase::removeDatabase(QStringLiteral("dispatch_titles2"));
     {
         QString t;
-        check("findSession: 未重命名沿用 jsonl 标题",
-              SessionDispatch::findSession(home, sid, &path, &cwd, &t) &&
-                  t == QStringLiteral("hi"));
+        QStringList hints;
+        check("findSession: 未重命名取宿主 sessions.title",
+              SessionDispatch::findSession(home, sid, &path, &cwd, &t, nullptr,
+                                          &hints) &&
+                  t == QStringLiteral("自动标题") &&
+                  hints == QStringList{QStringLiteral("自动标题")});
+    }
+    // 多次起标题：jsonl 里有多条 ai-title，当前是最后一条（宿主 title 与它一致）。
+    // 早先的 aiTitle 不许再进 hints——本机真实数据里它正好是另一条会话的现名。
+    {
+        const QString sid2 =
+            QStringLiteral("bbbbbbbb-cccc-4ddd-8eee-ffffffffffff");
+        QFile f2(home + "/projects/D--repo/" + sid2 + ".jsonl");
+        f2.open(QIODevice::WriteOnly | QIODevice::Text);
+        f2.write(QStringLiteral(
+                     R"({"type":"message","role":"user","sessionId":"%1","cwd":"D:/repo","content":[{"type":"input_text","text":"第一条"}]})")
+                     .arg(sid2)
+                     .toUtf8());
+        f2.write("\n");
+        f2.write(QStringLiteral(
+                     R"({"type":"ai-title","sessionId":"%1","aiTitle":"旧 AI 标题"})")
+                     .arg(sid2)
+                     .toUtf8());
+        f2.write("\n");
+        f2.write(QStringLiteral(
+                     R"({"type":"ai-title","sessionId":"%1","aiTitle":"最新 AI 标题"})")
+                     .arg(sid2)
+                     .toUtf8());
+        f2.write("\n");
+        f2.close();
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase(
+                QStringLiteral("QSQLITE"), QStringLiteral("dispatch_titles3"));
+            db.setDatabaseName(home + QStringLiteral("/workbuddy.db"));
+            db.open();
+            QSqlQuery i(db);
+            i.prepare("INSERT INTO sessions VALUES(?,?,?)");
+            i.addBindValue(sid2);
+            i.addBindValue(QStringLiteral("最新 AI 标题"));
+            i.addBindValue(QString());
+            i.exec();
+            db.close();
+        }
+        QSqlDatabase::removeDatabase(QStringLiteral("dispatch_titles3"));
+        QString t;
+        QStringList hints;
+        check("findSession: 多次 ai-title 用宿主当前标题、旧名不进 hints",
+              SessionDispatch::findSession(home, sid2, &path, &cwd, &t, nullptr,
+                                          &hints) &&
+                  t == QStringLiteral("最新 AI 标题") &&
+                  hints == QStringList{QStringLiteral("最新 AI 标题")});
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase(
+                QStringLiteral("QSQLITE"), QStringLiteral("dispatch_titles4"));
+            db.setDatabaseName(home + QStringLiteral("/workbuddy.db"));
+            db.open();
+            QSqlQuery q(db);
+            q.exec(QStringLiteral("UPDATE sessions SET title=NULL, custom_title=NULL "
+                                  "WHERE id='%1'").arg(sid2));
+            db.close();
+        }
+        QSqlDatabase::removeDatabase(QStringLiteral("dispatch_titles4"));
+        check("findSession: 宿主库无标题时退回 jsonl 最后一条 ai-title",
+              SessionDispatch::findSession(home, sid2, &path, &cwd, &t) &&
+                  t == QStringLiteral("最新 AI 标题"));
     }
     // 记录自报别的 id 不算目标会话（证明不了归属就不发）。
     QFile g(home + "/projects/D--repo/ffffffff-0000-4000-8000-000000000000.jsonl");

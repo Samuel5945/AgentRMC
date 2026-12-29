@@ -794,6 +794,75 @@ int main(int argc, char **argv) {
               "chat title uses host rename");
     }
 
+    // ---- 宿主自动标题会更新（多条 ai-title）：列表/聊天页都跟宿主 title ----
+    {
+        const QString sid8 = QStringLiteral("eeeeeeee-1111-4222-8333-444444444444");
+        writeLines(wbHome + QStringLiteral("/projects/slug-h/") + sid8 +
+                       QStringLiteral(".jsonl"),
+                   {wbLine("h1", "user", QStringLiteral("最初的提问"),
+                           base + 30000, sid8),
+                    QStringLiteral(R"({"type":"ai-title","aiTitle":"第一版标题","sessionId":"%1","cwd":"D:/x"})")
+                        .arg(sid8),
+                    QStringLiteral(R"({"type":"ai-title","aiTitle":"最新一版标题","sessionId":"%1","cwd":"D:/x"})")
+                        .arg(sid8)});
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"),
+                                                        QStringLiteral("wb_titles2"));
+            db.setDatabaseName(wbHome + QStringLiteral("/workbuddy.db"));
+            db.open();
+            QSqlQuery i(db);
+            i.prepare("INSERT INTO sessions VALUES(?,?,?)");
+            i.addBindValue(sid8);
+            i.addBindValue(QStringLiteral("最新一版标题"));
+            i.addBindValue(QString());
+            i.exec();
+            db.close();
+        }
+        QSqlDatabase::removeDatabase(QStringLiteral("wb_titles2"));
+        bool listedNew = false;
+        for (const auto &row : SessionTranscript::listSessions(
+                 QStringLiteral("WorkBuddyAI.exe"), 50, wbHome)) {
+            if (row.id == sid8) {
+                listedNew = row.title == QStringLiteral("最新一版标题");
+            }
+        }
+        check(listedNew, "jsonl catalog uses host auto title (last ai-title)");
+        const auto r8 = SessionTranscript::read(QStringLiteral("WorkBuddyAI.exe"),
+                                                sid8, 50, 0, wbHome);
+        check(r8.title == QStringLiteral("最新一版标题"),
+              "chat title uses host auto title (last ai-title)");
+    }
+
+    // ---- 改名即时生效：jsonl 没变（缓存命中）也要现查宿主库 ----
+    {
+        const QString sid7 = QStringLiteral("ffffffff-1111-4222-8333-444444444444");
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"),
+                                                        QStringLiteral("wb_titles3"));
+            db.setDatabaseName(wbHome + QStringLiteral("/workbuddy.db"));
+            db.open();
+            QSqlQuery q(db);
+            q.prepare("UPDATE sessions SET custom_title=? WHERE id=?");
+            q.addBindValue(QStringLiteral("再次改的名"));
+            q.addBindValue(sid7);
+            q.exec();
+            db.close();
+        }
+        QSqlDatabase::removeDatabase(QStringLiteral("wb_titles3"));
+        const auto again = SessionTranscript::read(QStringLiteral("WorkBuddyAI.exe"),
+                                                   sid7, 50, 0, wbHome);
+        check(again.title == QStringLiteral("再次改的名"),
+              "chat title re-reads host rename even when jsonl cache hits");
+        bool listedAgain = false;
+        for (const auto &row : SessionTranscript::listSessions(
+                 QStringLiteral("WorkBuddyAI.exe"), 50, wbHome)) {
+            if (row.id == sid7) {
+                listedAgain = row.title == QStringLiteral("再次改的名");
+            }
+        }
+        check(listedAgain, "catalog re-reads host rename");
+    }
+
     // ---- 宿主临时目录（日期目录）里会话还在 → 不算已归档 ----
     {
         // WorkBuddy 单任务按时间戳建目录：目录存在就说明会话仍可用，只归

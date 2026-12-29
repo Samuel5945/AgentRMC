@@ -31,6 +31,11 @@ bool alive(const QString &exe);
 // 用它；语音分流和 raise 仍必须 alive()（没窗口的话注入会打进别的窗口）。
 bool processAlive(const QString &exe);
 
+// 进程映像名是否属于该宿主（只认同一条产品线）。新版 WorkBuddy 5.13.4 的
+// Electron 主进程改叫 WorkBuddyAI-app.exe / WorkBuddy-app.exe（启动器仍叫
+// 老名字），按映像名找窗口/查进程时要认这一个别名。
+bool imageMatchesHost(const QString &imageName, const QString &hostExe);
+
 // 该映像名正在运行的进程的完整路径（第一个命中，取不到返回空）。宿主的安装
 // 位置只在进程快照里拿得到——进程名本身不说明它装在哪个盘。
 QString imagePath(const QString &exe);

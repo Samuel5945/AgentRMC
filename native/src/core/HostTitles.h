@@ -5,17 +5,17 @@
 
 // 宿主侧的会话「当前标题」。
 //
-// WorkBuddy 把用户的重命名写在 <home>/workbuddy.db 的 sessions.custom_title 里，
-// 而 jsonl 里的 aiTitle 不会跟着改。于是：
-//   · 派发按旧标题去侧栏点行 → 「侧栏找不到会话行」（2026-12-01 用户截图）；
-//   · 会话列表还显示旧名字，和宿主里看到的对不上。
-// 这里只返回「被重命名过」的那部分（custom_title 非空）：没重命名就返回空，
-// 调用方保持原有取值逻辑，不会被宿主自动标题覆盖。
+// 权威来源是 <home>/workbuddy.db 的 sessions 表：
+//   · custom_title：用户在宿主里改过名（优先）；
+//   · title：宿主自动生成的标题，会话进行中会再生成（jsonl 的 aiTitle 可有多条，
+//     只有第一条不代表当前名字）。
+// 派发按标题在侧栏点行、会话列表与聊天页也显示它；只认其中一边都会跟宿主对不上。
+// 两列都空/老库缺列时返回空，调用方保持原有 jsonl 取值逻辑。
 namespace HostTitles {
 
 QString current(const QString &home, const QString &sessionId);
 
 // 一次读全表：派发列表逐行查会开 N 次库。
-QHash<QString, QString> renames(const QString &home);
+QHash<QString, QString> titles(const QString &home);
 
 }  // namespace HostTitles

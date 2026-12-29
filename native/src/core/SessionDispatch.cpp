@@ -279,26 +279,29 @@ bool SessionDispatch::findSession(const QString &configHome,
         }
         if (found && !cwd->isEmpty()) {
             const QString jsonlTitle = aiTitle.isEmpty() ? firstUser : aiTitle;
-            // 宿主里改过名：侧栏显示的是 workbuddy.db 的 custom_title，jsonl 里的
-            // aiTitle 不会跟着改。只按旧标题找行必然「侧栏找不到会话行」
-            // （2026-12-01 用户截图），所以当前标题优先、旧标题留作备选。
+            // 宿主当前标题（custom_title 优先，其次宿主自动标题）就是侧栏那一行。
+            // 宿主库在的时候不能再把旧 aiTitle / 首句当候选：旧 aiTitle 可能
+            // 现在属于另一条会话（本机实测一条会话的旧 aiTitle 同时是另一条的
+            // 现名），按旧名点行就会点错会话。只在宿主库读不到时才退回 jsonl。
             const QString live = HostTitles::current(configHome, sessionId);
             if (title != nullptr) {
                 *title = live.isEmpty() ? jsonlTitle : live;
             }
             if (altTitle != nullptr) {
-                *altTitle = aiTitle.isEmpty() ? QString() : firstUser;
+                *altTitle = live.isEmpty() && !aiTitle.isEmpty() ? firstUser
+                                                                : QString();
             }
             if (hints != nullptr) {
                 hints->clear();
                 if (!live.isEmpty()) {
                     hints->append(live);
-                }
-                if (!jsonlTitle.isEmpty() && jsonlTitle != live) {
-                    hints->append(jsonlTitle);
-                }
-                if (!firstUser.isEmpty() && !hints->contains(firstUser)) {
-                    hints->append(firstUser);
+                } else {
+                    if (!jsonlTitle.isEmpty()) {
+                        hints->append(jsonlTitle);
+                    }
+                    if (!firstUser.isEmpty() && !hints->contains(firstUser)) {
+                        hints->append(firstUser);
+                    }
                 }
             }
             return true;

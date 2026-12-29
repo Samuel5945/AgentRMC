@@ -152,7 +152,18 @@ int main(int argc, char **argv) {
     QString lastCmd;
     QJsonObject lastAction;
     int actionCalls = 0;
+    // 模拟主窗派发里等宿主冷启动的嵌套事件循环（2026-12-26 的 HTTP 0）。
+    int slowActionMs = 0;
     lan.setActionHandler([&](const QJsonObject &action) {
+        if (slowActionMs > 0) {
+            const int waitMs = slowActionMs;
+            slowActionMs = 0;
+            QElapsedTimer t;
+            t.start();
+            while (t.elapsed() < waitMs) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            }
+        }
         lastCmd = action.value(QStringLiteral("cmd")).toString();
         lastAction = action;
         ++actionCalls;
@@ -1862,6 +1873,26 @@ int main(int argc, char **argv) {
                     check(actionCalls == 10, "appPickFile blocked not executed");
                 },
                 next);
+    });
+    // 17c. 慢 action（provider 里跑嵌套事件循环）超过半截请求超时：在途请求
+    // 不能被掐断。原来 10s 定时器把 buffer 还挂着的请求直接 drop，手机只看到
+    // HTTP 0（2026-12-26 WorkBuddy 更新后进程名对不上，派发阻塞 9s+ 触发）。
+    seq.add([&](std::function<void()> next) {
+        qputenv("AGENTRMC_LAN_STALE_MS", "300");
+        slowActionMs = 900;
+        request(app, port,
+                post("/m/action", R"({"cmd":"ack","id":"slow"})",
+                     csrf() + cookieHeader(token)),
+                [](const QByteArray &resp) {
+                    check(resp.startsWith("HTTP/1.1 200"),
+                          "slow action survives stale timeout", resp);
+                    check(resp.contains("\"ok\":true"), "slow action 200 body",
+                          resp);
+                },
+                [&, next] {
+                    qunsetenv("AGENTRMC_LAN_STALE_MS");
+                    next();
+                });
     });
     // 18. 聊天页记录路由：无令牌 401；有令牌 200 且分页参数透传；未知待办 404。
     seq.add([&](std::function<void()> next) {

@@ -26,6 +26,12 @@ constexpr int kMaxBodyBytes = 64 * 1024;
 constexpr qint64 kMaxUploadBytes = 64 * 1024 * 1024;
 constexpr qint64 kMaxStreamBytes = 8LL * 1024 * 1024 * 1024;
 constexpr int kStaleMs = 10000;
+
+int staleMs() {
+    bool ok = false;
+    const int v = qEnvironmentVariableIntValue("AGENTRMC_LAN_STALE_MS", &ok);
+    return ok && v > 0 ? v : kStaleMs;
+}
 constexpr int kPairFailLimit = 5;
 constexpr qint64 kPairLockMs = 15 * 60 * 1000;
 constexpr qint64 kPersistThrottleMs = 30 * 1000;
@@ -644,7 +650,9 @@ void LanWebServer::onConnected() {
                     }
                 });
         // 半截请求挂着不走：超时清掉（与桥同参数）。排干中的也算。
-        QTimer::singleShot(kStaleMs, socket, [this, socket] {
+        // 注意 buffers_ 在收全请求、进入 route 之前就摘掉（见 onReadable），
+        // 不然 provider 跑嵌套事件循环时（宿主冷启动）会把在途请求当半截掐掉。
+        QTimer::singleShot(staleMs(), socket, [this, socket] {
             if (buffers_.contains(socket) || drain_.contains(socket)) {
                 dropSocket(socket);
             }
@@ -875,12 +883,17 @@ void LanWebServer::onReadable(QTcpSocket *socket) {
         if (body.size() < contentLength) {
             return;  // 还没收全，等下一段
         }
+        // 请求已经收全：进入 route 前从「半截请求」账上摘掉。provider 里会跑
+        // 嵌套事件循环（主窗派发等宿主冷启动，最长十几秒），还留在 buffers_
+        // 里就会被 10s 的半截超时误杀 —— 手机侧只看到 HTTP 0（2026-12-26）。
+        buffers_.remove(socket);
         route(socket, method, path, query, headerLines,
               body.left(static_cast<int>(contentLength)));
         return;
     }
     // HEAD 与 GET 同路由、不带 body：下载前探活用（见 /m/file 的 serveDownload）。
     if (method == "GET" || method == "HEAD") {
+        buffers_.remove(socket);  // 同上：已交给 route 的请求不算半截
         route(socket, method, path, query, headerLines, QByteArray());
         return;
     }

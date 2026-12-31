@@ -3,6 +3,11 @@ setlocal
 set HERE=%~dp0
 set ROOT=%HERE%..\..
 set VS=C:\Program Files\Microsoft Visual Studio\18\Community
+set VSGEN=Visual Studio 18 2026
+if exist "%VS%\VC\Auxiliary\Build\vcvars64.bat" goto vs_ready
+set "VS=C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools"
+set VSGEN=Visual Studio 17 2022
+:vs_ready
 set CMAKE=%VS%\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe
 set QT=%ROOT%\native\.qt\6.8.3\msvc2022_64
 set SHERPA=ON
@@ -18,7 +23,7 @@ call "%VS%\VC\Auxiliary\Build\vcvars64.bat" >nul
 if errorlevel 1 exit /b 1
 
 "%CMAKE%" -S "%ROOT%\native" -B "%ROOT%\native\build" ^
-    -G "Visual Studio 18 2026" -A x64 ^
+    -G "%VSGEN%" -A x64 ^
     -DCMAKE_PREFIX_PATH="%QT%" ^
     -DAGENTRMC_ENABLE_SHERPA=%SHERPA%
 if errorlevel 1 exit /b 1

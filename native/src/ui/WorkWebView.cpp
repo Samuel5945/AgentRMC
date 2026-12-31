@@ -922,7 +922,7 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
 .iconbtn.apedit svg{width:19px;height:19px}
 .iconbtn:hover{background:var(--w8);color:var(--text)}
 .iconbtn:active{background:var(--w14)}
-.iconbtn[hidden]{display:none !important}
+)HTML") + QString::fromUtf8(R"HTML(.iconbtn[hidden]{display:none !important}
 .iconbtn.on{border-color:var(--a64);background:var(--a26);color:var(--accent)}
 .iconbtn.apadd{width:32px;height:32px;background:var(--accent);
   color:var(--on-accent);border-color:transparent;border-radius:9px}
@@ -1176,7 +1176,7 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
   border-radius:7px;background:transparent;color:var(--faint);
   display:inline-flex;align-items:center;justify-content:center;
   padding:0;cursor:default;font-family:inherit}
-.dspdel svg{width:15px;height:15px;display:block;pointer-events:none}
+)HTML") + QString::fromUtf8(R"HTML(.dspdel svg{width:15px;height:15px;display:block;pointer-events:none}
 .dspdel:hover{color:var(--danger);border-color:var(--w14);background:var(--w6)}
 .dspdel:disabled{opacity:.45}
 .dspbatch{flex:0 0 auto;display:flex;align-items:center;gap:8px;padding:8px 2px 12px;
@@ -1398,7 +1398,7 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
    font-family:inherit;cursor:default}
  .mprow:last-child{border-bottom:none}
  .mprow:hover{background:var(--w6)}
- .mprow .mpico{flex:0 0 auto;color:var(--muted);display:flex;align-items:center}
+)HTML") + QString::fromUtf8(R"HTML( .mprow .mpico{flex:0 0 auto;color:var(--muted);display:flex;align-items:center}
  .mprow .mpname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;
    white-space:nowrap}
  .badge{font-size:var(--f11);color:var(--muted);background:var(--w8);
@@ -1640,7 +1640,7 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
   <span class="spacer" style="margin-left:auto"></span>
   <button class="pill" id="listenPill" title="监听开关：点击开始 / 停止监听" aria-label="监听开关"><span class="dot" id="listenDot"></span></button>
   <span class="hgroup">
-  <button class="topico" id="hUpdate" title="检查更新：看看有没有新版本" aria-label="检查更新"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(12 12) scale(0.8) translate(-12 -12)" stroke-width="2.4"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></g></svg></button>
+)HTML") + QString::fromUtf8(R"HTML(  <button class="topico" id="hUpdate" title="检查更新：看看有没有新版本" aria-label="检查更新"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(12 12) scale(0.8) translate(-12 -12)" stroke-width="2.4"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></g></svg></button>
   <button class="topico" id="hTheme" title="主题与外观：换主题、调卡片不透明度与背景压暗" aria-label="主题"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20.1 14.9A8.6 8.6 0 1 0 16.3 19.5Q14.2 14.2 20.1 14.9Z"/><circle cx="8.6" cy="10.2" r="1.05" fill="currentColor" stroke="none"/><circle cx="12" cy="7.8" r="1.05" fill="currentColor" stroke="none"/><circle cx="15.4" cy="10.2" r="1.05" fill="currentColor" stroke="none"/></svg></button>
   <button class="topico" id="hGuide" title="新手引导：没有遥控器怎么用、怎么配对、怎么接入 Agent" aria-label="新手引导"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.6"/><path d="M9.5 9.7a2.6 2.6 0 0 1 5.2.8c0 1.8-2.6 2.2-2.6 3.9"/><circle cx="12" cy="17.3" r="0.95" fill="currentColor" stroke="none"/></svg></button>
   </span>
@@ -1828,7 +1828,7 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
   <div class="foot" style="flex-wrap:wrap">
     <span class="hint" id="apSummary"></span>
     <span class="swlabel" title="开着：本地识别出的「打开 xx」直接启动应用，不再贴进输入框；想把这句话原样打给 Agent，就关掉它">语音启动</span>
-    <button class="sw" id="apVoice"></button>
+)HTML") + QString::fromUtf8(R"HTML(    <button class="sw" id="apVoice"></button>
     <span class="swlabel" title="开着：说「音量调到 50」「亮度暗一点」「下一首」「关屏幕」直接执行，不再贴进输入框；关机/重启/睡眠/休眠要再说一句「确认关机」这样的口令才动手">语音系统控制</span>
     <button class="sw" id="apSystem"></button>
   </div>
@@ -2128,7 +2128,7 @@ function waitText(it){if(!it.attention_since) return '';
   if(m<60) return ' · 等 '+Math.floor(m)+' 分';
   if(m<1440) return ' · 等 '+Math.floor(m/60)+' 小时';
   return ' · 等 '+Math.floor(m/1440)+' 天';}
-function isStale(it){return it.stage==='working' && it.updated_at &&
+)HTML") + QString::fromUtf8(R"HTML(function isStale(it){return it.stage==='working' && it.updated_at &&
   (now-Date.parse(it.updated_at))>1800000;}
 // 静默时长：把「30 分钟没动静」直接写进标签，用户不用猜「状态待确认」是
 // 在等谁。超一天给「静默 N 天」，读得出量级。
@@ -2427,7 +2427,7 @@ function renderCursor(c){
 // 不下发手机（/m/state 里没有 lan 块）。二维码内容 = 首个 LAN 网址 + #pair=码。
 function renderLan(l){
   const sw=$('lanSw');
-  sw.classList.toggle('on',!!l.enabled);
+)HTML") + QString::fromUtf8(R"HTML(  sw.classList.toggle('on',!!l.enabled);
   sw.onclick=()=>postObj({cmd:'lanToggle',on:!l.enabled});
   $('lanState').textContent=l.running?('监听中 · 端口 '+(l.port||45916))
     :(l.enabled?'启动失败（端口被占）':'已关闭');
@@ -2782,7 +2782,7 @@ function apConfirmSubmit(){
   $('apConfirmBtn').disabled=true;
   apSetCNote('',false);
   if(c.kind==='remove') postObj({cmd:'appRemove',name:c.row.name,path:c.row.customPath});
-  else if(c.kind==='hide') postObj({cmd:'appHide',id:c.row.id});
+)HTML") + QString::fromUtf8(R"HTML(  else if(c.kind==='hide') postObj({cmd:'appHide',id:c.row.id});
   else postObj({cmd:'appRestore'});
 }
 function apOnResult(res){
@@ -3145,7 +3145,7 @@ function dspSession(agent,row,archived){
   };
   const open=()=>{if(DSP_CLEAN)toggle();else openDSession(agent,row);};
   el.onclick=open;
-  el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();open();}};
+)HTML") + QString::fromUtf8(R"HTML(  el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();open();}};
   return el;
 }
 // stateKeyOverride：同名的两个组（活跃的「未分类任务」和它的已归档组）不能
@@ -3453,7 +3453,7 @@ function renderDispatch(){
       +' · '+liveCount+' 个活跃会话');
   const keep=list.scrollTop;list.replaceChildren();list.hidden=false;
   $('dspEmpty').hidden=true;
-  // 批量模式不再只筛归档：任意会话可删（对 Magpie），不可删的行自带「不可删」标。
+)HTML") + QString::fromUtf8(R"HTML(  // 批量模式不再只筛归档：任意会话可删（对 Magpie），不可删的行自带「不可删」标。
   const shown=archived;
   const uncShown=uncDead;
   if(!rows.length){
@@ -3769,7 +3769,7 @@ function mpToggle(prefix){
   $(prefix+'ModelChip').onclick=()=>mpToggle(prefix);
   $(prefix+'MpBack').onclick=()=>{
     const ctx=MP[prefix];ctx.level='providers';mpRenderPanel(prefix);};
-  // 会话级切换（DSH）：点了立刻下发 switchModel，回执走 __setDispatchResult
+)HTML") + QString::fromUtf8(R"HTML(  // 会话级切换（DSH）：点了立刻下发 switchModel，回执走 __setDispatchResult
   // 的 control:'model' 分支。与派发的那颗「一次性 override」互不影响。
   $(prefix+'MpCommit').onclick=()=>{
     const ctx=MP[prefix];
@@ -4100,7 +4100,7 @@ function renderLeft(){
       r.append(g,a);leg.append(r);});
   }
   // 语音形态
-  $('vDot2').className='dot'+(HEADER.listening?' on':'');
+)HTML") + QString::fromUtf8(R"HTML(  $('vDot2').className='dot'+(HEADER.listening?' on':'');
   $('readLast').disabled=!W.readLastEnabled;
   $('vLine').hidden=!W.stateLineVisible;
   const hist=W.history||[];
@@ -4421,7 +4421,7 @@ function fpOpen(plane,anchor){
   postObj({cmd:'filesList',plane,meta:fpMeta(plane)||{}});
 }
 function fpRow(f,kind){
-  const row=document.createElement('div');row.className='mprow frow';
+)HTML") + QString::fromUtf8(R"HTML(  const row=document.createElement('div');row.className='mprow frow';
   row.title=(f.path||f.rel||f.name||'')+'\n左键打开 · 右键在文件夹里显示';
   const ic=document.createElement('span');ic.className='mpico';
   ic.innerHTML=ATT_ICON;
@@ -4751,7 +4751,7 @@ function requestCard(req){
     const sel={};const custom={};
     (req.questions||[]).forEach(q=>{
       const qd=document.createElement('div');qd.className='reqq';
-      const qt=document.createElement('div');qt.className='reqqt';
+)HTML") + QString::fromUtf8(R"HTML(      const qt=document.createElement('div');qt.className='reqqt';
       qt.textContent=q.question||q.header||'';qd.append(qt);
       sel[q.id]=new Set();
       (q.options||[]).forEach(o=>{

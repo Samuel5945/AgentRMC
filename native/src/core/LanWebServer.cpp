@@ -2174,7 +2174,7 @@ body.dling #toast{bottom:calc(150px + env(safe-area-inset-bottom,0px))}
 .dlx:active{background:var(--w10)}
 .dlx[hidden]{display:none}
 /* 进度条用原生 <progress>：读屏自带 progressbar，不写 value 就是不定长态。
-   自绘只换轨道和填充；溢出裁切是给不定长那段滑动用的。 */
+)HTML") + QString::fromUtf8(R"HTML(   自绘只换轨道和填充；溢出裁切是给不定长那段滑动用的。 */
 #dlBar{display:block;width:100%;height:3px;margin-top:7px;border-radius:2px;
   appearance:none;border:0 solid;overflow:hidden;overflow:clip;
   background:var(--w18)}
@@ -2407,7 +2407,7 @@ body.dling #toast{bottom:calc(150px + env(safe-area-inset-bottom,0px))}
  .cicobtn svg{width:18px;height:18px;display:block;pointer-events:none}
  .cicobtn:active{background:var(--w10)}
  .cicobtn:disabled{color:var(--faint)}
- .cchars{font-size:11px;color:var(--muted2);flex:0 0 auto;margin-left:2px;
+)HTML") + QString::fromUtf8(R"HTML( .cchars{font-size:11px;color:var(--muted2);flex:0 0 auto;margin-left:2px;
    font-variant-numeric:tabular-nums}
  .cchars.warn{color:var(--pending)}
  .cchars.over{color:var(--danger)}
@@ -2658,7 +2658,7 @@ body.dling #toast{bottom:calc(150px + env(safe-area-inset-bottom,0px))}
    border-radius:12px;border:0;background:transparent;color:var(--muted2)}
  .apbar .hbtn svg{width:21px;height:21px;display:block;pointer-events:none}
  .apbar .hbtn.apedit svg{width:23px;height:23px}
- .apbar .hbtn:active{background:var(--w10)}
+)HTML") + QString::fromUtf8(R"HTML( .apbar .hbtn:active{background:var(--w10)}
  .apbar .hbtn[hidden]{display:none !important}
  .apbar .hbtn.apadd{margin-left:2px;background:var(--accent);
    color:var(--on-accent)}
@@ -2913,7 +2913,7 @@ body.dling #toast{bottom:calc(150px + env(safe-area-inset-bottom,0px))}
  <div id="pages">
   <div id="pwork" class="page">
    <div id="workBar">
-    <div id="stageRow" role="group" aria-label="按阶段筛选"></div>
+)HTML") + QString::fromUtf8(R"HTML(    <div id="stageRow" role="group" aria-label="按阶段筛选"></div>
     <select id="workSort" aria-label="待办排序方式" title="待办排序方式">
      <option value="priority">优先级</option>
      <option value="updated">最近活跃</option>
@@ -3417,7 +3417,7 @@ function isStale(it){return it.stage==='working'&&it.updated_at&&
 function staleText(it){
  const t=Date.parse(it.updated_at||'');
  if(isNaN(t)) return '状态待确认';
- const m=Math.floor((Date.now()-t)/60000);
+)HTML") + QString::fromUtf8(R"HTML( const m=Math.floor((Date.now()-t)/60000);
  if(m<60) return '静默 '+m+' 分';
  if(m<1440) return '静默 '+Math.floor(m/60)+' 小时';
  return '静默 '+Math.floor(m/1440)+' 天';
@@ -3698,7 +3698,7 @@ function splitAttLines(text){
  return {files:files,rest:rest};
 }
 // Agent 的产物清单由服务端解析好放在 m.files 里：[{rel,name,size}] 或 [{abs,name,size}]
-// （native：lanChatFiles → FileRefs::mentionedPaths）。页面不再拿正则去正文里碰
+)HTML") + QString::fromUtf8(R"HTML(// （native：lanChatFiles → FileRefs::mentionedPaths）。页面不再拿正则去正文里碰
 // 路径，也不保存扩展名白名单的副本——只认服务端给的。
 // 起因（2026-12-19 用户：DSH 的附件取不到）：以前这里一套 MSG_FILE_RE、产物面板
 // 一套、宿主的 present 结果又各认各的，三套规则各管一段。DSH 的链接是
@@ -3990,7 +3990,7 @@ const ATTS={};  // prefix -> [{id,name,size,path,url(图片预览 blob)}]
 function attList(p){return ATTS[p]||(ATTS[p]=[]);}
 function attHas(p){return attList(p).length>0;}
 function attFmt(n){
- if(n<1024)return n+'B';
+)HTML") + QString::fromUtf8(R"HTML( if(n<1024)return n+'B';
  if(n<1048576)return (n/1024).toFixed(1)+'KB';
  return (n/1048576).toFixed(1)+'MB';
 }
@@ -4315,7 +4315,7 @@ function dlPaint(job){
    if(sp>0&&span>=1){
     const left=Math.ceil((job.len-job.got)/sp);
     if(left<3600)
-     text+=' · 剩余 '+(left<60?left+' 秒':Math.floor(left/60)+' 分 '+(left%60)+' 秒');
+)HTML") + QString::fromUtf8(R"HTML(     text+=' · 剩余 '+(left<60?left+' 秒':Math.floor(left/60)+' 分 '+(left%60)+' 秒');
    }
   }
  }else if(job.phase==='probe')text='正在连接电脑…';
@@ -4645,7 +4645,7 @@ function cSync(p){
 // 这条会话此刻在不在跑：宿主插件每 5s 报一次 live（running 数组）。
 // 两种入口都要判：从「派发页」进（chatKind='session'，startChat 就带了会话 id），
 // 从「待我处理」卡片进（chatKind='work'，会话 id 要等 mergeChatPage 从载荷补）。
-// 早先按 chatKind 分流过一次，结果工单面永远判不出 running——就是「停止没有」
+)HTML") + QString::fromUtf8(R"HTML(// 早先按 chatKind 分流过一次，结果工单面永远判不出 running——就是「停止没有」
 // 的第二个原因。会话 id 一律以 chatSession 为准，没有就不判。
 function chatSid(){return chatSession||'';}
 function cRunning(){
@@ -4969,7 +4969,7 @@ function slashReset(){
  const p=$('chatSlashPanel');if(p)p.hidden=true;
 }
 function permReset(){
- permOpen=false;permOpts=[];permCur='';permFor='';permBusy=false;permLoaded=false;
+)HTML") + QString::fromUtf8(R"HTML( permOpen=false;permOpts=[];permCur='';permFor='';permBusy=false;permLoaded=false;
  const p=$('chatPermPanel');if(p)p.hidden=true;
 }
 function slashCtxKey(){return chatSid()+'|'+chatProjectPath();}
@@ -5304,7 +5304,7 @@ function pushNewTaskView(){
 }
 window.addEventListener('popstate',e=>{
  const v=(e.state&&e.state.v)||VIEW_LIST;
- // 新建任务面板：手机系统返回键 / 侧边返回手势会走到这里。栈里只压一层
+)HTML") + QString::fromUtf8(R"HTML( // 新建任务面板：手机系统返回键 / 侧边返回手势会走到这里。栈里只压一层
  // （面板打开时压的 VIEW_NEWTASK）；在子页（预设 / 目录 / MCP…）返回时
  // 先按「上一步」退一级再重新压一层，才能连续侧滑一级级退，最后才关面板；
  // 不压栈会直接退出页面（2026-12-21 用户：新建任务没做侧滑返回适配）。
@@ -5635,7 +5635,7 @@ function renderWork(){
  }
  syncMultiUi();
 }
-// ---------- 派发页：Agent 筛选 + 项目分组会话 + 点进聊天记录 ----------
+)HTML") + QString::fromUtf8(R"HTML(// ---------- 派发页：Agent 筛选 + 项目分组会话 + 点进聊天记录 ----------
 async function loadSessions(force){
  if(catalogLoading)return;
  if(!force&&CATALOG&&Date.now()-catalogAt<15000){
@@ -5963,7 +5963,7 @@ function apUpdatePicked(){
  const data=AP_EDIT.sources[AP_EDIT.source];
  const hit=((data&&data.items)||[]).find(it=>
   String(it.path||'').toLowerCase()===path.toLowerCase());
- if(hit){
+)HTML") + QString::fromUtf8(R"HTML( if(hit){
   el.textContent='✓ 已选：'+(hit.name||'')+
    (hit.folder?' · '+apSourceFolder(hit):'');
   el.classList.add('on');
@@ -6341,7 +6341,7 @@ function ntRender(){
  foot.hidden=true;
  const view=ntView;
  const presetRow=v=>{
-  const r=document.createElement('button');r.className='shrow';
+)HTML") + QString::fromUtf8(R"HTML(  const r=document.createElement('button');r.className='shrow';
   const k=document.createElement('span');k.className='k';k.textContent='预设';
   const val=document.createElement('span');val.className='v'+(v?'':' dim');
   val.textContent=v||'默认';
@@ -6658,7 +6658,7 @@ function ntBrowseJump(path){
  }
  ntBrowseTo(path);
 }
-const NT_COLL=(typeof Intl!=='undefined'&&Intl.Collator)?new Intl.Collator('zh-Hans-CN',{numeric:true,sensitivity:'base'}):null;
+)HTML") + QString::fromUtf8(R"HTML(const NT_COLL=(typeof Intl!=='undefined'&&Intl.Collator)?new Intl.Collator('zh-Hans-CN',{numeric:true,sensitivity:'base'}):null;
 function ntSortEntries(list){
  return list.slice().sort((a,b)=>{
   const an=String(a.name||''),bn=String(b.name||'');

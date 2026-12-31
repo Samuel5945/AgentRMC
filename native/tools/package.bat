@@ -2,6 +2,7 @@
 setlocal
 set "HERE=%~dp0"
 set "NSIS=C:\Program Files (x86)\NSIS\makensis.exe"
+if not exist "%NSIS%" if exist "D:\Tools\NSIS\makensis.exe" set "NSIS=D:\Tools\NSIS\makensis.exe"
 
 rem One-shot packaging: build + windeployqt + NSIS installer.
 rem Output: dist\AgentRMC-Setup.exe

@@ -10,6 +10,7 @@ const CPP = path.join(ROOT, 'native', 'src', 'ui', 'WorkWebView.cpp');
 const require = createRequire(import.meta.url);
 
 function chromePath() {
+  if (process.env.CHROME_PATH) return process.env.CHROME_PATH;
   const root = path.join(process.env.LOCALAPPDATA || '', 'ms-playwright');
   let names = [];
   try { names = fs.readdirSync(root).filter((n) => n.startsWith('chromium-')).sort().reverse(); } catch { /* noop */ }
@@ -21,7 +22,9 @@ function chromePath() {
 }
 
 function loadPlaywright() {
-  for (const p of ['playwright-core', path.join(execSync('npm root -g', { encoding: 'utf8' }).trim(), 'playwright-core'),
+  let npmRoot = '';
+  try { npmRoot = execSync('npm root -g', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* 没装 npm */ }
+  for (const p of ['playwright-core', ...(npmRoot ? [path.join(npmRoot, 'playwright-core')] : []),
     path.join(ROOT, 'node_modules', 'playwright-core'), path.join(ROOT, 'rc_probe', 'node_modules', 'playwright-core')]) {
     try { return require(p); } catch { /* next */ }
   }
@@ -115,22 +118,117 @@ const chipCountsAll = await page.locator('#chips .fbtn .n').allTextContents();
 await page.click('#chips .fbtn[data-stage="review"]');
 const reviewRows = await rowIds();
 const chipCountsFiltered = await page.locator('#chips .fbtn .n').allTextContents();
-await page.selectOption('#wsort', 'updated');
+// —— 现代下拉菜单：真实点击按钮展开 → 点选项 → 收起并同步按钮文案/值 ——
+await page.click('#wsortBtn');
+  await page.waitForSelector('#wsortMenu:not([hidden])');
+await page.waitForTimeout(180);
+const mselOpenState = await page.evaluate(() => {
+  const menu = document.getElementById('wsortMenu');
+  const items = [...menu.querySelectorAll('.msel-item')];
+  const sel = items.find((b) => b.getAttribute('aria-selected') === 'true');
+  const cs = getComputedStyle(menu);
+  const m = cs.backgroundColor.match(/rgba?\(([^)]+)\)/);
+  const parts = m ? m[1].split(',').map(Number) : [];
+  const alpha = parts.length > 3 ? parts[3] : 1;
+
+  return {
+    expanded: document.getElementById('wsortBtn').getAttribute('aria-expanded'),
+    count: items.length, selText: sel ? sel.querySelector('.itxt').textContent : '',
+    checkOpacity: sel ? getComputedStyle(sel.querySelector('.ick')).opacity : '0',
+    opaque: alpha === 1,
+    menuLeft: menu.getBoundingClientRect().left, menuTop: menu.getBoundingClientRect().top,
+    btnBottom: document.getElementById('wsortBtn').getBoundingClientRect().bottom,
+  };
+});
+await page.click('#wsortMenu .msel-item[data-value="updated"]');
 const reviewUpdatedOrder = await rowIds();
-await page.selectOption('#wsort', 'priority');
+const wsortAfterPick = await page.evaluate(() => ({
+  hidden: document.getElementById('wsortMenu').hidden,
+  expanded: document.getElementById('wsortBtn').getAttribute('aria-expanded'),
+  label: document.querySelector('#wsortBtn .msel-txt').textContent,
+  value: document.getElementById('wsort').value,
+}));
+// 键盘：Enter 打开、ArrowDown 移动焦点不改值、Escape 关闭并还焦点给按钮；点外也关闭。
+await page.click('#wsortBtn');
+await page.keyboard.press('ArrowDown');
+const arrowValue = await page.evaluate(() => ({
+  value: document.getElementById('wsort').value,
+  focusText: document.activeElement ? document.activeElement.textContent.trim() : '',
+}));
+await page.keyboard.press('Escape');
+const afterEsc = await page.evaluate(() => ({
+  hidden: document.getElementById('wsortMenu').hidden,
+  focusBtn: document.activeElement && document.activeElement.id === 'wsortBtn',
+  value: document.getElementById('wsort').value,
+}));
+await page.click('#wsortBtn');
+await page.mouse.click(20, 400);
+const outsideClosed = await page.evaluate(() => document.getElementById('wsortMenu').hidden);
+// 通过菜单选回「优先级」排序。
+await page.click('#wsortBtn');
+await page.waitForSelector('#wsortMenu:not([hidden])');
+await page.click('#wsortMenu .msel-item[data-value="priority"]');
+const wsortBackPriority = await page.evaluate(() =>
+  document.getElementById('wsort').value === 'priority' &&
+  document.querySelector('#wsortBtn .msel-txt').textContent === '优先级');
+
 await page.click('#multi');
 await page.click('#selAllVis');
 await page.click('#ackBatch');
 await page.waitForTimeout(60);
 const ackPosts = await page.evaluate(() => window.__posts.filter((p) => p.cmd === 'ack').map((p) => p.id));
 await page.click('#multi');
+// 开着的 Worker 菜单遇到后台全量刷新（renderFilter 内部 replaceChildren）不被顶掉。
+await page.click('#filterBtn');
+const filterOpenCount = await page.locator('#filterMenu .msel-item').count();
+await page.evaluate(() => { window.__setState(STATE); });
+await page.waitForTimeout(30);
+const filterStillOpen = await page.evaluate(() =>
+  !document.getElementById('filterMenu').hidden && document.getElementById('filterMenu').querySelectorAll('.msel-item').length === 3);
+await page.click('#filterMenu .msel-item[data-value="ZCode.exe"]');
+const filterAfterPick = await page.evaluate(() => ({
+  hidden: document.getElementById('filterMenu').hidden,
+  value: document.getElementById('filter').value,
+  label: document.querySelector('#filterBtn .msel-txt').textContent,
+}));
+// 最小窗宽 900px 下头部四件（阶段分段 + 排序 + Worker + 多选）不横滚、同高同行。
+await page.setViewportSize({ width: 900, height: 640 });
+await page.waitForTimeout(40);
+const workHeadFit = await page.evaluate(() => {
+  const r = (id) => { const b = document.getElementById(id).getBoundingClientRect();
+    return { h: +b.height.toFixed(1), top: +b.top.toFixed(1), left: b.left, right: b.right }; };
+  const chips = document.getElementById('chips');
+  const arr = ['chips', 'wsortBtn', 'filterBtn', 'multi'].map(r);
+  const hs = arr.map((x) => x.h);
+  return {
+    sameH: Math.max(...hs) - Math.min(...hs) < 0.6,
+    sameRow: arr.every((x) => Math.abs(x.top - arr[0].top) <= 1),
+    ordered: arr.every((x, i) => i === 0 || x.left >= arr[i - 1].right - 0.5),
+    noScroll: chips.scrollWidth <= chips.clientWidth + 1,
+    cardInside: document.querySelector('#work .head').getBoundingClientRect().right >= arr[3].right - 1,
+  };
+});
+await page.setViewportSize({ width: 1080, height: 760 });
+
+
 // 切到进行中再筛一个空阶段：Qoder 在 working 下无卡，空态应给「查看全部待办」复位。
-await page.selectOption('#filter', 'ZCode.exe');
 await page.click('#chips .fbtn[data-stage="review"]');
+const mselOk = mselOpenState.expanded === 'true' && mselOpenState.count === 3
+  && mselOpenState.selText === '优先级' && mselOpenState.checkOpacity === '1'
+  && mselOpenState.opaque
+  && Math.abs(mselOpenState.menuTop - mselOpenState.btnBottom - 6) <= 2
+  && wsortBackPriority && wsortAfterPick.hidden && wsortAfterPick.expanded === 'false'
+  && wsortAfterPick.label === '最近活跃' && wsortAfterPick.value === 'updated'
+  && arrowValue.value === 'updated' && afterEsc.hidden && afterEsc.focusBtn && afterEsc.value === 'updated'
+  && outsideClosed && filterOpenCount === 3 && filterStillOpen
+  && filterAfterPick.hidden && filterAfterPick.value === 'ZCode.exe' && filterAfterPick.label === 'ZCode'
+  && workHeadFit.sameH && workHeadFit.sameRow && workHeadFit.ordered && workHeadFit.noScroll && workHeadFit.cardInside;
+console.log('mselOk=', mselOk, JSON.stringify({ mselOpenState, wsortAfterPick, arrowValue, afterEsc, filterStillOpen, filterAfterPick, workHeadFit }));
 const emptyShown = await page.locator('#empty').isVisible();
 const resetShown = await page.locator('#workReset').isVisible();
 await page.click('#workReset');
 const resetRows = await rowIds();
+const filterResetLabel = await page.evaluate(() => document.querySelector('#filterBtn .msel-txt').textContent);
 // 逐一点击全部页签，验证按 key 切换对应面板（不再依赖写死下标）。
 const panelFor = { work: '#work', dispatch: '#dispatch', apps: '#apps', keymap: '#keymap', system: '#system', events: '#events', guide: '#guide' };
 const tabPanelsOk = [];
@@ -149,7 +247,7 @@ const filterSortOk = JSON.stringify(tabs) === JSON.stringify(expectedTabs)
   && JSON.stringify(reviewUpdatedOrder) === JSON.stringify(['验收-新', '验收-最久'])
   && JSON.stringify(ackPosts.slice().sort()) === JSON.stringify(['r1', 'r2'])
   && emptyShown && resetShown && resetRows.length === 5
-  && tabPanelsOk.every(Boolean) && workBackVisible;
+  && tabPanelsOk.every(Boolean) && workBackVisible && mselOk && filterResetLabel === '全部 Worker';
 console.log('filterSortOk=', filterSortOk, 'defaultOrder=', defaultOrder.join(','), 'ackPosts=', ackPosts.join(','),
   'reviewRows=', reviewRows.join(','), 'reviewUpdated=', reviewUpdatedOrder.join(','),
   'chipCounts=', chipCountsAll.join(','), 'empty/reset/len=', emptyShown, resetShown, resetRows.length,

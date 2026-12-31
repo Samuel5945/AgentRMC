@@ -28,6 +28,7 @@ const VIEWPORT = { width: 1060, height: 720 };
 const OUT_WIDTH = 1600;
 
 function chromePath() {
+  if (process.env.CHROME_PATH) return process.env.CHROME_PATH;
   const root = path.join(process.env.LOCALAPPDATA || '', 'ms-playwright');
   let names = [];
   try { names = fs.readdirSync(root).filter((n) => n.startsWith('chromium-')).sort().reverse(); } catch { /* 没装 */ }
@@ -41,7 +42,7 @@ const CHROME = chromePath();
 
 function loadPlaywright() {
   const tries = ['playwright-core'];
-  try { tries.push(path.join(execSync('npm root -g', { encoding: 'utf8' }).trim(), 'playwright-core')); } catch { /* 没在 PATH */ }
+  try { tries.push(path.join(execSync('npm root -g', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(), 'playwright-core')); } catch { /* 没在 PATH */ }
   tries.push(path.join(ROOT, 'node_modules', 'playwright-core'));
   tries.push(path.join(HERE, 'node_modules', 'playwright-core'));
   for (const p of tries) {
@@ -51,14 +52,13 @@ function loadPlaywright() {
   process.exit(2);
 }
 
-// 三个 R"HTML(...)"HTML" 段按出现顺序拼起来就是完整文档：
-// [0] 到 <script> 前、[1] 是 "let STATE = " 的前半、[2] 是后半 + </html>。
+// WorkWebView.cpp 的 HTML 由多段 R"HTML(...)HTML" 拼成（中间夹着 jsEscape/stateJson），
+// 按出现顺序全部拼接；首帧 `let STATE = ;` 补成 `{}`，随后用 __setState 覆盖。
 function shellHtml() {
   const src = fs.readFileSync(CPP, 'utf8');
   const chunks = [...src.matchAll(/R"HTML\(([\s\S]*?)\)HTML"/g)].map((m) => m[1]);
   if (chunks.length < 3) throw new Error('WorkWebView.cpp 里的 R"HTML 段数量不对');
-  // 首帧 STATE 用占位对象（chunks[1] 是 `let STATE = `），随后 __setState 覆盖。
-  return chunks[0] + chunks[1] + '{}' + chunks[2];
+  return chunks.join('').replace(/let STATE = ;/, 'let STATE = {};');
 }
 
 const THEMES = {
@@ -93,13 +93,13 @@ const THEMES = {
 THEMES.artDark = {
   ...THEMES.dark,
   bg: '#0b0e14',
-  'card.bg': 'rgba(8,12,20,55)', 'card.bg2': 'rgba(10,15,24,48)',
-  w18: 'rgba(255,255,255,14)', raised: '#161d2a',
+  'card.bg': 'rgba(8,12,20,.216)', 'card.bg2': 'rgba(10,15,24,.188)',
+  w18: 'rgba(255,255,255,.055)', raised: '#161d2a',
 };
 THEMES.artLight = {
   ...THEMES.light,
-  'card.bg': 'rgba(255,255,255,200)', 'card.bg2': 'rgba(255,255,255,176)',
-  w18: 'rgba(15,23,42,36)', raised: '#ffffff',
+  'card.bg': 'rgba(255,255,255,.784)', 'card.bg2': 'rgba(255,255,255,.69)',
+  w18: 'rgba(15,23,42,.141)', raised: '#ffffff',
 };
 
 const NOW = Date.now();
@@ -398,9 +398,9 @@ function stateFor(page, themeName) {
         foot: '本地转写 · 音频不出本机', footVisible: true,
       },
       picker: {
-        agents: ['DeepSeek Harness', 'Qoder', 'Qoder CN', 'ZCode', 'WorkBuddy', 'OpenSquilla'],
-        modes: ['续当前会话', '新开一轮'],
-        agent: 'DeepSeek Harness', mode: '续当前会话',
+        agents: [{ id: 'deepseek', name: 'DeepSeek Harness' }, { id: 'qoder', name: 'Qoder' }],
+        modes: [{ id: 'cur', name: '续当前会话' }, { id: 'new', name: '新开一轮' }],
+        agent: 'deepseek', mode: 'cur',
       },
       remote: {
         device: 'HONOR Earbuds A', battery: 81, connected: true,
@@ -429,15 +429,12 @@ const PAGES = [
   { key: 'chat', tab: 0, name: '会话聊天' },
 ];
 
-// 下拉主题探针：真实点击原生 select 并截图（无头 Chromium 能截到弹层），
-// 同时断言 option 的计算样式：实色面板底、主题文字色、对比度达标、colorScheme
-// 跟随主题（classic 浅/深 + 美术主题浅/深）。
+// 现代下拉主题探针：真实点击 .msel-btn 展开自定义菜单并截图（DOM 菜单任意缩放都进图），
+// 断言浮层实色底（--panel）、文字对比度 ≥4.5、明暗与主题一致、Escape 收起归还焦点，
+// 以及与同行按钮的高度/顶部对齐（测可见按钮，不测已视觉隐藏的 select）。
 async function runSelectShots(browser, tmp) {
   const dir = path.join(HERE, 'select_shots');
   fs.mkdirSync(dir, { recursive: true });
-  // 原生 select 弹层只有在 deviceScaleFactor=1 时才会被无头截图捕到（实测
-  // 1.509/2 倍率下弹层不进入 Page.captureScreenshot）。这里单独开 1x 页面，
-  // 保证交付的截图里能看到真实展开的下拉列表。
   const page = await browser.newPage({ viewport: VIEWPORT, deviceScaleFactor: 1 });
   let fails = 0;
   const ok = (cond, what, extra = '') => {
@@ -462,128 +459,131 @@ async function runSelectShots(browser, tmp) {
     const hi = Math.max(l1, l2), lo = Math.min(l1, l2);
     return (hi + 0.05) / (lo + 0.05);
   };
+  const readMenu = async (menuId) => page.evaluate((id) => {
+    const menu = document.getElementById(id);
+    const cs = getComputedStyle(menu);
+    const items = [...menu.querySelectorAll('.msel-item')].map((b) => ({
+      bg: getComputedStyle(b).backgroundColor,
+      fg: getComputedStyle(b.querySelector('.itxt')).color,
+      sel: b.classList.contains('sel'),
+      check: getComputedStyle(b.querySelector('.ick')).opacity,
+    }));
+    return {
+      hidden: menu.hidden, bg: cs.backgroundColor,
+      radius: parseFloat(cs.borderTopLeftRadius) || 0,
+      items, text: menu.querySelector('.msel-item .itxt') ? menu.querySelector('.msel-item .itxt').textContent : '',
+    };
+  }, menuId);
+  const checkMenuTheme = (m, info, themeName, expectScheme, tag) => {
+    const bg = parseColor(m.bg);
+    const panel = parseColor(info.panel);
+    ok(m && !m.hidden, `桌面 ${themeName} ${tag} 菜单已展开`);
+    ok(bg && bg.a === 1, `桌面 ${themeName} ${tag} 菜单实色底`, m.bg);
+    ok(bg && bg.a === 1 && (expectScheme === 'dark' ? relLum(bg) < 0.12 : relLum(bg) > 0.7),
+      `桌面 ${themeName} ${tag} 底明暗与主题一致`, bg ? relLum(bg).toFixed(3) : 'n/a');
+    ok(panel && bg && Math.abs(panel.r - bg.r) < 2 && Math.abs(panel.g - bg.g) < 2 && Math.abs(panel.b - bg.b) < 2,
+      `桌面 ${themeName} ${tag} 底使用 --panel 实色`, `${info.panel} vs ${m.bg}`);
+    ok(m.items.length >= 2 && m.radius >= 10, `桌面 ${themeName} ${tag} 圆角浮层`, `r=${m.radius} n=${m.items.length}`);
+    const itemInfo = m.items.map((it) => {
+      const ib = parseColor(it.bg);
+      const eff = ib && ib.a > 0.05 ? ib : bg;
+      const fg = parseColor(it.fg);
+      return eff && fg ? contrast(eff, fg) : 0;
+    });
+    const minC = itemInfo.length ? Math.min(...itemInfo) : 0;
+    ok(itemInfo.length >= 2 && minC >= 4.5,
+      `桌面 ${themeName} ${tag} 所有选项文字对比度 ≥4.5`, `min=${minC.toFixed(2)}`);
+    const sel = m.items.find((it) => it.sel);
+    ok(!!sel && sel.check === '1', `桌面 ${themeName} ${tag} 当前项带勾选`, JSON.stringify(sel || {}));
+    ok(info.colorScheme === expectScheme, `桌面 ${themeName} color-scheme=${expectScheme}`, info.colorScheme);
+  };
+  const themeInfo = async () => page.evaluate(() => {
+    const r = getComputedStyle(document.documentElement);
+    return { colorScheme: r.colorScheme, panel: r.getPropertyValue('--panel').trim() };
+  });
+  const measureVisible = (ids) => ids.map((id) => {
+    const el = document.getElementById(id + 'Btn') || document.getElementById(id);
+    if (!el) return { id, h: 0, top: 0, bottom: 0, w: 0 };
+    const b = el.getBoundingClientRect();
+    return { id, h: +b.height.toFixed(2), top: +b.top.toFixed(2), bottom: +b.bottom.toFixed(2), w: +b.width.toFixed(1) };
+  });
+
   const themes = [
     ['light', 'light'], ['dark', 'dark'],
     ['artDark', 'dark'], ['artLight', 'light'],
   ];
   for (const [themeName, expectScheme] of themes) {
     await page.goto('file://' + tmp.replace(/\\/g, '/'));
-    await page.waitForTimeout(120);
+    await page.waitForTimeout(150);
     await page.evaluate(({ s, tab }) => {
       window.__setState(s);
       const btns = [...document.querySelectorAll('#tabs .tab')];
       if (btns[tab]) btns[tab].click();
     }, { s: stateFor('keymap', themeName), tab: 3 });
+    await page.waitForTimeout(200);
+    await page.click('#kmSceneBtn');
     await page.waitForTimeout(220);
-    await page.click('#kmScene');
-    await page.waitForTimeout(260);
-    const file = path.join(dir, `desktop_keymap_${themeName}.png`);
-    await page.screenshot({ path: file });
-    console.log('saved', path.basename(file));
-    const info = await page.evaluate(() => {
-      const rootCs = getComputedStyle(document.documentElement);
-      const sel = document.getElementById('kmScene');
-      const opt = sel.options[1] || sel.options[0];
-      const all = [...document.querySelectorAll('select')]
-        .filter((s) => s.options.length)
-        .map((s) => {
-          const o = s.options[0];
-          const oc = getComputedStyle(o);
-          const sc = getComputedStyle(s);
-          return {
-            id: s.id,
-            optBg: oc.backgroundColor, optColor: oc.color,
-            selBg: sc.backgroundColor, selColor: sc.color,
-          };
-        });
-      return {
-        colorScheme: rootCs.colorScheme,
-        panel: rootCs.getPropertyValue('--panel').trim(),
-        optBg: getComputedStyle(opt).backgroundColor,
-        optColor: getComputedStyle(opt).color,
-        all,
-      };
+    const kmFile = path.join(dir, `desktop_keymap_${themeName}.png`);
+    await page.screenshot({ path: kmFile });
+    const kmInfo = await themeInfo();
+    const kmMenu = await readMenu('kmSceneMenu');
+    checkMenuTheme(kmMenu, kmInfo, themeName, expectScheme, '按键场景下拉');
+    await page.keyboard.press('Escape');
+    const kmEsc = await page.evaluate(() => ({
+      hidden: document.getElementById('kmSceneMenu').hidden,
+      focusBtn: document.activeElement && document.activeElement.id === 'kmSceneBtn',
+    }));
+    ok(kmEsc.hidden && kmEsc.focusBtn, `桌面 ${themeName} Escape 收起下拉并归还焦点`, JSON.stringify(kmEsc));
+    const keyHeadGeo = await page.evaluate((fnText) => eval('(' + fnText + ')')(['kmScene', 'kmProfiles', 'kmReload']), measureVisible.toString());
+
+    // 待我处理头部：直接截「优先级」排序下拉展开态。
+    await page.evaluate((s) => {
+      window.__setState(s);
+      const btns = [...document.querySelectorAll('#tabs .tab')];
+      if (btns[0]) btns[0].click();
+    }, stateFor('inbox', themeName));
+    await page.waitForTimeout(200);
+    await page.click('#wsortBtn');
+    await page.waitForTimeout(220);
+    const wsFile = path.join(dir, `desktop_work_sort_${themeName}.png`);
+    await page.screenshot({ path: wsFile });
+    const wsMenu = await readMenu('wsortMenu');
+    checkMenuTheme(wsMenu, kmInfo, themeName, expectScheme, '优先级排序下拉');
+    const wsSelText = await page.evaluate(() => {
+      const it = [...document.querySelectorAll('#wsortMenu .msel-item')].find((b) => b.classList.contains('sel'));
+      return it ? it.querySelector('.itxt').textContent : '';
     });
-    const bg = parseColor(info.optBg), fg = parseColor(info.optColor);
-    ok(info.colorScheme === expectScheme,
-      `桌面 ${themeName} color-scheme=${expectScheme}`, info.colorScheme);
-    ok(bg && fg && bg.a === 1, `桌面 ${themeName} option 实色底`,
-      `${info.optBg} / ${info.optColor}`);
-    ok(bg && fg && contrast(bg, fg) >= 4.5,
-      `桌面 ${themeName} option 对比度达标`,
-      bg && fg ? contrast(bg, fg).toFixed(2) : 'n/a');
-    ok(bg && (expectScheme === 'dark' ? relLum(bg) < 0.12 : relLum(bg) > 0.7),
-      `桌面 ${themeName} option 底明暗与主题一致`,
-      bg ? relLum(bg).toFixed(3) : 'n/a');
-    const panel = parseColor(info.panel);
-    ok(panel && bg && Math.abs(panel.r - bg.r) < 2 &&
-      Math.abs(panel.g - bg.g) < 2 && Math.abs(panel.b - bg.b) < 2,
-      `桌面 ${themeName} option 底使用 --panel 实色`, `${info.panel} vs ${info.optBg}`);
-    const bad = info.all.filter((s) => {
-      const b = parseColor(s.optBg), f = parseColor(s.optColor);
-      return !b || !f || b.a !== 1 || contrast(b, f) < 4.5 ||
-        (expectScheme === 'dark' ? relLum(b) >= 0.12 : relLum(b) <= 0.7);
-    });
-    ok(info.all.length >= 2 && bad.length === 0,
-      `桌面 ${themeName} 所有 select option 都跟随主题`,
-      bad.map((s) => s.id).join(',') + `（共 ${info.all.length} 个）`);
-    const geo = await page.evaluate(() => {
-      const measure = (ids) => ids.map((id) => {
-        const el = document.getElementById(id);
-        if (!el) return { id, h: 0, top: 0, bottom: 0 };
-        const b = el.getBoundingClientRect();
-        return { id, h: +b.height.toFixed(2), top: +b.top.toFixed(2),
-          bottom: +b.bottom.toFixed(2) };
-      });
-      return { keyhead: measure(['kmScene', 'kmProfiles', 'kmReload']) };
-    });
-    const kh = geo.keyhead;
-    const khHs = kh.map((x) => x.h);
-    ok(kh.every((x) => x.h > 0) && Math.max(...khHs) - Math.min(...khHs) < 0.6,
-      `桌面 ${themeName} 按键映射头部 select 与按钮同高`,
-      JSON.stringify(kh));
-    ok(kh.every((x) => Math.abs(x.top - kh[0].top) <= 1),
-      `桌面 ${themeName} 按键映射头部 select 与按钮顶部齐平`,
-      JSON.stringify(kh.map((x) => ({ id: x.id, top: x.top }))));
-  }
-  // 其它 select 与按钮同行的位置（待办头部、左栏语音主界面底行）也量高度。
-  await page.goto('file://' + tmp.replace(/\\/g, '/'));
-  await page.waitForTimeout(120);
-  await page.evaluate((s) => {
-    window.__setState(s);
-    const btns = [...document.querySelectorAll('#tabs .tab')];
-    if (btns[0]) btns[0].click();
-  }, stateFor('inbox', 'light'));
-  await page.waitForTimeout(180);
-  const others = await page.evaluate(() => {
-    const measure = (ids) => ids.map((id) => {
-      const el = document.getElementById(id);
-      if (!el) return { id, h: 0, top: 0, bottom: 0 };
-      const b = el.getBoundingClientRect();
-      return { id, h: +b.height.toFixed(2), top: +b.top.toFixed(2),
-        bottom: +b.bottom.toFixed(2) };
-    });
-    const workHead = measure(['chips', 'wsort', 'filter', 'multi']);
-    const lv = document.getElementById('lvoice');
-    const lr = document.getElementById('lremote');
-    const oldH = lv.hidden;
-    lv.hidden = false;
-    lr.hidden = true;
-    const vrow = measure(['vBackend2', 'chatBtn', 'ttsBtn', 'vSettings2']);
-    lv.hidden = oldH;
-    lr.hidden = false;
-    return { workHead, vrow };
-  });
-  for (const [name, arr, what] of [
-    ['待办头部', others.workHead, 'select #wsort / #filter 与 .ghost 按钮'],
-    ['语音主界面底行', others.vrow, 'select #vBackend2 与 .btn 按钮'],
-  ]) {
-    const hs = arr.map((x) => x.h);
-    ok(arr.every((x) => x.h > 0) && Math.max(...hs) - Math.min(...hs) < 0.6,
-      `桌面 ${name} ${what} 同高`, JSON.stringify(arr));
-    ok(arr.every((x) => Math.abs(x.top - arr[0].top) <= 1),
-      `桌面 ${name} ${what} 顶部齐平`,
-      JSON.stringify(arr.map((x) => ({ id: x.id, top: x.top }))));
+    ok(wsSelText === '优先级', `桌面 ${themeName} 排序下拉当前项是「优先级」`, wsSelText);
+    await page.keyboard.press('Escape');
+
+    const geo = await page.evaluate((fnText) => {
+      const measure = eval('(' + fnText + ')');
+      const workHead = measure(['chips', 'wsort', 'filter', 'multi']);
+      const lv = document.getElementById('lvoice');
+      const lr = document.getElementById('lremote');
+      const oldH = lv.hidden, oldR = lr.hidden;
+      const picker = measure(['pkAgent', 'pkMode']);
+      lv.hidden = false; lr.hidden = true;
+      const vrow = measure(['vBackend2', 'chatBtn', 'ttsBtn', 'vSettings2']);
+      lv.hidden = oldH; lr.hidden = oldR;
+      return { workHead, vrow, picker };
+    }, measureVisible.toString());
+    geo.keyHead = keyHeadGeo;
+
+    for (const [name, arr, what] of [
+      ['待办头部', geo.workHead, '排序/Worker 下拉与阶段分段、多选按钮'],
+      ['按键映射头部', geo.keyHead, '场景下拉与按钮'],
+      ['语音主界面底行', geo.vrow, '识别下拉与按钮'],
+    ]) {
+      const hs = arr.map((x) => x.h);
+      ok(arr.every((x) => x.h > 0) && Math.max(...hs) - Math.min(...hs) < 0.6,
+        `桌面 ${themeName} ${name} ${what} 同高`, JSON.stringify(arr));
+      ok(arr.every((x) => Math.abs(x.top - arr[0].top) <= 1),
+        `桌面 ${themeName} ${name} ${what} 顶部齐平`, JSON.stringify(arr.map((x) => ({ id: x.id, top: x.top }))));
+    }
+    ok(geo.picker[0].w > 60 && Math.abs(geo.picker[0].w - geo.picker[1].w) < 2 &&
+       Math.abs(geo.picker[0].top - geo.picker[1].top) < 1,
+      `桌面 ${themeName} 左栏 picker 两个下拉等宽同行`, JSON.stringify(geo.picker));
   }
   return fails;
 }

@@ -27,6 +27,7 @@ const CPP = path.join(ROOT, 'native', 'src', 'core', 'LanWebServer.cpp');
 const SHOTS = path.join(HERE, 'mobile_shots');
 // Chromium 用本机 ms-playwright 里那份（版本号会变，按目录名倒序取第一个能用的）。
 function chromePath() {
+  if (process.env.CHROME_PATH) return process.env.CHROME_PATH;
   const root = path.join(process.env.LOCALAPPDATA || '', 'ms-playwright');
   let names = [];
   try { names = fs.readdirSync(root).filter((n) => n.startsWith('chromium-')).sort().reverse(); } catch { /* 没装 */ }
@@ -49,7 +50,7 @@ function mobileHtml() {
 function loadPlaywright() {
   const tries = ['playwright-core'];
   try {
-    tries.push(path.join(execSync('npm root -g', { encoding: 'utf8' }).trim(), 'playwright-core'));
+    tries.push(path.join(execSync('npm root -g', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(), 'playwright-core'));
   } catch { /* npm 不在 PATH 上就算了 */ }
   tries.push(path.join(ROOT, 'node_modules', 'playwright-core'));
   tries.push(path.join(HERE, 'node_modules', 'playwright-core'));
@@ -86,13 +87,13 @@ const DARK = {
 // 美术主题（鲸鱼娘）半透明卡片：与 theme.json / 桌面探针同一套值。
 const ART_DARK = {
   ...DARK, bg: '#0b0e14',
-  'card.bg': 'rgba(8,12,20,55)', 'card.bg2': 'rgba(10,15,24,48)',
-  w18: 'rgba(255,255,255,14)'
+  'card.bg': 'rgba(8,12,20,.216)', 'card.bg2': 'rgba(10,15,24,.188)',
+  w18: 'rgba(255,255,255,.055)'
 };
 const ART_LIGHT = {
   ...LIGHT,
-  'card.bg': 'rgba(255,255,255,200)', 'card.bg2': 'rgba(255,255,255,176)',
-  w18: 'rgba(15,23,42,36)'
+  'card.bg': 'rgba(255,255,255,.784)', 'card.bg2': 'rgba(255,255,255,.69)',
+  w18: 'rgba(15,23,42,.141)'
 };
 function themeOf(name) {
   if (name === 'dark') return DARK;
@@ -1017,37 +1018,45 @@ async function runSelectShots() {
   const dir = path.join(HERE, 'select_shots');
   fs.mkdirSync(dir, { recursive: true });
   const browser = await chromium.launch({ executablePath: CHROME });
+  let fails = 0;
   for (const themeName of ['light', 'dark', 'artDark', 'artLight']) {
-    // deviceScaleFactor=1：原生 select 弹层只有在 1x 下会被无头截图捕到（实测）。
     const ctx = await browser.newContext({
-      viewport: { width: 390, height: 844 }, deviceScaleFactor: 1,
+      viewport: { width: 390, height: 844 }, deviceScaleFactor: 2,
       isMobile: true, hasTouch: true,
       userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Mobile Safari/537.36'
     });
     const page = await ctx.newPage();
     await page.goto(`http://127.0.0.1:4600/m/?theme=${themeName}`, { waitUntil: 'networkidle' });
     await page.waitForSelector('#list .card');
-    // 手机页当前没有原生 select；注入一个同规则样例（不覆盖颜色，走全局 CSS）
-    // 用来出真实展开弹层截图，验证浅/深/美术主题下都是实色底+主题字色。
-    await page.evaluate(() => {
-      const sel = document.createElement('select');
-      sel.id = '_probeSel';
-      ['跟随前台', 'Qoder', 'ZCode', 'WorkBuddy'].forEach((t) => {
-        const o = document.createElement('option'); o.textContent = t; sel.append(o);
-      });
-      sel.style.cssText = 'position:fixed;left:16px;top:70px;z-index:99999;font-size:13px;';
-      document.body.append(sel);
-    });
-    await page.click('#_probeSel');
-    await page.waitForTimeout(260);
-    const file = path.join(dir, `mobile_select_${themeName}.png`);
+    await page.click('#workSortBtn');
+    await page.waitForSelector('#workSortMenu:not([hidden])');
+    await page.waitForTimeout(220);
+    const file = path.join(dir, `mobile_work_sort_${themeName}.png`);
     await page.screenshot({ path: file });
-    console.log('shot', path.basename(file));
+    const st = await page.evaluate(() => {
+      const pc = (s) => { const m = /rgba?\(([^)]+)\)/.exec(String(s || '')); if (!m) return null;
+        const p = m[1].split(',').map(Number); return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 }; };
+      const lum = (c) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+        return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b); };
+      const menu = document.getElementById('workSortMenu');
+      const bg = pc(getComputedStyle(menu).backgroundColor);
+      const items = [...menu.querySelectorAll('.msel-item')];
+      const rs = items.map((b) => {
+        let ib = pc(getComputedStyle(b).backgroundColor);
+        if (!ib || ib.a === 0) ib = bg;
+        const fg = pc(getComputedStyle(b.querySelector('.itxt')).color);
+        return ib && fg ? (Math.max(lum(ib), lum(fg)) + 0.05) / (Math.min(lum(ib), lum(fg)) + 0.05) : 0;
+      });
+      return { bg: bg && `${bg.r},${bg.g},${bg.b},a=${bg.a}`, minRatio: Math.min(...rs), alpha: bg ? bg.a : 0 };
+    });
+    const pass = st.alpha === 1 && st.minRatio >= 4.5;
+    if (!pass) fails++;
+    console.log((pass ? 'PASS ' : 'FAIL ') + `手机排序下拉 ${themeName} 实色底+对比度 | bg=${st.bg} minRatio=${st.minRatio.toFixed(2)} shot=${path.basename(file)}`);
     await ctx.close();
   }
   await browser.close();
+  return fails;
 }
-
 async function runFlow() {
   const { chromium } = loadPlaywright();
   let fails = 0;
@@ -1105,7 +1114,7 @@ async function runFlow() {
     '筛选后各阶段数量不互吞', JSON.stringify(await page.locator('#stageRow .wn').allTextContents()));
   const stageFit = await page.evaluate(() => {
     const row = document.getElementById('stageRow'), rr = row.getBoundingClientRect();
-    const sort = document.getElementById('workSort'), sr = sort.getBoundingClientRect();
+    const sort = document.getElementById('workSortBtn'), sr = sort.getBoundingClientRect();
     return { noHScroll: row.scrollWidth <= row.clientWidth + 1,
       allInRow: [...row.children].every((b) => { const r = b.getBoundingClientRect(); return r.left >= rr.left - 1 && r.right <= rr.right + 1 && r.height >= 30 && r.height <= 40; }),
       rowH: +rr.height.toFixed(1), sortH: +sr.height.toFixed(1),
@@ -1114,10 +1123,78 @@ async function runFlow() {
   });
   ok(stageFit.noHScroll && stageFit.allInRow && stageFit.sameRow && stageFit.compact,
     '阶段分段与排序紧凑单行（触控热区靠伪元素保持 ≥44px）', JSON.stringify(stageFit));
-  await page.selectOption('#workSort', 'updated');
-  await page.waitForTimeout(80);
+  // —— 现代排序下拉：展开态样式/勾选/实色/对比度/触控尺寸 ——
+  await page.click('#workSortBtn');
+  await page.waitForSelector('#workSortMenu:not([hidden])');
+  await page.waitForTimeout(200);
+  const menuMeta = await page.evaluate(() => {
+    const pc = (s) => { const m = /rgba?\(([^)]+)\)/.exec(String(s || '')); if (!m) return null;
+      const p = m[1].split(',').map(Number); return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 }; };
+    const lum = (c) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+      return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b); };
+    const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+    const menu = document.getElementById('workSortMenu');
+    const mr = menu.getBoundingClientRect();
+    const mbg = pc(getComputedStyle(menu).backgroundColor);
+    const items = [...menu.querySelectorAll('.msel-item')];
+    const sel = items.find((b) => b.getAttribute('aria-selected') === 'true');
+    const ratios = items.map((b) => {
+      let bg = pc(getComputedStyle(b).backgroundColor);
+      if (!bg || bg.a === 0) bg = mbg;
+      const fg = pc(getComputedStyle(b.querySelector('.itxt')).color);
+      return bg && fg ? ratio(bg, fg) : 0;
+    });
+    return {
+      expanded: document.getElementById('workSortBtn').getAttribute('aria-expanded'),
+      label: document.querySelector('#workSortBtn .msel-txt').textContent,
+      count: items.length, selValue: sel ? sel.dataset.value : '',
+      checkOpacity: sel ? getComputedStyle(sel.querySelector('.ick')).opacity : '0',
+      chevTransform: getComputedStyle(document.querySelector('#workSortBtn .msel-chev')).transform,
+      menuAlpha: mbg ? mbg.a : 0, minRatio: Math.min(...ratios),
+      minItemH: Math.min(...items.map((b) => b.getBoundingClientRect().height)),
+      inViewport: mr.left >= 0 && mr.right <= innerWidth && mr.top >= 0 && mr.bottom <= innerHeight,
+      menuLeft: +mr.left.toFixed(1), menuRight: +mr.right.toFixed(1),
+    };
+  });
+  ok(menuMeta.expanded === 'true' && menuMeta.label === '优先级' && menuMeta.count === 3
+    && menuMeta.selValue === 'priority' && menuMeta.checkOpacity === '1'
+    && menuMeta.chevTransform !== 'none' && menuMeta.menuAlpha === 1 && menuMeta.minRatio >= 4.5
+    && menuMeta.minItemH >= 44 && menuMeta.inViewport,
+  '现代排序下拉展开：勾选态/箭头旋转/实色底/对比度≥4.5/触控≥44px/不出屏', JSON.stringify(menuMeta));
+  await page.click('#workSortMenu .msel-item[data-value="updated"]');
+  await page.waitForTimeout(120);
   ok(JSON.stringify(await cardIds()) === JSON.stringify(['a6', 'a3']), '待验收按「最近活跃」排序', JSON.stringify(await cardIds()));
-  await page.selectOption('#workSort', 'priority');
+  const afterMenuPick = await page.evaluate(() => ({
+    hidden: document.getElementById('workSortMenu').hidden,
+    expanded: document.getElementById('workSortBtn').getAttribute('aria-expanded'),
+    label: document.querySelector('#workSortBtn .msel-txt').textContent,
+    value: document.getElementById('workSort').value,
+    histState: history.state && history.state.v,
+  }));
+  ok(afterMenuPick.hidden && afterMenuPick.expanded === 'false' && afterMenuPick.label === '最近活跃'
+    && afterMenuPick.value === 'updated' && afterMenuPick.histState !== 'msel-menu',
+  '菜单选中后收起、按钮文案同步、历史栈无残留 msel-menu', JSON.stringify(afterMenuPick));
+  // 手机侧滑/返回键收起：只关菜单不退页面，回到 list 状态。
+  await page.click('#workSortBtn');
+  await page.waitForSelector('#workSortMenu:not([hidden])');
+  await page.goBack();
+  await page.waitForTimeout(120);
+  const afterBack = await page.evaluate(() => ({
+    hidden: document.getElementById('workSortMenu').hidden,
+    url: location.pathname, histState: history.state && history.state.v,
+    workVisible: !document.getElementById('pwork').hidden,
+  }));
+  ok(afterBack.hidden && afterBack.url.includes('/m/') && afterBack.histState === 'list' && afterBack.workVisible,
+    '侧滑返回只收起排序菜单、留在待办页', JSON.stringify(afterBack));
+  // 再打开点回「优先级」。
+  await page.click('#workSortBtn');
+  await page.waitForSelector('#workSortMenu:not([hidden])');
+  await page.click('#workSortMenu .msel-item[data-value="priority"]');
+  await page.waitForTimeout(120);
+  ok(await page.evaluate(() => document.getElementById('workSort').value === 'priority'
+    && document.querySelector('#workSortBtn .msel-txt').textContent === '优先级'
+    && document.getElementById('workSortMenu').hidden),
+  '再点菜单切回「优先级」并收起');
   // 多选只全选当前筛选：待验收 2 条，不能把隐藏的待处理/进行中勾进来。
   await page.click('#multiSw');
   await page.click('#batchAll');
@@ -2586,8 +2663,8 @@ if (mode === 'flow' || mode === 'shots' || mode === 'selects') {
   await startServer();
   if (mode === 'flow') await runFlow();
   else if (mode === 'selects') {
-    await runSelectShots();
-    process.exit(0);
+    const sf = await runSelectShots();
+    process.exit(sf ? 1 : 0);
   } else {
     await runShots(process.argv.slice(3).length ? process.argv.slice(3) : Object.keys(SCENES));
     process.exit(0);   // 假服务还挂着监听，不显式退会一直等

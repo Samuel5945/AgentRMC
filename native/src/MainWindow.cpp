@@ -372,44 +372,6 @@ public:
     }
 };
 
-// 统计小胶囊：等你 / 待验收 / 进行中。颜色走语义 token（浅色模式自动压深），
-// 字号随全局倍率走：主题广播时按当前倍率重刷，拖字体滑块立即跟上。
-class ChipLabel final : public QLabel {
-public:
-    explicit ChipLabel(const char *token, QWidget *parent = nullptr)
-        : QLabel(parent), token_(token) {
-        connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this,
-                [this](const Theme &) { applyStyle(); });
-        applyStyle();
-        hide();
-    }
-
-private:
-    void applyStyle() {
-        const QColor color =
-            ThemeManager::instance().color(QString::fromLatin1(token_));
-        QColor border = color;
-        border.setAlpha(95);
-        QColor fill = color;
-        fill.setAlpha(26);
-        setStyleSheet(
-            QStringLiteral("QLabel { color: %1; background: %2;"
-                           " border: 1px solid %3; border-radius: 9px;"
-                           " padding: 1px 8px; font-size: %4px;"
-                           " font-weight: 600; }")
-                .arg(themeToken(token_), cssColor(fill), cssColor(border),
-                     QString::number(ThemeManager::scaledPx(10.5))));
-    }
-
-    const char *token_;
-};
-
-QLabel *makeChip(const QString &label, const char *token) {
-    auto *chip = new ChipLabel(token);
-    chip->setText(label);
-    return chip;
-}
-
 // 重启对账的预热期：插件应答件轮询每 1.2s 一拍，等它连上满这么久，才算「账已经
 // 建好了」——启动瞬间就把遗留卡判死，会把插件还没来得及重推的活请求一起清掉。
 constexpr qint64 kPluginWarmupMs = 5000;
@@ -1117,9 +1079,11 @@ MainWindow::MainWindow(bool withTray, const QString &pin, bool autoListen,
 
     tabs_ = new QTabWidget;
     tabs_->setDocumentMode(false);
-    tabs_->addTab(buildWorkPage(), QString::fromUtf8("待我处理"));
-    tabs_->addTab(buildLogPage(), QString::fromUtf8("事件流"));
-    tabs_->addTab(buildSystemPage(), QString::fromUtf8("系统"));
+    // 保持原有构建顺序（work/log/system），只调 addTab 展示顺序：避免构建期
+    // refreshHealth/appendEvent 提前触发时 logList_/sysBridge_ 还没创建。
+    QWidget *workPage = buildWorkPage();
+    QWidget *logPage = buildLogPage();
+    QWidget *systemPage = buildSystemPage();
     keymapPage_ = new KeymapPage(store_.get(), this);
     connect(keymapPage_, &KeymapPage::mappingsChanged, this,
             &MainWindow::refreshRemoteCard);
@@ -1157,7 +1121,6 @@ MainWindow::MainWindow(bool withTray, const QString &pin, bool autoListen,
             workWeb_->refresh();
         }
     });
-    tabs_->addTab(keymapPage_, QString::fromUtf8("按键映射"));
     appPage_ = new AppPage(store_.get());
     connect(appPage_, &AppPage::launched, this,
             [this](const QString &name, bool ok, const QString &error) {
@@ -1184,7 +1147,11 @@ MainWindow::MainWindow(bool withTray, const QString &pin, bool autoListen,
         }
     });
     tabs_->addTab(appPage_, QString::fromUtf8("应用"));
+    tabs_->addTab(keymapPage_, QString::fromUtf8("按键映射"));
+    tabs_->addTab(systemPage, QString::fromUtf8("系统"));
+    tabs_->addTab(logPage, QString::fromUtf8("事件流"));
     tabs_->addTab(buildGuidePage(), QString::fromUtf8("使用引导"));
+    tabs_->insertTab(0, workPage, QString::fromUtf8("待我处理"));
     // 整个右半区（页签栏 + 页面）交给一个 WebView2 画，Qt 只留左侧语音面板。
     // 不塞进 QTabWidget：布局那一步把它直接放到 grid 的 1 号位，Qt 页签整块藏起来。
     // 默认就走外壳；留 AGENTRMC_WORKWEB=0 回退老页签（现场排查/运行库缺失时用）。
@@ -1220,13 +1187,9 @@ MainWindow::MainWindow(bool withTray, const QString &pin, bool autoListen,
                     : 0);
         }
     });
-    // 打开先看待办：有人等你确认才是需要你回来处理的事；没有待办时才落到按键映射。
-    const bool hasAttention = workItems_ != nullptr &&
-                              workItems_->attentionCount() > 0;
-    if (workWeb_ == nullptr) {
-        tabs_->setCurrentIndex(hasAttention || keymapPage_ == nullptr
-                                   ? 0
-                                   : tabs_->indexOf(keymapPage_));
+    // 首页固定「待我处理」，与 Web 外壳一致。
+    if (workWeb_ == nullptr && tabs_->count() > 0) {
+        tabs_->setCurrentIndex(0);
     }
     refreshWorkItems();
     if (workWeb_ != nullptr) {
@@ -2124,39 +2087,39 @@ QWidget *MainWindow::buildWorkPage() {
     cl->setContentsMargins(16, 13, 14, 12);
     cl->setSpacing(9);
 
-    // 一行说清「有多少、卡在哪」：总数 + 三个分类胶囊 + Worker 过滤 + 清理。
+    // 一行说清「有多少、按什么看」：显示条数 + 阶段筛选 + Worker 过滤 + 排序。
     auto *head = new QHBoxLayout;
     head->setSpacing(8);
     workCount_ = new QLabel(QString::fromUtf8("没有待办"));
     workCount_->setObjectName("workCount");
     head->addWidget(workCount_);
-
-    chipNeeds_ = makeChip(QString(), "pending");
-    chipReview_ = makeChip(QString(), "ok");
-    chipWorking_ = makeChip(QString(), "info");
-    head->addWidget(chipNeeds_);
-    head->addWidget(chipReview_);
-    head->addWidget(chipWorking_);
     head->addStretch(1);
 
+    workStageFilter_ = new QComboBox;
+    workStageFilter_->addItem(QString::fromUtf8("全部阶段"), QString());
+    workStageFilter_->addItem(QString::fromUtf8("待处理"), QStringLiteral("needs-me"));
+    workStageFilter_->addItem(QString::fromUtf8("待验收"), QStringLiteral("review"));
+    workStageFilter_->addItem(QString::fromUtf8("进行中"), QStringLiteral("working"));
+    workStageFilter_->setToolTip(QString::fromUtf8("按阶段筛选待办"));
+    connect(workStageFilter_, &QComboBox::currentIndexChanged, this,
+            [this](int) { refreshWorkItems(); });
+    head->addWidget(workStageFilter_);
+
     workFilter_ = new QComboBox;
-    workFilter_->setMinimumWidth(132);
+    workFilter_->setMinimumWidth(120);
     workFilter_->setToolTip(QString::fromUtf8("只看某个 Agent 的待办"));
     connect(workFilter_, &QComboBox::currentIndexChanged, this,
             [this](int) { refreshWorkItems(); });
     head->addWidget(workFilter_);
 
-    auto *clear = new QPushButton(QString::fromUtf8("清空已完成"));
-    clear->setObjectName("ghostText");
-    clear->setCursor(Qt::PointingHandCursor);
-    clear->setToolTip(QString::fromUtf8("把已经处理完的记录从列表里删掉"));
-    connect(clear, &QPushButton::clicked, this, [this] {
-        if (workItems_ != nullptr) {
-            workItems_->clearFinished();
-        }
-        refreshWorkItems();
-    });
-    head->addWidget(clear);
+    workSort_ = new QComboBox;
+    workSort_->addItem(QString::fromUtf8("优先级"), QStringLiteral("priority"));
+    workSort_->addItem(QString::fromUtf8("最近活跃"), QStringLiteral("updated"));
+    workSort_->addItem(QString::fromUtf8("等待最久"), QStringLiteral("waiting"));
+    workSort_->setToolTip(QString::fromUtf8("待办排序方式"));
+    connect(workSort_, &QComboBox::currentIndexChanged, this,
+            [this](int) { refreshWorkItems(); });
+    head->addWidget(workSort_);
     cl->addLayout(head);
 
     // 系统健康压成一行：桥接 / Worker / 最近事件，异常才变色。
@@ -2218,6 +2181,19 @@ QWidget *MainWindow::buildWorkPage() {
     emptyHint->setWordWrap(true);
     emptyLay->addWidget(emptyHint);
     auto *emptyRow = new QHBoxLayout;
+    workReset_ = new QPushButton(QString::fromUtf8("查看全部待办"));
+    workReset_->setObjectName("ghostSmall");
+    workReset_->setCursor(Qt::PointingHandCursor);
+    workReset_->setVisible(false);
+    connect(workReset_, &QPushButton::clicked, this, [this] {
+        if (workStageFilter_ != nullptr) {
+            workStageFilter_->setCurrentIndex(0);
+        }
+        if (workFilter_ != nullptr) {
+            workFilter_->setCurrentIndex(0);
+        }
+        refreshWorkItems();
+    });
     auto *emptyBtn = new QPushButton(QString::fromUtf8("看怎么接入 Agent"));
     emptyBtn->setObjectName("ghostSmall");
     emptyBtn->setCursor(Qt::PointingHandCursor);
@@ -2232,6 +2208,7 @@ QWidget *MainWindow::buildWorkPage() {
         }
     });
     emptyRow->addStretch(1);
+    emptyRow->addWidget(workReset_);
     emptyRow->addWidget(emptyBtn);
     emptyRow->addStretch(1);
     emptyLay->addLayout(emptyRow);
@@ -2319,7 +2296,83 @@ void MainWindow::refreshWorkItems() {
         workFilter_->setCurrentIndex(index >= 0 ? index : 0);
     }
 
-    const QVector<WorkItem> items = workItems_->displayOrder();
+    const QString filterStage =
+        workStageFilter_ != nullptr
+            ? workStageFilter_->currentData().toString()
+            : QString();
+    const QString sortMode =
+        workSort_ != nullptr ? workSort_->currentData().toString()
+                             : QStringLiteral("priority");
+
+    const auto matchesFilter = [&filterExe](const WorkItem &item) {
+        if (filterExe.isEmpty()) {
+            return true;
+        }
+        return item.agentExe.compare(filterExe, Qt::CaseInsensitive) == 0 ||
+               item.title.compare(AgentWindow::displayName(filterExe),
+                                  Qt::CaseInsensitive) == 0;
+    };
+    const auto stageRank = [](const QString &stage) {
+        if (stage == QStringLiteral("needs-me")) return 0;
+        if (stage == QStringLiteral("review")) return 1;
+        if (stage == QStringLiteral("working")) return 2;
+        return 3;
+    };
+    const auto attTime = [](const WorkItem &it) {
+        return it.attentionSince.isValid() ? it.attentionSince : it.updatedAt;
+    };
+    QVector<WorkItem> items;
+    for (const WorkItem &item : workItems_->items()) {
+        if (!item.done && matchesFilter(item)) {
+            items.append(item);
+        }
+    }
+    std::stable_sort(items.begin(), items.end(),
+                     [&](const WorkItem &a, const WorkItem &b) {
+        const int ra = stageRank(a.stage), rb = stageRank(b.stage);
+        if (sortMode == QStringLiteral("updated")) {
+            if (a.updatedAt != b.updatedAt) return a.updatedAt > b.updatedAt;
+            return ra < rb;
+        }
+        if (sortMode == QStringLiteral("waiting")) {
+            const int ga = ra <= 1 ? 0 : 1, gb = rb <= 1 ? 0 : 1;
+            if (ga != gb) return ga < gb;
+            if (ga == 0 && attTime(a) != attTime(b)) {
+                return attTime(a) < attTime(b);
+            }
+            return a.updatedAt > b.updatedAt;
+        }
+        if (ra != rb) return ra < rb;
+        if (ra <= 1 && attTime(a) != attTime(b)) {
+            return attTime(a) < attTime(b);
+        }
+        return a.updatedAt > b.updatedAt;
+    });
+
+    int needs = 0, review = 0, working = 0;
+    for (const WorkItem &item : items) {
+        if (item.stage == QStringLiteral("needs-me")) ++needs;
+        else if (item.stage == QStringLiteral("review")) ++review;
+        else if (item.stage == QStringLiteral("working")) ++working;
+    }
+    // 阶段下拉同步各档数量（保留当前选中项，不触发重入）。
+    if (workStageFilter_ != nullptr) {
+        const QSignalBlocker stageBlock(workStageFilter_);
+        const int cur = workStageFilter_->currentIndex();
+        workStageFilter_->setItemText(
+            0, QString::fromUtf8("全部 (%1)").arg(items.size()));
+        workStageFilter_->setItemText(1, QString::fromUtf8("待处理 (%1)").arg(needs));
+        workStageFilter_->setItemText(2, QString::fromUtf8("待验收 (%1)").arg(review));
+        workStageFilter_->setItemText(3, QString::fromUtf8("进行中 (%1)").arg(working));
+        workStageFilter_->setCurrentIndex(cur >= 0 ? cur : 0);
+    }
+
+    QVector<WorkItem> shown;
+    for (const WorkItem &item : items) {
+        if (filterStage.isEmpty() || item.stage == filterStage) {
+            shown.append(item);
+        }
+    }
 
     // 「在哪儿」：项目目录名 > 会话标题 > 会话 <短 id>；都没有就直说是未关联
     // 会话，不拿宿主名冒充身份（同宿主并行两个会话时那是唯一的区分）。
@@ -2355,14 +2408,6 @@ void MainWindow::refreshWorkItems() {
         }
         return QString::fromUtf8("会话 %1").arg(item.sessionId.left(8));
     };
-    const auto matchesFilter = [&filterExe](const WorkItem &item) {
-        if (filterExe.isEmpty()) {
-            return true;
-        }
-        return item.agentExe.compare(filterExe, Qt::CaseInsensitive) == 0 ||
-               item.title.compare(AgentWindow::displayName(filterExe),
-                                  Qt::CaseInsensitive) == 0;
-    };
     const auto agentFor = [](const WorkItem &item) {
         return item.title.isEmpty() ? AgentWindow::displayName(item.agentExe)
                                     : item.title;
@@ -2370,36 +2415,22 @@ void MainWindow::refreshWorkItems() {
     // 同宿主同项目并行两个会话时，两行都只写「Agentrmc」等于没写：
     // 先数一遍重名，重名的行才补会话标题（没标题才退短 id）。
     QHash<QString, int> whereHits;
-    for (const WorkItem &item : items) {
-        if (item.done || !matchesFilter(item)) {
-            continue;
-        }
+    for (const WorkItem &item : shown) {
         ++whereHits[agentFor(item) + QLatin1Char('|') + whereFor(item)];
     }
 
-    int needs = 0;
-    int review = 0;
-    int working = 0;
     int open = 0;
     const QDateTime now = QDateTime::currentDateTimeUtc();
-    for (const WorkItem &item : items) {
-        if (item.done) {
-            continue;
-        }
-        if (!matchesFilter(item)) {
-            continue;
-        }
+    for (const WorkItem &item : shown) {
         ++open;
         QString stage = QString::fromUtf8("待办");
         QColor color = ThemeManager::instance().color(QStringLiteral("muted"));
         if (item.stage == QStringLiteral("needs-me")) {
             stage = QString::fromUtf8("等你处理");
             color = ThemeManager::instance().color(QStringLiteral("pending"));
-            ++needs;
         } else if (item.stage == QStringLiteral("review")) {
             stage = QString::fromUtf8("待验收");
             color = ThemeManager::instance().color(QStringLiteral("ok"));
-            ++review;
         } else if (item.stage == QStringLiteral("working")) {
             if (item.staleWorking(now)) {
                 // 半小时没有任何事件：不能说它还在跑，也不能说它做完了。
@@ -2418,7 +2449,6 @@ void MainWindow::refreshWorkItems() {
                 stage = QString::fromUtf8("进行中");
                 color = ThemeManager::instance().color(QStringLiteral("info"));
             }
-            ++working;
         }
 
         const QString agent = agentFor(item);
@@ -2501,39 +2531,33 @@ void MainWindow::refreshWorkItems() {
         }
     }
 
+    const bool stageFiltered = !filterStage.isEmpty();
+    const bool filtered = !filterExe.isEmpty() || stageFiltered;
+    if (workReset_ != nullptr) {
+        workReset_->setVisible(filtered && open == 0);
+    }
     if (open == 0) {
         workList_->hide();
         if (workEmptyBox_ != nullptr) {
             workEmptyBox_->show();
         }
-        const bool filtered = !filterExe.isEmpty();
         workEmpty_->setText(
-            filtered ? QString::fromUtf8("这个 Worker 没有待办")
+            filtered ? QString::fromUtf8("当前筛选下没有待办")
                      : QString::fromUtf8("没有需要你处理的事"));
         workCount_->setText(
-            filtered ? QString::fromUtf8("这个 Worker 没有待办")
+            filtered ? QString::fromUtf8("0 / %1 件待办").arg(items.size())
                      : QString::fromUtf8("没有待办"));
     } else {
         if (workEmptyBox_ != nullptr) {
             workEmptyBox_->hide();
         }
         workList_->show();
-        workCount_->setText(QString::fromUtf8("%1 件待办").arg(open));
+        workCount_->setText(
+            filtered ? QString::fromUtf8("%1 / %2 件待办")
+                           .arg(open)
+                           .arg(items.size())
+                     : QString::fromUtf8("%1 件待办").arg(open));
     }
-
-    // 分类胶囊只显示非 0 的那几类，0 值不占版面。
-    const auto setChip = [](QLabel *chip, int count, const char *format) {
-        if (chip == nullptr) {
-            return;
-        }
-        chip->setVisible(count > 0);
-        if (count > 0) {
-            chip->setText(QString::fromUtf8(format).arg(count));
-        }
-    };
-    setChip(chipNeeds_, needs, "等你 %1");
-    setChip(chipReview_, review, "待验收 %1");
-    setChip(chipWorking_, working, "进行中 %1");
 
     if (tabs_ != nullptr && tabs_->count() > 0) {
         const int attention = workItems_->attentionCount();
@@ -4278,6 +4302,11 @@ void MainWindow::ensureLanServer() {
             cmd == QStringLiteral("appSources")) {
             return handleAppAction(action);
         }
+        // 派发页移除/恢复 Agent：纯数据操作（不弹 Qt 对话框），结果直接回手机。
+        if (cmd == QStringLiteral("agentHide") ||
+            cmd == QStringLiteral("agentRestore")) {
+            return dispatchAgentVisibility(action);
+        }
         // 任意会话派发：不像待办派发那样有 work id，成功/拒绝要立刻回给手机。
         if (cmd == QStringLiteral("dispatchSession")) {
             const QString why = dispatchToSession(
@@ -4891,8 +4920,19 @@ QString MainWindow::lanSessionsJson() {
     for (const QJsonValue &v : supportedArray) {
         supported.append(v.toString());
     }
+    // 手动移除的 Agent（多为已卸载宿主：会话记录还在，目录不该一直列着）。
+    // 只藏目录展示，不动会话文件；「恢复已移除」随时找回。
+    const QJsonArray hiddenArray =
+        store_->uiArray(QStringLiteral("hidden_dispatch_agents"));
+    QStringList hiddenAgents;
+    for (const QJsonValue &v : hiddenArray) {
+        hiddenAgents.append(v.toString());
+    }
     QVector<QPair<QDateTime, QJsonObject>> orderedAgents;
     for (const QString &exe : AgentWindow::knownExes()) {
+        if (hiddenAgents.contains(exe)) {
+            continue;
+        }
         // 不再只取最近 12 条：那个上限会整组吞掉较老的项目。200 条覆盖
         // 本机所有常规宿主会话；目录页只按选中 Agent 渲染，不会一次铺满。
         const QVector<SessionTranscript::SessionInfo> sessions =
@@ -4976,13 +5016,69 @@ QString MainWindow::lanSessionsJson() {
     for (const auto &entry : orderedAgents) {
         agents.append(entry.second);
     }
+    // 已移除清单随目录下发：双端据此画「恢复已移除」入口（全移除后也要能找回）。
+    QJsonArray hiddenRows;
+    for (const QString &exe : hiddenAgents) {
+        hiddenRows.append(QJsonObject{
+            {QStringLiteral("exe"), exe},
+            {QStringLiteral("name"), AgentWindow::displayName(exe)},
+        });
+    }
     const QJsonObject root{
         {QStringLiteral("agents"), agents},
+        {QStringLiteral("hidden_agents"), hiddenRows},
         {QStringLiteral("generated_at"),
          QDateTime::currentDateTimeUtc().toString(Qt::ISODate)},
     };
     return QString::fromUtf8(
         QJsonDocument(root).toJson(QJsonDocument::Compact));
+}
+
+// 派发页移除/恢复 Agent（用户 2026-12-29：已卸载的宿主还占着派发列表）。
+// 双端共用 ui.hidden_dispatch_agents；只藏目录展示，不删会话记录。
+QJsonObject MainWindow::dispatchAgentVisibility(const QJsonObject &action) {
+    const QString cmd = action.value(QStringLiteral("cmd")).toString();
+    const bool restore = cmd == QStringLiteral("agentRestore");
+    const QString exe = action.value(QStringLiteral("exe")).toString();
+    const QJsonArray current =
+        store_->uiArray(QStringLiteral("hidden_dispatch_agents"));
+    QJsonArray kept;
+    QString touchedName;
+    if (restore) {
+        for (const QJsonValue &v : current) {
+            if (!exe.isEmpty() && v.toString() != exe) {
+                kept.append(v);
+            }
+        }
+    } else {
+        if (exe.isEmpty() || !AgentWindow::knownExes().contains(exe)) {
+            return QJsonObject{
+                {QStringLiteral("ok"), false},
+                {QStringLiteral("code"), 404},
+                {QStringLiteral("cmd"), cmd},
+                {QStringLiteral("error"), QString::fromUtf8("未知的 Agent")},
+            };
+        }
+        for (const QJsonValue &v : current) {
+            if (v.toString() != exe) {
+                kept.append(v);
+            }
+        }
+        kept.append(exe);
+        touchedName = AgentWindow::displayName(exe);
+    }
+    store_->setUiArray(QStringLiteral("hidden_dispatch_agents"), kept);
+    // 桌面外壳立即收新目录；手机走 /m/action 应答后自己 loadSessions 刷新。
+    if (workWeb_ != nullptr) {
+        workWeb_->pushSessions(
+            QJsonDocument::fromJson(lanSessionsJson().toUtf8()).object());
+    }
+    return QJsonObject{
+        {QStringLiteral("ok"), true},
+        {QStringLiteral("code"), 200},
+        {QStringLiteral("cmd"), cmd},
+        {QStringLiteral("name"), touchedName},
+    };
 }
 
 QString MainWindow::lanSessionTranscript(const QString &agentExe,
@@ -6020,6 +6116,16 @@ void MainWindow::handleWebAction(const QJsonObject &action) {
         if (workWeb_ != nullptr) {
             workWeb_->pushSessions(
                 QJsonDocument::fromJson(lanSessionsJson().toUtf8()).object());
+        }
+        return;
+    }
+    // 派发页移除/恢复 Agent（桌面外壳）：目录已在 dispatchAgentVisibility 里
+    // 推新，这里只把结果回给页面报提示（__setAppResult 通道）。
+    if (cmd == QStringLiteral("agentHide") ||
+        cmd == QStringLiteral("agentRestore")) {
+        const QJsonObject out = dispatchAgentVisibility(action);
+        if (workWeb_ != nullptr) {
+            workWeb_->pushAppResult(out);
         }
         return;
     }

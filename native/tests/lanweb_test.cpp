@@ -398,8 +398,19 @@ int main(int argc, char **argv) {
               resp);
         // 手机第三个页签是应用页：图标 + 应用名。标题/说明/状态文案/底部
         // 汇总与开关都只在电脑端有意义，手机端一概不画（用户 2026-11-25 定）。
-        check(resp.contains("data-tab=\"2\">应用</button>"),
+        check(resp.contains("data-tab=\"2\"") && resp.contains(">应用</span>"),
               "GET /m/ third tab is apps", resp);
+        // 底部导航按钮化：图标 + 文字 + 独立按钮块，带 aria-current 当前页语义。
+        check(resp.contains("<nav id=\"tabbar\""), "GET /m/ tabbar is nav landmark", resp);
+        check(resp.contains("class=\"tlab\""), "GET /m/ tabbar label span", resp);
+        check(resp.contains("id=\"tabCount\""), "GET /m/ tabbar attention badge", resp);
+        check(resp.contains("aria-current=\"page\""), "GET /m/ tabbar aria-current", resp);
+        // 待我处理筛选/排序控件与「查看全部」复位入口。
+        check(resp.contains("id=\"stageRow\""), "GET /m/ stage filter row", resp);
+        check(resp.contains("id=\"workSort\""), "GET /m/ work sort select", resp);
+        check(resp.contains("id=\"emptyReset\""), "GET /m/ empty reset button", resp);
+        check(resp.contains("function renderStageBar"),
+              "GET /m/ stage bar renderer", resp);
         check(resp.contains("id=\"papps\""), "GET /m/ apps page container", resp);
         check(resp.contains("id=\"appsBody\""), "GET /m/ apps body", resp);
         check(resp.contains("function renderApps"), "GET /m/ apps renderer",
@@ -462,6 +473,13 @@ int main(int argc, char **argv) {
         check(resp.contains("cmd:'appRemove'"), "GET /m/ apps remove wiring", resp);
         check(resp.contains("cmd:'appHide'"), "GET /m/ apps hide wiring", resp);
         check(resp.contains("cmd:'appRestore'"), "GET /m/ apps restore wiring", resp);
+        // 派发页移除/恢复已卸载 Agent：长按/右键 + 「恢复已移除」入口。
+        check(resp.contains("cmd:'agentHide'"), "GET /m/ dispatch agent hide wiring",
+              resp);
+        check(resp.contains("cmd:'agentRestore'"),
+              "GET /m/ dispatch agent restore wiring", resp);
+        check(resp.contains("function agentRestoreChip"),
+              "GET /m/ dispatch restore chip helper", resp);
         check(resp.contains("cmd:'appRescan'"), "GET /m/ apps rescan wiring", resp);
         check(resp.contains("cmd:'appSources'"), "GET /m/ apps source wiring", resp);
         check(!resp.contains("appPickFile"), "GET /m/ apps no native file picker", resp);
@@ -1871,6 +1889,34 @@ int main(int argc, char **argv) {
                 [&](const QByteArray &resp) {
                     check(resp.startsWith("HTTP/1.1 403"), "appPickFile 403", resp);
                     check(actionCalls == 10, "appPickFile blocked not executed");
+                },
+                next);
+    });
+    // 17b. 派发页移除/恢复 Agent（已卸载宿主还占着目录）：纯改 ui 配置，
+    // 不删会话、不弹 Qt 对话框，在白名单内；exe 参数原样透传给处理器。
+    seq.add([&](std::function<void()> next) {
+        request(app, port,
+                post("/m/action", R"({"cmd":"agentHide","exe":"Qoder.exe"})",
+                     csrf() + cookieHeader(token)),
+                [&](const QByteArray &resp) {
+                    check(resp.startsWith("HTTP/1.1 200"), "agentHide 200", resp);
+                    check(lastCmd == QStringLiteral("agentHide"), "agentHide handler");
+                    check(lastAction.value(QStringLiteral("exe")).toString() ==
+                              QStringLiteral("Qoder.exe"),
+                          "agentHide exe passthrough");
+                    check(actionCalls == 11, "agentHide call count");
+                },
+                next);
+    });
+    seq.add([&](std::function<void()> next) {
+        request(app, port,
+                post("/m/action", R"({"cmd":"agentRestore"})",
+                     csrf() + cookieHeader(token)),
+                [&](const QByteArray &resp) {
+                    check(resp.startsWith("HTTP/1.1 200"), "agentRestore 200", resp);
+                    check(lastCmd == QStringLiteral("agentRestore"),
+                          "agentRestore handler");
+                    check(actionCalls == 12, "agentRestore call count");
                 },
                 next);
     });

@@ -144,6 +144,10 @@ private:
     // 手机「派发」页：按 Agent 枚举最近会话（项目/标题/更新时间 + 对应活卡），
     // 以及按 agent+session 直读聊天记录（不要求该会话有活卡）。
     QString lanSessionsJson();
+    // 派发页手动移除/恢复 Agent（ui.hidden_dispatch_agents，存 exe 名）。
+    // 已卸载的宿主会话记录还在、目录会一直列着——移除只藏目录展示，
+    // 不动会话文件；agentRestore（可带 exe，缺省全量）找回。双端共用。
+    QJsonObject dispatchAgentVisibility(const QJsonObject &action);
     QString lanSessionTranscript(const QString &agentExe,
                                  const QString &sessionId, int offset = 0,
                                  int limit = 50);
@@ -428,13 +432,13 @@ private:
     QWidget *leftBody_ = nullptr;
     QListWidget *workList_ = nullptr;
     QLabel *workCount_ = nullptr;
-    QLabel *chipNeeds_ = nullptr;
-    QLabel *chipReview_ = nullptr;
-    QLabel *chipWorking_ = nullptr;
     QWidget *workEmptyBox_ = nullptr;
     QLabel *workEmpty_ = nullptr;
     QLabel *workHint_ = nullptr;
     QComboBox *workFilter_ = nullptr;
+    QComboBox *workStageFilter_ = nullptr;
+    QComboBox *workSort_ = nullptr;
+    QPushButton *workReset_ = nullptr;
     QLabel *workHealth_ = nullptr;
     QPushButton *workRaise_ = nullptr;
     QPushButton *workDone_ = nullptr;

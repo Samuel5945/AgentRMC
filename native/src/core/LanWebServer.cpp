@@ -551,8 +551,12 @@ bool LanWebServer::isAllowedAction(const QString &cmd) {
     // 重新扫描/挑来源目录都走 handleAppAction 的纯数据接口，不弹 Qt 对话框，
     // 可以进；appVoice / appSystem 两个开关是电脑端应用页的东西，手机端不画
     // （用户 2026-11-25 定）仍不进；appPickFile 会在 PC 弹系统选文件框，绝不进。
+    // agentHide / agentRestore：派发页移除/恢复已卸载 Agent，纯改 ui 配置，
+    // 不删会话、不弹对话框，可以进。
     return cmd == QStringLiteral("ack") || cmd == QStringLiteral("dispatch") ||
            cmd == QStringLiteral("dispatchSession") ||
+           cmd == QStringLiteral("agentHide") ||
+           cmd == QStringLiteral("agentRestore") ||
            cmd == QStringLiteral("hostTask") ||
            cmd == QStringLiteral("control") ||
            cmd == QStringLiteral("switchModel") ||
@@ -1955,7 +1959,8 @@ QString LanWebServer::mobileHtml() const {
     配合 applyTheme 设置的 color-scheme，深色主题下不会白底浅字。 */
  select{font-size:13px;color:var(--text);background:var(--w8);
    border:1px solid var(--w14);border-radius:10px;padding:0 10px;
-   min-height:44px;box-sizing:border-box}
+   min-height:44px;box-sizing:border-box;outline:none}
+ select:focus{outline:none;border-color:var(--a64);background:var(--w10)}
  select option, select optgroup{background-color:var(--panel,var(--surface));
    color:var(--text)}
  select option:checked, select option:hover{
@@ -1985,39 +1990,53 @@ QString LanWebServer::mobileHtml() const {
  #pairTech{font-size:11px;color:var(--muted2);word-break:break-all;line-height:1.45}
  /* 应用骨架 */
  #app{flex:1;display:flex;flex-direction:column;min-height:0}
- #top{flex:0 0 auto;display:flex;align-items:center;gap:8px;padding:10px 14px;
-   padding-top:calc(10px + env(safe-area-inset-top))}
- .logo{width:26px;height:26px;border-radius:7px;background:var(--accent);
-   color:var(--on-accent);font-weight:700;font-size:14px;display:flex;
-   align-items:center;justify-content:center;flex:0 0 26px}
- .brand{font-size:16px;font-weight:700}
+ #top{flex:0 0 auto;display:flex;align-items:center;gap:7px;padding:8px 14px 4px;
+   padding-top:calc(8px + env(safe-area-inset-top))}
+ .logo{width:24px;height:24px;border-radius:7px;background:var(--accent);
+   color:var(--on-accent);font-weight:700;font-size:13px;display:flex;
+   align-items:center;justify-content:center;flex:0 0 24px}
+ .brand{font-size:15px;font-weight:700}
  .dot{width:8px;height:8px;border-radius:4px;background:var(--faint);flex:0 0 8px}
  .dot.on{background:var(--ok)}
  .dot.bad{background:var(--danger)}
  .spacer{margin-left:auto}
- .pill{font-size:12px;color:var(--muted);border:1px solid var(--w14);
-   background:var(--w6);border-radius:12px;padding:3px 10px}
- .pill.on{color:var(--ok);font-weight:600}
+ .pill{font-size:11px;color:var(--muted);border:1px solid var(--w14);
+   background:var(--w6);border-radius:999px;padding:3px 10px}
+ .pill.on{color:var(--ok);font-weight:600;border-color:transparent;
+   background:var(--w6);background:color-mix(in srgb,var(--ok) 12%,transparent)}
  #offline{flex:0 0 auto;margin:0 14px 6px;padding:8px 12px;border-radius:10px;
    font-size:13px;color:var(--pending);background:var(--w6);border:1px solid var(--w14)}
  #pages{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
  .page{flex:1;min-height:0;display:flex;flex-direction:column}
  .scroll{flex:1;min-height:0;overflow-y:auto;scrollbar-width:none;
-   padding:4px 14px 14px;-webkit-overflow-scrolling:touch}
+   padding:6px 14px 18px;-webkit-overflow-scrolling:touch}
  .scroll::-webkit-scrollbar{width:0;height:0}
-/* 待办卡分两层：.hint 是手势底下露出来的动作提示，.face 才是卡面。
-   pan-y 把纵向滚动留给列表、横向留给手势；多选切换只改 class，不重建卡片。 */
-.card{position:relative;margin-bottom:10px;border-radius:14px;overflow:hidden;
+/* 待办列表参考 QQ 消息列表：纯白/实色底 + 左侧方圆形头像 + 右侧两行文字，
+   不做边框卡片盒；行间只靠留白分隔，按压/选中才浮出圆角底色。
+   分两层：.hint 是手势底下露出来的动作提示，.face 是行面。 */
+body.worktab #top,body.worktab #pwork,body.worktab #tabbar{background:var(--surface)}
+/* 美术主题 card.bg 是半透明：行面自身留半透明质感，页头/列表区不再叠一层，避免插画被压黑或出现条纹。 */
+body.art.worktab #top,body.art.worktab #pwork,body.art.worktab #tabbar{background:transparent}
+body.art .bar{border-color:transparent}
+#pwork #list.scroll{padding:4px 6px 14px}
+.card{position:relative;margin-bottom:2px;border-radius:13px;overflow:hidden;
   background:transparent;touch-action:pan-y;-webkit-user-select:none;user-select:none;
   -webkit-touch-callout:none;isolation:isolate}
-.face{position:relative;padding:13px 12px 13px 18px;
-  border-radius:14px;border:1px solid var(--w18);
-  background:linear-gradient(180deg,var(--surface),var(--surface2));
-  box-shadow:0 1px 2px var(--w6);
+.face{position:relative;display:flex;align-items:flex-start;gap:12px;
+  padding:10px;border-radius:13px;border:0;
+  background:var(--surface);box-shadow:none;
   transition:transform .24s cubic-bezier(.2,.8,.2,1),opacity .18s ease,
-    border-color .16s,background .16s,padding-left .2s ease,box-shadow .16s;
+    background .14s ease,padding-left .2s ease;
   will-change:transform}
-.bar{position:absolute;left:8px;top:14px;width:4px;height:34px;border-radius:2px;
+.face:active{background:var(--w8)}
+.ava{position:relative;flex:0 0 50px;width:50px;height:50px;border-radius:13px;
+  display:flex;align-items:center;justify-content:center;color:#fff;
+  font-weight:700;line-height:1;letter-spacing:.2px;flex-shrink:0;
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.10)}
+.cbody{flex:1 1 auto;min-width:0;padding-top:2px}
+/* .bar 复用为头像右下角阶段状态点（QQ/微信在线圆点），环色与行面一致。 */
+.bar{position:absolute;right:-2px;bottom:-2px;width:13px;height:13px;
+  border-radius:50%;border:2.5px solid var(--surface);box-sizing:border-box;
   transition:opacity .16s ease}
 /* 滑动提示：右滑露左边「启动 Agent」，左滑露右边「标为已处理」。
    底色用 ::before 上色再压不透明度，换主题不用改这里。 */
@@ -2038,18 +2057,23 @@ QString LanWebServer::mobileHtml() const {
 .hint.r .ic{background:var(--danger);color:#fff}
 .hint.armed{font-weight:700}
 .hint.armed .ic{transform:scale(1.12)}
- .l1{display:flex;align-items:center;gap:7px;min-width:0}
- .name{font-weight:700;font-size:15px;overflow:hidden;text-overflow:ellipsis;
-   white-space:nowrap;flex:1 1 auto;min-width:0}
- .stage{font-size:11px;flex:0 0 auto;line-height:1.4;padding:2px 7px;
-   border-radius:10px;background:var(--w6);white-space:nowrap}
- .time{margin-left:auto;font-size:11.5px;color:var(--ghost);flex:0 0 auto;
-   white-space:nowrap}
- .where{font-size:12px;color:var(--muted2);margin-top:3px;overflow:hidden;
-   text-overflow:ellipsis;white-space:nowrap}
- .msg{font-size:14px;color:var(--text-soft);margin-top:7px;line-height:1.55;
-   word-break:break-word;display:-webkit-box;-webkit-line-clamp:3;
-   -webkit-box-orient:vertical;overflow:hidden}
+ .l1{display:flex;align-items:center;gap:6px;min-width:0}
+ .name{font-weight:600;font-size:16px;line-height:1.35;color:var(--text);
+   overflow:hidden;text-overflow:ellipsis;
+   white-space:nowrap;flex:0 1 auto;min-width:0}
+ .stage{font-size:10px;font-weight:600;flex:0 0 auto;line-height:1.4;padding:1px 6px;
+   border-radius:5px;background:var(--w6);white-space:nowrap;
+   background:color-mix(in srgb,currentColor 11%,transparent)}
+ .time{margin-left:auto;font-size:12px;color:var(--faint);flex:0 0 auto;
+   white-space:nowrap;font-variant-numeric:tabular-nums;padding-left:4px}
+ /* 第二行像 QQ「来源：摘要…」单行收起：来源（项目）在前，消息纯文本摘要紧跟。 */
+ .sub{display:flex;align-items:baseline;margin-top:6px;min-width:0;
+   overflow:hidden;white-space:nowrap;font-size:13px;line-height:1.45}
+ .where{font-size:13px;line-height:1.45;color:var(--muted2);flex:0 0 auto;max-width:46%;
+   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .wsep{flex:0 0 auto;color:var(--faint);font-size:12px;padding:0 2px}
+ .msg{font-size:13px;line-height:1.45;color:var(--muted);flex:1 1 0;min-width:0;display:block;
+   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
  .notice{font-size:13px;color:var(--text-dim);margin-top:8px;padding:8px 10px;
    border-radius:8px;background:var(--w6);border:1px solid var(--w14);
    line-height:1.5;word-break:break-word}
@@ -2064,29 +2088,24 @@ QString LanWebServer::mobileHtml() const {
    border:1px solid var(--w18);background:var(--w6);color:var(--text-dim)}
  .hbtn.on{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
  .hbtn:disabled{opacity:.45}
- /* 多选是低频操作：从顶栏移入手势提示行，保留 44px 命中区但只显示弱化文字。 */
- #multiSw{flex:0 0 auto;min-height:44px;min-width:42px;padding:0 4px;
-   border:0;background:transparent;color:var(--muted2);font-size:12px;
+ /* 多选是低频操作：从顶栏移入手势提示行；负上下外边距让提示行视觉收紧，
+    按钮本身仍保 44px 触控高度。 */
+ #multiSw{flex:0 0 auto;min-height:44px;min-width:42px;margin:-7px 0;padding:0 8px;
+   border:0;background:transparent;color:var(--accent);font-size:12px;
    font-weight:600;border-radius:8px}
- #multiSw.on{color:var(--accent);font-weight:700}
+ #multiSw.on{font-weight:700}
  #multiSw:active{background:var(--w6)}
  #multiSw:disabled{opacity:.4}
- #workHint{flex:0 0 auto;margin:0 8px 2px 14px;font-size:11.5px;line-height:1.5;
-   color:var(--muted2);display:flex;align-items:center;gap:4px;min-height:44px}
- #workHintText{flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:6px;
+ #workHint{flex:0 0 auto;margin:0 10px 0 16px;font-size:11px;line-height:1.4;
+   color:var(--muted2);display:flex;align-items:center;gap:4px;min-height:30px}
+ #workHintText{flex:1 1 auto;min-width:0;display:block;
    overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
- #workHintText::before{content:'';width:4px;height:4px;border-radius:50%;
-   background:var(--accent);opacity:.7;flex:0 0 4px}
-/* 多选：卡片原位让出勾选圈，选中描边、淡色底和勾选对齐；不再整表重建。 */
-.card.sel .face{border-color:var(--accent);
-  background:linear-gradient(180deg,var(--a26),var(--a26)),
-    linear-gradient(180deg,var(--surface),var(--surface2));
-  box-shadow:0 0 0 1px var(--a36),0 3px 12px var(--w8)}
-.card.sel .msg{color:var(--text)}
-.card.multi .face{padding-left:48px}
+/* 多选：行原位让出勾选圈，选中整行淡色高亮；不再整表重建。 */
+.card.sel .face{background:var(--a26)}
+.card.multi .face{padding-left:44px}
 .card.multi .bar{opacity:0}
 .card.multi .zrestart{display:none}
-.chk{position:absolute;left:12px;top:13px;width:24px;height:24px;border-radius:50%;
+.chk{position:absolute;left:9px;top:23px;width:24px;height:24px;border-radius:50%;
   border:2px solid var(--w30);background:var(--surface);display:flex;align-items:center;
   justify-content:center;color:var(--on-accent);opacity:0;transform:scale(.55);
   transition:opacity .16s ease,transform .2s cubic-bezier(.2,.9,.3,1.25),
@@ -2122,7 +2141,7 @@ QString LanWebServer::mobileHtml() const {
 /* 底部提示：颜色反转（浅色主题深底白字、深色主题浅底黑字），不用另配一套。
    z-index 要压过图片查看器（见 .imgview）：浮层里点「保存到手机」，文件已被
    删掉时那句话以前被黑底整个盖住，等于没报。 */
-#toast{position:fixed;left:50%;bottom:calc(92px + env(safe-area-inset-bottom));
+#toast{position:fixed;left:50%;bottom:calc(110px + env(safe-area-inset-bottom,0px));
   transform:translate(-50%,10px);opacity:0;pointer-events:none;
   z-index:2147483002;
   max-width:76vw;text-align:center;line-height:1.45;font-size:13px;font-weight:600;
@@ -2133,7 +2152,7 @@ QString LanWebServer::mobileHtml() const {
    上方的一条，一行放完——文件名、百分比/速度/剩余时间、取消，下面一根细进度条。
    层级同样压过图片查看器：从浮层里保存时也看得见自己在下。 */
 #dlHud{position:fixed;left:10px;right:10px;z-index:2147483001;
-  bottom:calc(62px + env(safe-area-inset-bottom));
+  bottom:calc(78px + env(safe-area-inset-bottom,0px));
   padding:7px 8px 9px 14px;border-radius:14px;
   border:1px solid var(--w14);background:var(--panel,var(--surface));
   box-shadow:0 7px 22px var(--w14);
@@ -2141,8 +2160,8 @@ QString LanWebServer::mobileHtml() const {
   transition:opacity .18s ease,transform .18s ease}
 #dlHud.on{opacity:1;transform:none}
 #dlHud[hidden]{display:none !important}
-/* 浮层亮着时提示往上让一位：浮层顶在页签上方 62px、高约 60px，原位会压到文件名。 */
-body.dling #toast{bottom:calc(132px + env(safe-area-inset-bottom))}
+/* 浮层亮着时提示往上让一位：浮层顶在底部按钮栏上方、高约 60px，原位会压到文件名。 */
+body.dling #toast{bottom:calc(150px + env(safe-area-inset-bottom,0px))}
 .dlrow{display:flex;align-items:center;gap:8px;min-width:0}
 .dlname{flex:1 1 auto;min-width:0;display:flex;white-space:nowrap;
   font-size:13px;font-weight:600;color:var(--text)}
@@ -2519,6 +2538,7 @@ body.dling #toast{bottom:calc(132px + env(safe-area-inset-bottom))}
  .chip.on{border-color:var(--a64);background:var(--a26);color:var(--accent);
    font-weight:600}
  .chip.on .n{color:var(--accent)}
+ .chip.ghostchip{border-style:dashed;opacity:.75}
  #sessList{padding:0 14px 14px}
  .projgroup{margin:0}
  .projhead{display:flex;align-items:center;gap:6px;width:100%;min-height:40px;
@@ -2821,15 +2841,54 @@ body.dling #toast{bottom:calc(132px + env(safe-area-inset-bottom))}
    background:var(--w6);color:var(--text-dim);font-family:inherit;font-size:14px}
  .shbtn.primary{background:var(--accent);border-color:transparent;
    color:var(--on-accent);font-weight:700}
- .shbtn:disabled{opacity:.5} /* 底部页签 */
- #tabbar{flex:0 0 auto;display:flex;border-top:1px solid var(--w14);
-   background:linear-gradient(180deg,var(--surface),var(--surface2));
-   padding-bottom:env(safe-area-inset-bottom)}
- .tab{flex:1;min-height:54px;border:0;background:transparent;color:var(--muted);
-   font-size:14px;display:flex;align-items:center;justify-content:center;gap:6px}
- .tab.active{color:var(--accent);font-weight:700}
- .tab .count{font-size:11px;font-weight:700;color:var(--on-accent);
-   background:var(--pending);border-radius:9px;padding:1px 7px;min-width:18px}
+ .shbtn:disabled{opacity:.5}
+ /* 底部主导航：干净底栏，仅选中项亮起实底胶囊（图标+文字），未选中保持轻量。 */
+ #tabbar{flex:0 0 auto;display:flex;align-items:center;gap:6px;
+   border-top:1px solid var(--w14);
+   background:var(--surface);
+   padding:6px 10px calc(6px + env(safe-area-inset-bottom,0px))}
+ #tabbar .tab{flex:1 1 0;min-width:0;min-height:50px;border-radius:12px;
+   border:1px solid transparent;background:transparent;color:var(--text-dim);
+   font-family:inherit;font-size:11px;font-weight:500;padding:4px 6px;
+   display:flex;flex-direction:column;align-items:center;justify-content:center;
+   gap:3px;position:relative}
+ #tabbar .tab svg{width:23px;height:23px;display:block;pointer-events:none}
+ #tabbar .tab .tlab{display:block;line-height:1.2;pointer-events:none}
+ #tabbar .tab.active{color:var(--accent);border-color:transparent;
+   background:transparent;font-weight:600}
+ #tabbar .tab:active{background:var(--w8)}
+ #tabbar .tab.active:active{background:var(--a36)}
+ #tabbar .tab .count{position:absolute;top:4px;left:calc(50% + 5px);
+   font-size:9.5px;font-weight:700;line-height:1;color:#ffffff;
+   background:var(--danger);border-radius:9px;padding:3px 4px;min-width:16px;
+   text-align:center;pointer-events:none;box-shadow:0 0 0 1.5px var(--surface)}
+ /* 待我处理筛选/排序：同一高度（38px）、同一圆角（12px）与同一淡灰底，
+    左右像一套工具条；分段内部按钮 32px + 伪元素扩到 ≥44px 触控面积。 */
+ #workBar{flex:0 0 auto;display:flex;align-items:center;gap:8px;
+   padding:2px 14px 4px}
+ #stageRow{flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:2px;
+   padding:3px;border-radius:12px;background:var(--w8);
+   border:1px solid transparent}
+ .wstage{flex:1 1 0;min-width:0;display:inline-flex;align-items:center;justify-content:center;
+   gap:3px;min-height:32px;padding:0 4px;border-radius:9px;white-space:nowrap;
+   border:1px solid transparent;background:transparent;color:var(--muted);
+   font-family:inherit;font-size:12px;font-weight:600;position:relative}
+ .wstage::after{content:'';position:absolute;inset:-6px -1px}
+ .wstage .wn{font-size:10.5px;color:var(--muted2);opacity:.78;font-variant-numeric:tabular-nums;
+   font-weight:500}
+ .wstage.on{background:var(--surface);border-color:transparent;color:var(--accent);
+   box-shadow:0 1px 3px var(--w8)}
+ .wstage.on .wn{color:var(--accent);opacity:1}
+ #workSort{flex:0 0 auto;width:84px;height:38px;min-height:38px;font-size:12px;
+   font-weight:600;color:var(--text-dim);padding:0 20px 0 10px;border-radius:12px;
+   border:1px solid transparent;background-color:var(--w8);
+   appearance:none;-webkit-appearance:none;-moz-appearance:none;outline:none;
+   background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238a94a3' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+   background-repeat:no-repeat;background-position:right 6px center;
+   background-size:11px 11px}
+ #workSort:focus{outline:none;border-color:var(--a64);background-color:var(--w8)}
+ #emptyReset{margin:4px auto 0;display:block;min-width:140px}
+ #emptyReset[hidden]{display:none !important}
 </style></head><body>
 <div id="pair" hidden>
  <div class="pbox">
@@ -2853,6 +2912,14 @@ body.dling #toast{bottom:calc(132px + env(safe-area-inset-bottom))}
  <div id="offline" hidden>连接不上电脑，正在重试…</div>
  <div id="pages">
   <div id="pwork" class="page">
+   <div id="workBar">
+    <div id="stageRow" role="group" aria-label="按阶段筛选"></div>
+    <select id="workSort" aria-label="待办排序方式" title="待办排序方式">
+     <option value="priority">优先级</option>
+     <option value="updated">最近活跃</option>
+     <option value="waiting">等待最久</option>
+    </select>
+   </div>
    <div id="workHint">
     <span id="workHintText">左滑标为已处理 · 右滑回 Agent · 长按多选</span>
     <button id="multiSw" aria-pressed="false">多选</button>
@@ -2867,6 +2934,7 @@ body.dling #toast{bottom:calc(132px + env(safe-area-inset-bottom))}
    <div id="empty" class="empty" hidden>
     <h3>没有需要你处理的事</h3>
     <p>Agent 等你确认、或任务做完时，这里会自动出现一条。<br>喊你靠电脑桌宠的语音；这一页开着时自动刷新。</p>
+    <button class="btn" type="button" id="emptyReset" hidden>查看全部待办</button>
    </div>
   </div>
   <div id="pdispatch" class="page" hidden>
@@ -3004,11 +3072,11 @@ body.dling #toast{bottom:calc(132px + env(safe-area-inset-bottom))}
    </div>
   </div>
  </div>
- <div id="tabbar">
-  <button class="tab active" data-tab="0">待我处理<span class="count" id="tabCount" hidden></span></button>
-  <button class="tab" data-tab="1">派发</button>
-  <button class="tab" data-tab="2">应用</button>
- </div>
+ <nav id="tabbar" aria-label="主导航">
+  <button type="button" class="tab active" data-tab="0" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg><span class="tlab">待我处理</span><span class="count" id="tabCount" hidden></span></button>
+  <button type="button" class="tab" data-tab="1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/></svg><span class="tlab">派发</span></button>
+  <button type="button" class="tab" data-tab="2"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span class="tlab">应用</span></button>
+ </nav>
 </div>
 <div class="sheet" id="ntSheet" hidden>
  <div class="shbar">
@@ -3113,6 +3181,8 @@ function applyTheme(t){
  if(panel)s.setProperty('--panel',panel);
  setPanelSolid(panel);
  // 原生控件（select 展开层/滚动条/输入框）跟随主题明暗。
+ const cardA=rgbaOf(t['card.bg']);
+ document.body.classList.toggle('art',!!(cardA&&cardA[3]<0.98));
  const pcol=rgbaOf(panel||t['card.bg']||t.bg);
  if(pcol){
   const lum=pcol[0]*0.299+pcol[1]*0.587+pcol[2]*0.114;
@@ -3355,15 +3425,30 @@ function staleText(it){
 function stageColor(it){return isStale(it)?'var(--muted)':(COLOR[it.stage]||'var(--muted)');}
 function stageLabel(it){return isStale(it)?staleText(it):(LABEL[it.stage]||'待办');}
 function rank(s){return s==='needs-me'?0:s==='review'?1:s==='working'?2:3;}
-function sortedItems(){
+let workStage='all',workSortMode='priority';
+function openItems(){
  const items=((STATE||{}).work||{}).items||[];
- return items.filter(i=>!i.done).sort((a,b)=>{
-  if(rank(a.stage)!==rank(b.stage)) return rank(a.stage)-rank(b.stage);
-  if(rank(a.stage)<=1){
-   const wa=Date.parse(a.attention_since||a.updated_at||0);
-   const wb=Date.parse(b.attention_since||b.updated_at||0);
-   if(wa!==wb) return wa-wb;}
-  return Date.parse(b.updated_at||0)-Date.parse(a.updated_at||0);});
+ return items.filter(i=>!i.done);
+}
+function attMs(it){const t=Date.parse(it.attention_since||it.updated_at||0);return isNaN(t)?0:t;}
+function updatedMs(it){const t=Date.parse(it.updated_at||it.created_at||0);return isNaN(t)?0:t;}
+function sortWorkList(list,mode){
+ return list.sort((a,b)=>{
+  if(mode==='updated')return updatedMs(b)-updatedMs(a)||rank(a.stage)-rank(b.stage);
+  if(mode==='waiting'){
+   const ra=rank(a.stage)<=1?0:1,rb=rank(b.stage)<=1?0:1;
+   if(ra!==rb)return ra-rb;
+   if(ra===0){const wa=attMs(a),wb=attMs(b);if(wa!==wb)return wa-wb;}
+   return updatedMs(b)-updatedMs(a);
+  }
+  if(rank(a.stage)!==rank(b.stage))return rank(a.stage)-rank(b.stage);
+  if(rank(a.stage)<=1){const wa=attMs(a),wb=attMs(b);if(wa!==wb)return wa-wb;}
+  return updatedMs(b)-updatedMs(a);
+ });
+}
+// 当前筛选 + 排序后的可见待办：多选全选/批量销账只作用这份列表。
+function sortedItems(){
+ return sortWorkList(openItems().filter(i=>workStage==='all'||i.stage===workStage),workSortMode);
 }
 // 回复正文开头常带「Agent名：」前缀（stop 提醒拼的），卡片标题已经是它，
 // 剥掉免得一张卡里同一名字出现两遍（用户 2026-11-16）。
@@ -3374,6 +3459,59 @@ function stripAgentPrefix(msg,title){
  if(s.startsWith(t+': ')) return s.slice(t.length+2);
  if(s.startsWith(t+':')) return s.slice(t.length+1);
  return s;
+}
+// 列表摘要只读纯文本：Agent 汇报常带 Markdown（## 标题、**加粗**、`路径`、- 列表），
+// 直接塞进两行卡片会露出满屏符号、把换行压成「内容 - 原因」。逐行去标记再拼成一句话。
+function plainPreview(text){
+ let s=String(text||'');
+ s=s.replace(/```[\s\S]*?```/g,(m)=>m.replace(/^```[^\n]*\n?|```$/g,''));
+ const out=[];
+ s.split(/\r?\n/).forEach(line=>{
+  let t=line.trim();
+  if(!t)return;
+  const head=/^#{1,6}\s+/.test(t);
+  t=t.replace(/^#{1,6}\s+/,'').replace(/^>\s?/,'').replace(/^([-*+]|\d+[.)])\s+/,'');
+  if(t)out.push(head&&!/[：:。，,]$/.test(t)?t+'：':t);
+ });
+ s=out.join(' ');
+ s=s.replace(/!\[[^\]]*\]\([^)]*\)/g,' ')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g,'$1')
+    .replace(/\*\*([^*]+)\*\*/g,'$1').replace(/__([^_]+)__/g,'$1')
+    .replace(/`([^`]*)`/g,'$1').replace(/~~([^~]+)~~/g,'$1')
+    .replace(/(^|\s)\*([^*\s][^*]*)\*(?=\s|$|[，。、；：,.!?])/g,'$1$2');
+ return s.replace(/\s+/g,' ').trim();
+}
+// QQ 消息列表右上角时间：今天 HH:mm、昨天「昨天」、一周内「星期X」、更早「M/d」。
+function qqTime(iso){
+ const t=Date.parse(iso||'');if(isNaN(t))return '';
+ const d=new Date(t),now=new Date();
+ const day0=x=>new Date(x.getFullYear(),x.getMonth(),x.getDate()).getTime();
+ const diff=Math.round((day0(now)-day0(d))/86400000);
+ if(diff<=0)return hhmm(iso);
+ if(diff===1)return '昨天';
+ if(diff<7)return '星期'+'日一二三四五六'[d.getDay()];
+ return (d.getMonth()+1)+'/'+d.getDate();
+}
+// 头像配色与字标：常见宿主用固定辨识色（WorkBuddy 蓝 W、WorkBuddy AI 靛 AI、ZCode 深灰 Z…），
+// 未认识的宿主按名字哈希挑一组渐变 + 首字，保证同名同色、不同名尽量不同色。
+const AVA_PALETTE=[['#60a5fa','#2563eb'],['#34d399','#059669'],['#a78bfa','#7c3aed'],
+ ['#f472b6','#db2777'],['#38bdf8','#0284c7'],['#fb923c','#ea580c'],['#2dd4bf','#0d9488'],['#f87171','#dc2626']];
+function avatarSpec(it){
+ const raw=String(it.agent_exe||it.title||'Agent');
+ const s=raw.toLowerCase(),t=String(it.title||'Agent').trim();
+ if(s.indexOf('workbuddy ai')>=0||s.indexOf('workbuddyai')>=0||s.indexOf('workbuddy_ai')>=0)return {c1:'#818cf8',c2:'#4f46e5',txt:'AI'};
+ if(s.indexOf('workbuddy')>=0)return {c1:'#60a5fa',c2:'#2563eb',txt:'W'};
+ if(s.indexOf('zcode')>=0)return {c1:'#3f4756',c2:'#1f242d',txt:'Z'};
+ if(s.indexOf('qoder')>=0&&s.indexOf('cn')>=0)return {c1:'#34d399',c2:'#059669',txt:'QC'};
+ if(s.indexOf('qoder')>=0)return {c1:'#a78bfa',c2:'#7c3aed',txt:'Q'};
+ if(s.indexOf('deepseek')>=0||s.indexOf('harness')>=0)return {c1:'#60a5fa',c2:'#3b5bfd',txt:'DS'};
+ if(s.indexOf('squilla')>=0)return {c1:'#fbbf24',c2:'#d97706',txt:'S'};
+ let h=0;for(let i=0;i<raw.length;i++)h=(h*31+raw.charCodeAt(i))>>>0;
+ const pair=AVA_PALETTE[h%AVA_PALETTE.length];
+ const cjk=t.match(/[\u4e00-\u9fff]/);
+ const words=t.split(/\s+/).filter(Boolean);
+ const txt=cjk?cjk[0]:((words.length>=2?words[0][0]+words[1][0]:t.slice(0,1)).toUpperCase());
+ return {c1:pair[0],c2:pair[1],txt:txt||'A'};
 }
 // 手势阈值：先锁方向再跟手；过阈值后加阻尼，松手文案明确告诉用户会执行什么。
 const SWIPE_MIN=60,SWIPE_MAX=116;
@@ -3414,30 +3552,47 @@ function card(it){
  const hrt=document.createElement('span');hrt.className='label';hrt.textContent='已处理';
  const hri=document.createElement('span');hri.className='ic';hri.textContent='✓';
  hr.append(hrt,hri);
- // 卡面
+ // 行面：左头像 + 右两行（名称/阶段标签/时间 + 来源：摘要），像 QQ 会话列表。
  const face=document.createElement('div');face.className='face';
- const bar=document.createElement('div');bar.className='bar';
- bar.style.background=stageColor(it);
  const chk=document.createElement('div');chk.className='chk'+(selected?' on':'');
  chk.setAttribute('aria-hidden','true');
+ const ava=document.createElement('div');ava.className='ava';
+ const sp=avatarSpec(it);
+ ava.style.background='linear-gradient(145deg,'+sp.c1+','+sp.c2+')';
+ ava.style.fontSize=sp.txt.length>=2?'15px':'22px';
+ ava.textContent=sp.txt;
+ const bar=document.createElement('div');bar.className='bar';
+ bar.style.background=stageColor(it);
+ ava.append(bar);
+ const bodyEl=document.createElement('div');bodyEl.className='cbody';
  const l1=document.createElement('div');l1.className='l1';
  const name=document.createElement('span');name.className='name';name.textContent=it.title||'';
  const stage=document.createElement('span');stage.className='stage';
  stage.style.color=stageColor(it);stage.textContent=stageLabel(it);
  const time=document.createElement('span');time.className='time';
- time.textContent=hhmm(it.updated_at)+waitText(it);
+ time.textContent=qqTime(it.updated_at);
+ time.title=String(it.updated_at||'');
  l1.append(name,stage,time);
- const wh=document.createElement('div');wh.className='where';wh.textContent=whereLabel(it);
- const msg=document.createElement('div');msg.className='msg';
- msg.textContent=stripAgentPrefix(it.message,it.title);
- face.append(bar,chk,l1,wh,msg);
- if(notice){const n=document.createElement('div');n.className='notice';n.textContent=notice;face.append(n);}
+ const sub=document.createElement('div');sub.className='sub';
+ const msgTxt=plainPreview(stripAgentPrefix(it.message,it.title));
+ const wh=document.createElement('span');wh.className='where';
+ const wLabel=whereLabel(it);
+ wh.hidden=wLabel==='未关联会话';
+ wh.textContent=wLabel;
+ const msg=document.createElement('span');msg.className='msg';
+ msg.textContent=msgTxt;msg.hidden=!msgTxt;
+ if(!wh.hidden&&!msg.hidden){const sep=document.createElement('span');sep.className='wsep';sep.textContent=':';sub.append(wh,sep,msg);}
+ else sub.append(wh,msg);
+ bodyEl.append(l1,sub);
+ face.append(chk,ava,bodyEl);
+ if(notice){const n=document.createElement('div');n.className='notice';n.textContent=notice;bodyEl.append(n);}
  // ZCode 通知态的「重启」是配套动作，多选时暂时收起，退出多选原位恢复。
  if(zcodeNotice){
   const rs=document.createElement('button');rs.className='btn warn zrestart';
+  rs.style.marginTop='8px';
   rs.textContent='重启 ZCode';
   rs.onclick=(e)=>{e.stopPropagation();if(confirm('重启 ZCode 桌面？会中断它里面正在跑的其它轮次；重启后打开会话即可看到派发消息全文。'))act({cmd:'restartZcode'});};
-  face.append(rs);
+  bodyEl.append(rs);
  }
  el.append(hl,hr,face);
  el.onclick=()=>{if(MULTI.on)toggleSel(it.id);else openChat(it.id);};
@@ -5325,6 +5480,45 @@ $('chatList').addEventListener('scroll',()=>{
   fetchTranscript(chatMsgs.length,'older');
  }
 });
+// 阶段筛选胶囊：数量按当前全部未完结待办统计（切阶段时各档数量不互吞）。
+const WORK_STAGE_DEFS=[['all','全部'],['needs-me','待处理'],['review','待验收'],['working','进行中']];
+function renderStageBar(){
+ const row=$('stageRow');if(!row)return;
+ if(row.children.length!==WORK_STAGE_DEFS.length){
+  row.replaceChildren();
+  WORK_STAGE_DEFS.forEach(([key,label])=>{
+   const b=document.createElement('button');
+   b.type='button';b.className='wstage';b.dataset.stage=key;
+   const t=document.createElement('span');t.textContent=label;
+   const n=document.createElement('span');n.className='wn';
+   b.append(t,n);
+   b.onclick=()=>{
+    if(workStage===key)return;
+    workStage=key;
+    // 切换筛选后把不可见的已勾项移出多选，避免误销隐藏卡片。
+    const vis=new Set(sortedItems().map(i=>i.id));
+    [...MULTI.sel].forEach(id=>{if(!vis.has(id))MULTI.sel.delete(id);});
+    lastSig='';renderWork();
+   };
+   row.append(b);
+  });
+ }
+ const all=openItems();
+ WORK_STAGE_DEFS.forEach(([key],i)=>{
+  const b=row.children[i];
+  const n=key==='all'?all.length:all.filter(it=>it.stage===key).length;
+  b.classList.toggle('on',workStage===key);
+  b.setAttribute('aria-pressed',String(workStage===key));
+  b.querySelector('.wn').textContent=String(n);
+ });
+ const ws=$('workSort');if(ws&&ws.value!==workSortMode)ws.value=workSortMode;
+}
+$('workSort').onchange=e=>{
+ workSortMode=e.target.value||'priority';lastSig='';renderWork();
+};
+$('emptyReset').onclick=()=>{
+ workStage='all';lastSig='';renderWork();
+};
 // 多选的所有视觉状态都原位同步：轮询/勾选不再 replaceChildren，滚动与按压不断。
 function syncMultiUi(){
  const shown=sortedItems().filter(i=>!ACKED.has(i.id));
@@ -5402,20 +5596,21 @@ $('batchAck').onclick=()=>{
 $('batchCancel').onclick=()=>setMulti(false);
 
 function renderWork(){
+ renderStageBar();
  // 手指还按着卡片时不做结构更新；下一轮轮询会再带上这份 state。
  if(ACTIVE_CARD)return;
  const items=sortedItems();
  // 已点销账但还没被 state 带走的条目先藏起来；请求失败（state 里还在）
  // 超过 5 秒就放回来，别让一次失败把卡片永久吞掉。
  const now=Date.now();
- const present=new Set(items.map(i=>i.id));
+ const present=new Set(openItems().map(i=>i.id));
  ACKED.forEach((ts,id)=>{if(!present.has(id)||now-ts>5000)ACKED.delete(id);});
  const shown=items.filter(i=>!ACKED.has(i.id));
  const visible=new Set(shown.map(i=>i.id));
  MULTI.sel.forEach(id=>{if(!visible.has(id))MULTI.sel.delete(id);});
  // 多选和勾选不进入结构签名，它们由 syncMultiUi 原位处理。
  const sig=JSON.stringify(shown)+'|'+JSON.stringify((STATE||{}).dispatch||{})+
-   '|'+[...ACKED.keys()].join(',');
+   '|'+[...ACKED.keys()].join(',')+'|stage:'+workStage+'|sort:'+workSortMode;
  const ae=document.activeElement;
  // 正在打字时不重排：2.5s 一轮的刷新不能把输入焦点冲掉。
  if(ae&&(ae.tagName==='TEXTAREA'||ae.tagName==='INPUT'))return;
@@ -5427,7 +5622,17 @@ function renderWork(){
   WHERE_HITS[k]=(WHERE_HITS[k]||0)+1;});
  shown.forEach(it=>list.append(card(it)));
  list.scrollTop=keep;
- $('empty').hidden=shown.length>0;list.hidden=shown.length===0;
+ const filtered=workStage!=='all';
+ const emptyBox=$('empty');
+ emptyBox.hidden=shown.length>0;list.hidden=shown.length===0;
+ if(!shown.length){
+  const h3=emptyBox.querySelector('h3'),p=emptyBox.querySelector('p');
+  if(h3)h3.textContent=filtered?'当前筛选下没有待办':'没有需要你处理的事';
+  if(p)p.innerHTML=filtered
+    ?('「'+(WORK_STAGE_DEFS.find(d=>d[0]===workStage)||[])[1]+'」分类现在是空的，其它阶段可能还有事项。')
+    :'Agent 等你确认、或任务做完时，这里会自动出现一条。<br>喊你靠电脑桌宠的语音；这一页开着时自动刷新。';
+  $('emptyReset').hidden=!filtered;
+ }
  syncMultiUi();
 }
 // ---------- 派发页：Agent 筛选 + 项目分组会话 + 点进聊天记录 ----------
@@ -5464,10 +5669,48 @@ function agentChip(agent){
  const n=document.createElement('span');n.className='n';
  n.textContent=String((agent.sessions||[]).length);
  b.append(st,name,n);
+ b.title='点按切换；长按可把这个 Agent 从派发页移除（会话记录保留，可恢复）';
+ // 长按 / 右键移除：已卸载的宿主会话记录还在，目录会一直列着——给用户一个
+ // 手动清掉的入口（只藏展示，不删记录，「恢复已移除」找回）。
+ let pressTimer=null,longPressed=false;
+ const askRemove=()=>{
+  if(!confirm('从派发页移除「'+(agent.name||agent.exe)+'」？常用于已卸载的 Agent；会话记录不会被删除，可点「恢复已移除」找回。'))return;
+  postResult({cmd:'agentHide',exe:agent.exe}).then(res=>{
+   const d=res&&res.data?res.data:null;
+   if(res&&res.ok&&d&&d.ok){toast('已移除「'+(agent.name||agent.exe)+'」，可点「恢复已移除」找回');loadSessions(true);}
+   else toast((d&&d.error)||'移除失败',2600);
+  });
+ };
+ b.oncontextmenu=(e)=>{e.preventDefault();askRemove();};
+ b.addEventListener('pointerdown',()=>{
+  longPressed=false;
+  pressTimer=setTimeout(()=>{pressTimer=null;longPressed=true;askRemove();},600);
+ });
+ ['pointerup','pointerleave','pointercancel'].forEach(ev=>
+  b.addEventListener(ev,()=>{if(pressTimer){clearTimeout(pressTimer);pressTimer=null;}}));
  b.onclick=()=>{
+  if(longPressed){longPressed=false;return;}
   if(selectedExe===agent.exe)return;
   selectedExe=agent.exe;dispatchSig='';
   $('sessList').scrollTop=0;renderDispatch();
+ };
+ return b;
+}
+// 「恢复已移除」入口：有移除项才出现；全部 Agent 都被移除时也要能找回。
+function agentRestoreChip(){
+ const hidden=(CATALOG&&CATALOG.hidden_agents)||[];
+ if(!hidden.length)return null;
+ const b=document.createElement('button');
+ b.className='chip ghostchip';
+ b.textContent='恢复已移除 · '+hidden.length;
+ b.title='已移除：'+hidden.map(a=>a.name||a.exe).join('、');
+ b.onclick=()=>{
+  if(!confirm('把已移除的 Agent 重新显示到派发页（'+hidden.map(a=>a.name||a.exe).join('、')+'）？'))return;
+  postResult({cmd:'agentRestore'}).then(res=>{
+   const d=res&&res.data?res.data:null;
+   if(res&&res.ok&&d&&d.ok){toast('已恢复移除的 Agent');loadSessions(true);}
+   else toast((d&&d.error)||'恢复失败',2600);
+  });
  };
  return b;
 }
@@ -5590,7 +5833,8 @@ function renderDispatch(){
  }
  const agents=CATALOG.agents||[];
  if(!agents.length){
-  $('agentChips').replaceChildren();
+  const chips=$('agentChips');chips.replaceChildren();
+  const rc=agentRestoreChip();if(rc)chips.append(rc);
   $('sessList').hidden=true;$('sessEmpty').hidden=false;
   $('dispatchCount').textContent='没有找到最近的 Agent 会话';
   syncNewTaskBtn();
@@ -5602,6 +5846,7 @@ function renderDispatch(){
  dispatchSig=sig;
  const chips=$('agentChips');chips.replaceChildren();
  agents.forEach(a=>chips.append(agentChip(a)));
+ const rc=agentRestoreChip();if(rc)chips.append(rc);
  const agent=agents.find(a=>a.exe===selectedExe)||agents[0];
  const rows=agent.sessions||[];
  const list=$('sessList');const keep=list.scrollTop;
@@ -6652,9 +6897,13 @@ function render(){
  $('pchat').hidden=!inChat;
  $('multiSw').hidden=inChat||tab!==0;  // 多选开关只在待办页有意义
  $('pwork').hidden=inChat||tab!==0;
+ document.body.classList.toggle('worktab',!inChat&&tab===0);
  $('pdispatch').hidden=inChat||tab!==1;
  $('papps').hidden=inChat||tab!==2;
- document.querySelectorAll('#tabbar .tab').forEach((b,i)=>b.classList.toggle('active',i===tab));
+ document.querySelectorAll('#tabbar .tab').forEach((b,i)=>{
+  const on=i===tab;b.classList.toggle('active',on);
+  if(on)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');
+ });
  if(inChat){renderChatFrame();return;}
  if(ntOpen&&(inChat||tab!==1))ntDismiss();
  if(tab===0)renderWork();

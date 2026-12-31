@@ -712,7 +712,8 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
  [hidden]{display:none !important}
  body{display:flex;flex-direction:column}
  .tabs{flex:0 0 auto;display:flex;gap:4px;padding:8px 12px 0}
- .tab{border:1px solid transparent;background:transparent;color:var(--muted);
+ .tab{flex:0 0 auto;white-space:nowrap;border:1px solid transparent;
+   background:transparent;color:var(--muted);
    font-size:var(--f12);padding:7px 14px;border-radius:8px;cursor:default}
  .tab:hover{color:var(--text-dim);background:var(--w8)}
  .tab.active{background:var(--a26);border-color:var(--a64);color:var(--text)}
@@ -728,8 +729,20 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
  .page{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
  .head{flex:0 0 auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
  .total{font-size:var(--f13);font-weight:700;color:var(--text)}
- .chip{font-size:var(--f11);font-weight:600;padding:2px 9px;border-radius:10px;
-   background:var(--w6);border:1px solid var(--w14)}
+ /* 阶段筛选：分段按钮组，数量常驻（含 0）位置不跳动，点击即筛选。 */
+ .fseg{display:inline-flex;align-items:center;gap:2px;padding:2px;
+   border-radius:10px;background:var(--w6);border:1px solid var(--w14);
+   box-sizing:border-box;max-width:100%;overflow-x:auto;scrollbar-width:none}
+ .fbtn{border:1px solid transparent;background:transparent;color:var(--muted);
+   font-family:inherit;font-size:var(--f11);height:calc(var(--f11) + 12px);
+   padding:0 7px;border-radius:8px;display:inline-flex;align-items:center;
+   gap:4px;cursor:pointer;white-space:nowrap;box-sizing:border-box;flex:0 0 auto}
+ .fbtn:hover{color:var(--text);background:var(--w8)}
+ .fbtn.on{background:var(--a26);color:var(--accent);font-weight:600;
+   border-color:var(--a64)}
+ .fbtn .fdot{width:6px;height:6px;border-radius:50%;flex:0 0 auto}
+ .fbtn .n{font-size:var(--f10);color:var(--faint);font-variant-numeric:tabular-nums}
+ .fbtn.on .n{color:var(--accent)}
  .spacer{margin-left:auto}
  /* 下拉/输入框跟 Qt 侧一套：半透明底 + 细描边。原来用 --raised（不透明
     #161d2a）+ --line（浅板岩灰），在美术主题的半透明卡片上是一块块实心
@@ -755,7 +768,16 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
  .head .ghost{height:calc(var(--f11) + 18px);padding:0 8px;
    display:inline-flex;align-items:center;justify-content:center;
    box-sizing:border-box}
- .health{flex:0 0 auto;color:var(--muted);font-size:var(--f11);margin-top:6px}
+ /* 待我处理头部一行放完：总数放健康行右端，头部只留阶段分段 + 排序 + Worker + 多选，
+    最小窗口宽度（900px）下四个阶段按钮完整可见、不横向滚动。 */
+ #work .head{flex-wrap:nowrap;gap:6px}
+ #work .head select,#work .head .ghost{flex:0 0 auto}
+ #work .head #wsort{width:86px}
+ #work .head #filter{width:108px}
+ #chips{flex:0 0 auto;overflow:visible}
+ .health{flex:0 0 auto;display:flex;align-items:center;gap:8px;color:var(--muted);
+   font-size:var(--f11);margin-top:6px}
+ .health #total{white-space:nowrap;color:var(--muted2)}
  .list{flex:1 1 auto;min-height:0;overflow-y:auto;margin-top:6px;
    scrollbar-width:none}
  .list::-webkit-scrollbar{width:0;height:0}
@@ -1663,12 +1685,15 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
 <div class="card">
 <div id="work" class="page">
   <div class="head">
-    <span class="total" id="total"></span>
-    <span id="chips"></span>
+    <div class="fseg" id="chips" role="group" aria-label="按阶段筛选"></div>
     <span class="spacer"></span>
-    <select id="filter"></select>
-    <button class="ghost" id="multi" title="勾选多条待办，一次性标为已处理">多选</button>
-    <button class="ghost" id="clear">清空已完成</button>
+    <select id="wsort" title="待办排序方式" aria-label="待办排序方式">
+      <option value="priority">优先级</option>
+      <option value="updated">最近活跃</option>
+      <option value="waiting">等待最久</option>
+    </select>
+    <select id="filter" title="只看某个 Worker 的待办" aria-label="按 Worker 筛选"></select>
+    <button type="button" class="ghost" id="multi" title="勾选多条待办，一次性标为已处理">多选</button>
   </div>
   <div class="health" id="health"></div>
   <div class="list" id="list"></div>
@@ -1705,6 +1730,7 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
   <p>Agent 等你确认、或任务做完时，这里会自动出现一条。
 先给 Qoder / ZCode / WorkBuddy 装上 agentrmc-bridge 插件。</p>
   <button class="btn" id="workGuide">看怎么接入 Agent</button>
+  <button class="btn" id="workReset" hidden>查看全部待办</button>
 </div>
 <div id="events" class="page" hidden>
   <div class="head">
@@ -1861,6 +1887,7 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
 </div>
 <div class="foot" id="foot" style="flex-wrap:wrap">
   <span class="hint" id="hint"></span>
+  <button class="btn" id="selAllVis" hidden>全选当前筛选</button>
   <button class="btn primary" id="ackBatch" hidden>✓ 标为已处理</button>
 </div>
 </div>
@@ -1946,8 +1973,20 @@ const AP_ICON_EDIT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
 const AP_ICON_DONE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 12.5l5 5L19.5 6.5"/></svg>';
 let HEADER = {}, LEFT = {};
 const LABEL = {'needs-me':'等你处理','review':'待验收','working':'进行中'};
-const TABS = ['待我处理','派发','事件流','系统','按键映射','应用','使用引导'];
-let activeTab = 0, selected = '', filterExe = '';
+// 页签顺序：首页固定「待我处理」；前三个（待我处理/派发/应用）与手机底部导航一致；
+// 按键映射紧随左栏遥控器，系统/事件流为状态与排查，使用引导收尾。切换一律按 key。
+const TABS = [
+  {key:'work',name:'待我处理'},
+  {key:'dispatch',name:'派发'},
+  {key:'apps',name:'应用'},
+  {key:'keymap',name:'按键映射'},
+  {key:'system',name:'系统'},
+  {key:'events',name:'事件流'},
+  {key:'guide',name:'使用引导'}
+];
+function loadSortPref(){try{const v=localStorage.getItem('workSortMode');
+  return ['priority','updated','waiting'].includes(v)?v:'priority';}catch(e){return 'priority';}}
+let activeTab = 'work', selected = '', filterExe = '', filterStage = 'all', sortMode = loadSortPref();
 let multiMode = false; const multiSel = new Set();  // 待办多选批量销账
 let DSP=null,DSP_LOADING=false,DSP_AT=0,DSP_SELECTED='',DSP_SIG='',DSP_TIMER=null;
 let DSP_NEW=false,DSP_CLEAN=false,DSP_DELETING=false,DSP_NOTICE_TIMER=null;
@@ -2121,20 +2160,37 @@ function post(cmd,id){window.chrome.webview.postMessage(
   id?{cmd:cmd,id:id}:{cmd:cmd});}
 // 带附加字段的动作（改键、开关、场景…）走这个；同样必须 post 对象。
 function postObj(obj){window.chrome.webview.postMessage(obj);}
-function visible(){return (WORK.items||[]).filter(i=>!i.done).filter(i=>{
+function workerItems(){return (WORK.items||[]).filter(i=>!i.done).filter(i=>{
   if(!filterExe) return true;
   return (i.agent_exe||'').toLowerCase()===filterExe.toLowerCase() ||
          (i.title||'').toLowerCase()===(WORKERS.find(w=>w.exe===filterExe)||{}).name?.toLowerCase();
 });}
-function sorted(){
-  return visible().sort((a,b)=>{
+function visible(){
+  return workerItems().filter(i=>filterStage==='all'||i.stage===filterStage);
+}
+function sortWorkList(list,mode){
+  return list.sort((a,b)=>{
+    const ua=Date.parse(a.updated_at||0),ub=Date.parse(b.updated_at||0);
+    if(mode==='updated')return ub-ua||rank(a.stage)-rank(b.stage);
+    if(mode==='waiting'){
+      const ra=rank(a.stage)<=1?0:1,rb=rank(b.stage)<=1?0:1;
+      if(ra!==rb)return ra-rb;
+      if(ra===0){
+        const wa=Date.parse(a.attention_since||a.updated_at||0);
+        const wb=Date.parse(b.attention_since||b.updated_at||0);
+        if(wa!==wb)return wa-wb;
+      }
+      return ub-ua;
+    }
     if(rank(a.stage)!==rank(b.stage)) return rank(a.stage)-rank(b.stage);
     if(rank(a.stage)<=1){
       const wa=Date.parse(a.attention_since||a.updated_at||0);
       const wb=Date.parse(b.attention_since||b.updated_at||0);
       if(wa!==wb) return wa-wb;}
-    return Date.parse(b.updated_at||0)-Date.parse(a.updated_at||0);});
+    return ub-ua;
+  });
 }
+function sorted(){return sortWorkList(visible(),sortMode);}
 function stageColor(it){
   return isStale(it)?'var(--muted)':(COLOR[it.stage]||'var(--muted)');}
 function stageLabel(it){
@@ -2145,33 +2201,58 @@ function renderTabs(){
   // 这次点击就落在被替换掉的节点上，丢一次（实测偶尔点页签没反应）。
   if(el.children.length!==TABS.length){
     el.replaceChildren();
-    TABS.forEach((name,i)=>{
+    TABS.forEach(t=>{
       const b=document.createElement('button');
-      b.className='tab';
-      b.textContent=name;
-      b.addEventListener('click',()=>{activeTab=i;render();});
+      b.type='button';b.className='tab';b.dataset.tabKey=t.key;
+      b.textContent=t.name;
+      b.addEventListener('click',()=>{
+        activeTab=t.key;render();
+        b.scrollIntoView({block:'nearest',inline:'nearest'});
+      });
       el.append(b);});
   }
-  TABS.forEach((name,i)=>{
+  TABS.forEach((t,i)=>{
     const b=el.children[i];
-    b.classList.toggle('active',i===activeTab);
+    const on=t.key===activeTab;
+    b.classList.toggle('active',on);
+    b.setAttribute('aria-pressed',String(on));
     let c=b.querySelector('.count');
-    if(i===0&&WORK.attention_count){
+    if(t.key==='work'&&WORK.attention_count){
       if(!c){c=document.createElement('span');c.className='count';b.append(c);}
       c.textContent=WORK.attention_count;
     }else if(c){c.remove();}
   });
 }
+// 阶段筛选分段按钮：数量常驻（含 0），位置固定不跳动，点击即筛选。
 function renderChips(){
-  const el=$('chips'); el.replaceChildren();
-  const rows=visible();
-  const defs=[['needs-me','var(--pending)','等你'],['review','var(--ok)','待验收'],
-              ['working','var(--info)','进行中']];
-  defs.forEach(([stage,color,label])=>{
-    const n=rows.filter(r=>r.stage===stage).length;
-    if(!n) return;
-    const s=document.createElement('span');s.className='chip';
-    s.style.color=color;s.textContent=label+' '+n;el.append(s);});
+  const el=$('chips');
+  const defs=[['all','','全部'],['needs-me','var(--pending)','待处理'],
+              ['review','var(--ok)','待验收'],['working','var(--info)','进行中']];
+  if(el.children.length!==defs.length){
+    el.replaceChildren();
+    defs.forEach(([key,color,label])=>{
+      const b=document.createElement('button');
+      b.type='button';b.className='fbtn';b.dataset.stage=key;
+      if(color){const d=document.createElement('span');d.className='fdot';
+        d.style.background=color;b.append(d);}
+      const t=document.createElement('span');t.textContent=label;
+      const n=document.createElement('span');n.className='n';
+      b.append(t,n);
+      b.onclick=()=>{
+        if(filterStage===key)return;
+        filterStage=key;multiSel.clear();render();
+      };
+      el.append(b);
+    });
+  }
+  const rows=workerItems();
+  defs.forEach(([key],i)=>{
+    const b=el.children[i];
+    const n=key==='all'?rows.length:rows.filter(r=>r.stage===key).length;
+    b.classList.toggle('on',filterStage===key);
+    b.setAttribute('aria-pressed',String(filterStage===key));
+    b.querySelector('.n').textContent=String(n);
+  });
 }
 function renderFilter(){
   const sel=$('filter'); sel.replaceChildren();
@@ -2181,7 +2262,7 @@ function renderFilter(){
     const o=document.createElement('option');o.value=w.exe;o.textContent=w.name;
     sel.append(o);});
   sel.value=filterExe;
-  sel.onchange=()=>{filterExe=sel.value;render();};
+  sel.onchange=()=>{filterExe=sel.value;multiSel.clear();render();};
 }
 function renderHealth(){
   const h=STATE.health||{};
@@ -2189,8 +2270,9 @@ function renderHealth(){
   const n=WORKERS.filter(w=>w.alive).length;
   const last=hhmm(h.last_event_at);
   $('health').innerHTML='<span style="color:'+(ok?'var(--ok)':'var(--pending)')+'">●</span> '+
-    (ok?'桥接正常':'桥接未启动')+' · '+n+' 个 Worker'+
-    (last?' · 最近 '+last:'');
+    '<span>'+(ok?'桥接正常':'桥接未启动')+' · '+n+' 个 Worker'+
+    (last?' · 最近 '+last:'')+'</span><span class="spacer"></span>'+
+    '<span class="total" id="total"></span>';
 }
 // 回复正文开头常带「Agent名：」前缀（stop 提醒拼的），行首已有 Agent 名，
 // 剥掉免得一行里同一名字出现两遍（用户 2026-11-16，与手机端同款）。
@@ -2263,13 +2345,18 @@ function renderFoot(){
   window.ZC_NOTICE=zcodeNotice;
   $('multi').textContent=multiMode?'完成':'多选';
   if(multiMode){
-    // 多选模式：批量销账（派发走聊天页的输入框）。
-    $('hint').textContent='勾选待办，一次性标为已处理 · 已选 '+multiSel.size+' 条';
+    // 多选模式：只针对当前筛选可见项批量销账，避免误销被筛掉的卡。
+    const vis=visible().filter(i=>!i.done);
+    const allSel=vis.length>0&&vis.every(i=>multiSel.has(i.id));
+    $('selAllVis').hidden=false;
+    $('selAllVis').textContent=allSel?'全不选':'全选当前筛选';
+    $('hint').textContent='勾选待办，一次性标为已处理 · 当前筛选 '+vis.length+' 条 · 已选 '+multiSel.size+' 条';
     $('hint').style.color='';
     $('ackBatch').hidden=multiSel.size===0;
     $('ackBatch').textContent='✓ 标为已处理（'+multiSel.size+'）';
     return;
   }
+  $('selAllVis').hidden=true;
   $('ackBatch').hidden=true;
   // 通知顶掉键位提示占头行：状态比键位值钱，别两行都挤在脚部。
   $('hint').textContent=notice||(selItem
@@ -2701,6 +2788,15 @@ function apConfirmSubmit(){
 function apOnResult(res){
   if(!res||typeof res!=='object') return;
   const cmd=res.cmd||'';
+  // 派发页移除/恢复 Agent：目录已由服务端推新（__setSessions），这里只报提示。
+  if(cmd==='agentHide'||cmd==='agentRestore'){
+    if(res.ok){
+      showDspNotice(cmd==='agentHide'
+        ?('已移除「'+(res.name||'')+'」，可点「恢复已移除」找回')
+        :'已恢复移除的 Agent');
+    }else showDspNotice(res.error||'操作失败',true);
+    return;
+  }
   if(cmd==='appSources'){
     if(res.source){
       if(AP_EDIT.source===res.source) AP_EDIT.loading=false;
@@ -2929,7 +3025,7 @@ function requestSessions(force){
     if(!DSP_LOADING)return;
     DSP_LOADING=false;
     const b=$('dspRefresh');if(b)b.disabled=false;
-    if(activeTab===1&&!dchatOpen)render();
+    if(activeTab==='dispatch'&&!dchatOpen)render();
   },12000);
 }
 window.__setSessions=function(c){
@@ -2941,7 +3037,7 @@ window.__setSessions=function(c){
   const agents=DSP.agents||[];
   if(!agents.some(a=>a.exe===DSP_SELECTED))DSP_SELECTED=agents.length?agents[0].exe:'';
   DSP_SIG='';
-  if(activeTab===1&&!dchatOpen)render();
+  if(activeTab==='dispatch'&&!dchatOpen)render();
 };
 function dspAgentChip(agent){
   const b=document.createElement('button');b.className='dspagent';
@@ -2952,11 +3048,33 @@ function dspAgentChip(agent){
   const n=document.createElement('span');n.className='n';
   n.textContent=String((agent.sessions||[]).length);
   b.append(st,name,n);
+  b.title='点按切换；右键可把这个 Agent 从派发页移除（会话记录保留，可恢复）';
+  // 右键移除：已卸载的宿主会话记录还在，目录会一直列着——手动清掉展示，
+  // 不删记录，「恢复已移除」找回（与手机长按同一 agentHide 通道）。
+  b.oncontextmenu=(e)=>{
+    e.preventDefault();
+    if(!confirm('从派发页移除「'+(agent.name||agent.exe)+'」？常用于已卸载的 Agent；会话记录不会被删除，可点「恢复已移除」找回。'))return;
+    postObj({cmd:'agentHide',exe:agent.exe});
+  };
   b.onclick=()=>{
     if(DSP_SELECTED===agent.exe)return;
     DSP_SELECTED=agent.exe;DSP_SIG='';
     if(DSP_CLEAN)DSP_DEL_SEL.clear();
     $('dspList').scrollTop=0;render();
+  };
+  return b;
+}
+// 「恢复已移除」入口：有移除项才出现；全部 Agent 都被移除时也要能找回。
+function dspRestoreChip(){
+  const hidden=(DSP&&DSP.hidden_agents)||[];
+  if(!hidden.length)return null;
+  const b=document.createElement('button');b.className='dspagent';
+  b.style.opacity='.7';
+  b.textContent='恢复已移除 · '+hidden.length;
+  b.title='已移除：'+hidden.map(a=>a.name||a.exe).join('、');
+  b.onclick=()=>{
+    if(!confirm('把已移除的 Agent 重新显示到派发页（'+hidden.map(a=>a.name||a.exe).join('、')+'）？'))return;
+    postObj({cmd:'agentRestore'});
   };
   return b;
 }
@@ -3270,6 +3388,7 @@ function renderDispatch(){
   const agents=DSP.agents||[];
   if(!agents.length){
     chips.replaceChildren();list.replaceChildren();list.hidden=true;
+    const rc=dspRestoreChip();if(rc)chips.append(rc);
     $('dspEmpty').hidden=false;$('dspSummary').textContent='';
     $('dspBatch').hidden=true;
     return;
@@ -3280,6 +3399,7 @@ function renderDispatch(){
   DSP_SIG=sig;
   chips.replaceChildren();
   agents.forEach(a=>chips.append(dspAgentChip(a)));
+  const rc=dspRestoreChip();if(rc)chips.append(rc);
   const agent=agents.find(a=>a.exe===DSP_SELECTED)||agents[0];
   const rows=agent.sessions||[];
   const groups=new Map(),unclassified=[];
@@ -3800,8 +3920,8 @@ function render(){
   renderTop();
   renderLeft();
   renderTabs();
-  const workView=activeTab===0;
-  const dispatchView=activeTab===1;
+  const workView=activeTab==='work';
+  const dispatchView=activeTab==='dispatch';
   const chatOn=workView&&!!(STATE.chat&&STATE.chat.id);
   const dchatOn=dispatchView&&dchatOpen;
   $('chat').hidden=!chatOn;
@@ -3812,39 +3932,48 @@ function render(){
   if(FP.open&&!(FP.plane==='dchat'?dchatOn:chatOn))fpClose();
   // 底部提示/批量条只属于待办列表：聊天页有自己的输入行，不再叠一条提示。
   $('foot').hidden=!workView||chatOn;
-  $('events').hidden=activeTab!==2;
-  $('system').hidden=activeTab!==3;
-  $('keymap').hidden=activeTab!==4;
-  $('apps').hidden=activeTab!==5;
-  $('guide').hidden=activeTab!==6;
+  $('events').hidden=activeTab!=='events';
+  $('system').hidden=activeTab!=='system';
+  $('keymap').hidden=activeTab!=='keymap';
+  $('apps').hidden=activeTab!=='apps';
+  $('guide').hidden=activeTab!=='guide';
   $('empty').hidden=true;
   if(dispatchView){
     if(dchatOn){renderDchatHeader();return;}
     renderDispatch();return;
   }
-  if(activeTab===2){renderEvents();return;}
-  if(activeTab===3){renderSystem();return;}
-  if(activeTab===4){renderKeymap();return;}
-  if(activeTab===5){renderApps();return;}
-  if(activeTab===6){renderGuide();return;}
+  if(activeTab==='events'){renderEvents();return;}
+  if(activeTab==='system'){renderSystem();return;}
+  if(activeTab==='keymap'){renderKeymap();return;}
+  if(activeTab==='apps'){renderApps();return;}
+  if(activeTab==='guide'){renderGuide();return;}
   if(!workView){
     return;
   }
   if(chatOn){renderChatFrame();return;}
   const rows=sorted();
+  // 多选只保留当前筛选可见的项，Delete / 批量销账不会误伤被筛掉的卡。
+  const visIds=new Set(rows.map(r=>r.id));
+  multiSel.forEach(id=>{if(!visIds.has(id))multiSel.delete(id);});
+  const wsort=$('wsort');if(wsort&&wsort.value!==sortMode)wsort.value=sortMode;
+  renderChips();renderFilter();renderHealth();
   if(!rows.length){
-    const filtered=!!filterExe;
+    const filtered=!!filterExe||filterStage!=='all';
     $('empty').hidden=false;
     $('empty').querySelector('h3').textContent=
-      filtered?'这个 Worker 没有待办':'没有需要你处理的事';
-    $('total').textContent='';
-    $('chips').replaceChildren();
+      filtered?'当前筛选下没有待办':'没有需要你处理的事';
+    $('workGuide').hidden=filtered;
+    $('workReset').hidden=!filtered;
+    $('total').textContent=filtered?('0 / '+workerItems().length+' 件'):'0 件待办';
     $('list').replaceChildren();
-    renderFilter();renderHealth();renderFoot();
+    renderFoot();
     return;
   }
-  $('total').textContent=rows.length+' 件待办';
-  renderChips();renderFilter();renderHealth();
+  $('workGuide').hidden=false;$('workReset').hidden=true;
+  const totalOpen=workerItems().length;
+  $('total').textContent=(filterStage!=='all'||rows.length!==totalOpen)
+    ?(rows.length+' / '+totalOpen+' 件待办')
+    :(rows.length+' 件待办');
   // 重名计数与 Qt 侧 whereHits 同一口径：agent|where 出现几次。
   WHERE_HITS={};
   rows.forEach(r=>{const k=agentName(r)+'|'+where(r);
@@ -4049,16 +4178,29 @@ $('vTyped').addEventListener('keydown',e=>{
     if(t.trim()){postObj({cmd:'vTyped',text:t});e.target.value='';}}});
 $('chatBtn').onclick=()=>postObj({cmd:'chatToggle',on:!((LEFT.vpage||{}).chatMode)});
 $('ttsBtn').onclick=()=>postObj({cmd:'tts'});
-$('clear').onclick=()=>post('clear');
 $('evClear').onclick=()=>post('clearLog');
 $('multi').onclick=()=>{multiMode=!multiMode;multiSel.clear();render();};
-$('ackBatch').onclick=()=>{multiSel.forEach(id=>post('ack',id));
+$('selAllVis').onclick=()=>{
+  const vis=visible().filter(i=>!i.done);
+  const allSel=vis.length>0&&vis.every(i=>multiSel.has(i.id));
+  vis.forEach(i=>{if(allSel)multiSel.delete(i.id);else multiSel.add(i.id);});
+  render();
+};
+$('wsort').onchange=e=>{
+  sortMode=e.target.value||'priority';
+  try{localStorage.setItem('workSortMode',sortMode);}catch(_){}
+  render();
+};
+$('ackBatch').onclick=()=>{
+  const vis=new Set(visible().map(i=>i.id));
+  multiSel.forEach(id=>{if(vis.has(id))post('ack',id);});
   multiSel.clear();render();};
 $('chatRestart').onclick=()=>{
   if(confirm('重启 ZCode 桌面？会中断它里面正在跑的其它轮次；重启后打开会话即可看到派发消息全文。'))
     postObj({cmd:'restartZcode'});
 };
-$('workGuide').onclick=()=>{activeTab=6;render();};
+$('workGuide').onclick=()=>{activeTab='guide';render();};
+$('workReset').onclick=()=>{filterStage='all';filterExe='';multiSel.clear();render();};
 // 系统/映射/应用页的动作按钮：状态机全在 Qt 侧，这里只发命令。
 $('sysRefresh').onclick=()=>postObj({cmd:'sysRefresh'});
 $('sysBridge').onclick=()=>postObj({cmd:'sysBridge'});
@@ -4150,9 +4292,10 @@ $('dchatList').addEventListener('scroll',()=>{
 });
 document.addEventListener('keydown',e=>{
   // 快捷键只属于待办页：Qt 侧事件流是 NoSelection/NoFocus，别的页也不接。
-  if(activeTab!==0 || !selected) return;
+  if(activeTab!=='work' || !selected) return;
   if(STATE.chat&&STATE.chat.id) return;  // 聊天页有自己的 Enter 发送
   if(e.target && (e.target.tagName==='INPUT'||e.target.tagName==='TEXTAREA')) return;
+  if(!visible().some(i=>i.id===selected)) return;  // 被筛选隐藏的卡不响应快捷键销账
   if(e.key==='Enter'){post(window.ZC_NOTICE?'raiseZcode':'open',selected);}
   else if(e.key==='Delete'){
     if(multiMode){multiSel.forEach(id=>post('ack',id));

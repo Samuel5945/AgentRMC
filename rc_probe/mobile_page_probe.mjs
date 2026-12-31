@@ -998,7 +998,7 @@ async function runShots(names) {
   const { chromium } = loadPlaywright();
   fs.mkdirSync(SHOTS, { recursive: true });
   const browser = await chromium.launch({ executablePath: CHROME });
-  for (const theme of ['light', 'dark']) {
+  for (const theme of (process.env.MOBILE_SHOT_THEMES||'light,dark').split(',')) {
     for (const name of names) {
       if (!SCENES[name]) { console.log('skip', name); continue; }
       const { ctx, page } = await openPage(browser, theme);
@@ -1061,8 +1061,73 @@ async function runFlow() {
   page.on('request', (r) => { if (r.url().endsWith('/m/action')) posts.push(JSON.parse(r.postData() || '{}')); });
   page.on('pageerror', (e) => console.log('[pageerror]', e.message));
   const cards = () => page.locator('#list .card').count();
+  const cardIds = () => page.locator('#list .card').evaluateAll((els) => els.map((e) => e.dataset.id));
 
-  ok(await cards() === 4, '初始 4 条待办', String(await cards()));
+  // —— 底部按钮化 + 阶段筛选/排序 + 多选只作用当前筛选（在销账用例前跑，保持 ACK 干净） ——
+  const tabbarGeo = await page.evaluate(() => {
+    const btns = [...document.querySelectorAll('#tabbar .tab')];
+    return btns.map((b) => {
+      const r = b.getBoundingClientRect(), cs = getComputedStyle(b);
+      return { h: r.height, radius: parseFloat(cs.borderTopLeftRadius), bg: cs.backgroundColor,
+        color: cs.color, hasIcon: !!b.querySelector('svg'), label: b.querySelector('.tlab')?.textContent || '',
+        current: b.getAttribute('aria-current'), active: b.classList.contains('active') };
+    });
+  });
+  ok(tabbarGeo.length === 3 && tabbarGeo.every((t) => t.h >= 48 && t.radius >= 8 && t.hasIcon && t.label)
+     && tabbarGeo[0].active && tabbarGeo[0].color === 'rgb(79, 140, 255)'
+     && tabbarGeo[0].current === 'page' && tabbarGeo[1].current === null
+     && tabbarGeo[1].color !== tabbarGeo[0].color
+     && (tabbarGeo[1].bg === 'rgba(0, 0, 0, 0)' || tabbarGeo[1].bg === 'transparent'),
+    '底部为 QQ 式纯图标文字栏：选中项强调色、无底框胶囊，带 aria-current', JSON.stringify(tabbarGeo));
+
+  const previewClean = await page.evaluate(() => ({
+    md: plainPreview('## 这次修复的内容\n- **原因**：在局域网第三台机器上\n- 改动：`builder/core/video.cpp` 与 [文档](https://example.com)'),
+    where: document.querySelector('#list .card .where')?.textContent || '',
+    msgText: document.querySelector('#list .card .msg')?.textContent || '',
+    subH: document.querySelector('#list .card .sub')?.getBoundingClientRect().height || 0,
+    hasAva: !!document.querySelector('#list .card .ava'),
+    msgWidth: (() => { const m = document.querySelector('#list .card .msg'); return m ? m.getBoundingClientRect().width : 0; })(),
+    subWidth: (() => { const s = document.querySelector('#list .card .sub'); return s ? s.getBoundingClientRect().width : 0; })(),
+  }));
+  ok(previewClean.md === '这次修复的内容： 原因：在局域网第三台机器上 改动：builder/core/video.cpp 与 文档'
+     && !/\*\*|##|`/.test(previewClean.msgText) && previewClean.subH <= 24
+     && previewClean.hasAva && previewClean.msgWidth <= previewClean.subWidth + 1,
+    '列表为 QQ 式头像+两行布局，正文摘要剥掉 Markdown 符号且单行收起', JSON.stringify(previewClean));
+
+  ok(await cards() === 7, '初始 7 条待办（夹具 ITEMS 全量）', String(await cards()));
+  const prioOrder = await cardIds();
+  ok(JSON.stringify(prioOrder) === JSON.stringify(['a1', 'a2', 'a5', 'a3', 'a6', 'a4', 'a7']),
+    '默认优先级排序：待处理→待验收→进行中，同档等得越久越靠前', JSON.stringify(prioOrder));
+  await page.click('.wstage[data-stage="review"]');
+  await page.waitForTimeout(80);
+  ok(JSON.stringify(await cardIds()) === JSON.stringify(['a3', 'a6']), '点「待验收」只显示待验收卡片', JSON.stringify(await cardIds()));
+  ok(JSON.stringify(await page.locator('#stageRow .wn').allTextContents()) === JSON.stringify(['7', '3', '2', '2']),
+    '筛选后各阶段数量不互吞', JSON.stringify(await page.locator('#stageRow .wn').allTextContents()));
+  const stageFit = await page.evaluate(() => {
+    const row = document.getElementById('stageRow'), rr = row.getBoundingClientRect();
+    const sort = document.getElementById('workSort'), sr = sort.getBoundingClientRect();
+    return { noHScroll: row.scrollWidth <= row.clientWidth + 1,
+      allInRow: [...row.children].every((b) => { const r = b.getBoundingClientRect(); return r.left >= rr.left - 1 && r.right <= rr.right + 1 && r.height >= 30 && r.height <= 40; }),
+      rowH: +rr.height.toFixed(1), sortH: +sr.height.toFixed(1),
+      sameRow: Math.abs((rr.top + rr.bottom) / 2 - (sr.top + sr.bottom) / 2) <= 4,
+      compact: rr.height <= 46 && sr.height >= 36 && sr.height <= 44 };
+  });
+  ok(stageFit.noHScroll && stageFit.allInRow && stageFit.sameRow && stageFit.compact,
+    '阶段分段与排序紧凑单行（触控热区靠伪元素保持 ≥44px）', JSON.stringify(stageFit));
+  await page.selectOption('#workSort', 'updated');
+  await page.waitForTimeout(80);
+  ok(JSON.stringify(await cardIds()) === JSON.stringify(['a6', 'a3']), '待验收按「最近活跃」排序', JSON.stringify(await cardIds()));
+  await page.selectOption('#workSort', 'priority');
+  // 多选只全选当前筛选：待验收 2 条，不能把隐藏的待处理/进行中勾进来。
+  await page.click('#multiSw');
+  await page.click('#batchAll');
+  await page.waitForTimeout(60);
+  const scopedSel = await page.evaluate(() => [...MULTI.sel].sort());
+  ok(JSON.stringify(scopedSel) === JSON.stringify(['a3', 'a6']), '多选「全选」只作用当前筛选（待验收 2 条）', JSON.stringify(scopedSel));
+  await page.click('#batchCancel');
+  await page.click('.wstage[data-stage="all"]');
+  await page.waitForTimeout(60);
+
   await page.evaluate(() => { window.__stableCard = document.querySelector('#list .card'); });
   const multiHeight = await page.locator('#multiSw').evaluate((el) => el.getBoundingClientRect().height);
   ok(multiHeight >= 44, '多选按钮触控高度 ≥44px', String(multiHeight));
@@ -1070,7 +1135,7 @@ async function runFlow() {
   await page.click('#multiSw');
   await page.waitForTimeout(150);
   ok(await page.isVisible('#batchBar'), '多选条出现');
-  ok(await page.locator('#list .card.multi').count() === 4, '所有卡片进入多选态');
+  ok(await page.locator('#list .card.multi').count() === 7, '所有卡片进入多选态');
   ok(await page.evaluate(() => window.__stableCard === document.querySelector('#list .card')), '进入多选不重建卡片');
   ok(await page.locator('#multiSw').evaluate((el) => el.closest('#workHint') !== null), '多选入口在提示行而非顶栏');
   await page.locator('#list .card').nth(0).click();
@@ -1083,7 +1148,7 @@ async function runFlow() {
   ok(await page.evaluate(() => window.__stableCard === document.querySelector('#list .card')), '相同轮询数据不重排列表');
   await page.click('#batchAll');
   await page.waitForTimeout(120);
-  ok((await page.textContent('#batchCount')).includes('4'), '全选后计数=4', await page.textContent('#batchCount'));
+  ok((await page.textContent('#batchCount')).includes('7'), '全选后计数=7', await page.textContent('#batchCount'));
   ok((await page.textContent('#batchAll')).includes('全不选'), '全选后按钮变「全不选」');
   await page.click('#batchCancel');
   await page.waitForTimeout(150);
@@ -1101,9 +1166,9 @@ async function runFlow() {
   posts.length = 0;
   await page.evaluate(() => window.__swipe(document.querySelectorAll('#list .card')[0], -120, 6, false));
   await page.waitForTimeout(150);
-  ok(await page.locator('#list .card.gone').count() >= 1 || await cards() === 3, '左滑后卡片开始收走');
+  ok(await page.locator('#list .card.gone').count() >= 1 || await cards() === 6, '左滑后卡片开始收走');
   await page.waitForTimeout(700);
-  ok(await cards() === 3, '左滑后列表少一条', String(await cards()));
+  ok(await cards() === 6, '左滑后列表少一条', String(await cards()));
   ok(posts.some((p) => p.cmd === 'ack'), '发出 ack 请求', JSON.stringify(posts));
   ok(await page.isVisible('#toast'), '销账后弹出提示');
   ok((await page.textContent('#toast')).includes('已标记'), '提示文案是「已标记」', await page.textContent('#toast'));
@@ -1113,7 +1178,7 @@ async function runFlow() {
   await page.waitForTimeout(400);
   ok(posts.some((p) => p.cmd === 'open'), '右滑发出 open 请求', JSON.stringify(posts));
   ok((await page.textContent('#toast')).includes('正在打开'), '右滑提示「正在打开」', await page.textContent('#toast'));
-  ok(await cards() === 3, '右滑不删卡片', String(await cards()));
+  ok(await cards() === 6, '右滑不删卡片', String(await cards()));
   ok(!(await page.isVisible('#pchat')), '右滑不附带误进聊天页');
 
   posts.length = 0;
@@ -1155,7 +1220,7 @@ async function runFlow() {
   await page.waitForTimeout(120);
   ok(await page.locator('#list .card.gone').count() === 2, '批量销账两张卡片错峰收走');
   await page.waitForTimeout(1000);
-  ok(await cards() === 1, '批量销账后只剩一条', String(await cards()));
+  ok(await cards() === 4, '批量销账后从 6 条减到 4 条', String(await cards()));
   ok(posts.filter((p) => p.cmd === 'ack').length === 2, '批量销账只发两次 ack', JSON.stringify(posts));
   ok(!(await page.isVisible('#batchBar')), '批量完成后退出多选');
 
@@ -1241,7 +1306,7 @@ async function runFlow() {
   ok(await page.locator('#papps .appcard .adel').count() === 0, '退出编辑态后删除按钮消失');
   await page.click('#tabbar .tab[data-tab="1"]');
   await page.waitForSelector('#sessList .sescard');
-  ok(await page.locator('#agentChips .chip').count() === 2, '会话目录按 Agent 列出');
+  ok(await page.locator('#agentChips .chip').count() === 3, '会话目录按 Agent 列出', String(await page.locator('#agentChips .chip').count()));
   ok(await page.locator('#agentChips .chip').nth(0).evaluate((el) => el.classList.contains('on')), '默认选中最近 Agent');
   ok(await page.locator('#sessList .sescard').count() === 6, '展示所选 Agent 的完整项目会话');
   ok(await page.locator('#sessList .projhead').count() === 6, '项目、未分组、已归档分别成组');

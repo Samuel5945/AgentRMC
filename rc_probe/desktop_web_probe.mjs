@@ -82,6 +82,87 @@ page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 await page.setContent(html(), { waitUntil: 'load' });
 const tabs = await page.locator('#tabs .tab').allTextContents();
 console.log('tabs=', tabs.join(' / '));
+
+// —— 首页固定「待我处理」+ 页签顺序 + 阶段筛选/排序/批量作用域 ——
+await page.evaluate(() => {
+  window.__posts = [];
+  window.chrome.webview.postMessage = (o) => { window.__lastPost = o; window.__posts.push(o); };
+  const now = Date.now(), iso = (ms) => new Date(ms).toISOString();
+  window.__setState({
+    theme: { bg: '#f3f5f8', 'card.bg': '#fff', 'card.bg2': '#eef1f5', text: '#171e2a' },
+    work: {
+      attention_count: 4,
+      items: [
+        { id: 'r1', title: 'Qoder', agent_exe: 'Qoder.exe', stage: 'review', message: '验收-新',
+          updated_at: iso(now - 5 * 60e3), attention_since: iso(now - 5 * 60e3), done: false },
+        { id: 'n1', title: 'ZCode', agent_exe: 'ZCode.exe', stage: 'needs-me', message: '待处理-最久',
+          updated_at: iso(now - 30 * 60e3), attention_since: iso(now - 30 * 60e3), done: false },
+        { id: 'w1', title: 'WorkBuddy', agent_exe: 'WorkBuddy.exe', stage: 'working', message: '进行中-最新',
+          updated_at: iso(now - 1 * 60e3), done: false },
+        { id: 'n2', title: 'Qoder', agent_exe: 'Qoder.exe', stage: 'needs-me', message: '待处理-次新',
+          updated_at: iso(now - 10 * 60e3), attention_since: iso(now - 10 * 60e3), done: false },
+        { id: 'r2', title: 'Qoder', agent_exe: 'Qoder.exe', stage: 'review', message: '验收-最久',
+          updated_at: iso(now - 50 * 60e3), attention_since: iso(now - 50 * 60e3), done: false },
+      ],
+    },
+    workers: [{ exe: 'Qoder.exe', name: 'Qoder', alive: true }, { exe: 'ZCode.exe', name: 'ZCode', alive: true }],
+    health: { bridge: true, workers: [{ alive: true }] }, header: {}, left: {}, system: {}, keymap: {}, apps: {}, guide: {}, dispatch: {}, chat: null,
+  });
+});
+const rowIds = () => page.locator('#list .row .l2').allTextContents();
+const defaultOrder = await rowIds();
+const chipCountsAll = await page.locator('#chips .fbtn .n').allTextContents();
+await page.click('#chips .fbtn[data-stage="review"]');
+const reviewRows = await rowIds();
+const chipCountsFiltered = await page.locator('#chips .fbtn .n').allTextContents();
+await page.selectOption('#wsort', 'updated');
+const reviewUpdatedOrder = await rowIds();
+await page.selectOption('#wsort', 'priority');
+await page.click('#multi');
+await page.click('#selAllVis');
+await page.click('#ackBatch');
+await page.waitForTimeout(60);
+const ackPosts = await page.evaluate(() => window.__posts.filter((p) => p.cmd === 'ack').map((p) => p.id));
+await page.click('#multi');
+// 切到进行中再筛一个空阶段：Qoder 在 working 下无卡，空态应给「查看全部待办」复位。
+await page.selectOption('#filter', 'ZCode.exe');
+await page.click('#chips .fbtn[data-stage="review"]');
+const emptyShown = await page.locator('#empty').isVisible();
+const resetShown = await page.locator('#workReset').isVisible();
+await page.click('#workReset');
+const resetRows = await rowIds();
+// 逐一点击全部页签，验证按 key 切换对应面板（不再依赖写死下标）。
+const panelFor = { work: '#work', dispatch: '#dispatch', apps: '#apps', keymap: '#keymap', system: '#system', events: '#events', guide: '#guide' };
+const tabPanelsOk = [];
+for (const [key, sel] of Object.entries(panelFor)) {
+  await page.click(`#tabs .tab[data-tab-key="${key}"]`);
+  tabPanelsOk.push(await page.locator(sel).evaluate((el) => !el.hidden));
+}
+await page.click('#tabs .tab[data-tab-key="work"]');
+const workBackVisible = await page.locator('#work').evaluate((el) => !el.hidden);
+const expectedTabs = ['待我处理', '派发', '应用', '按键映射', '系统', '事件流', '使用引导'];
+const filterSortOk = JSON.stringify(tabs) === JSON.stringify(expectedTabs)
+  && JSON.stringify(defaultOrder) === JSON.stringify(['待处理-最久', '待处理-次新', '验收-最久', '验收-新', '进行中-最新'])
+  && JSON.stringify(reviewRows) === JSON.stringify(['验收-最久', '验收-新'])
+  && JSON.stringify(chipCountsAll) === JSON.stringify(['5', '2', '2', '1'])
+  && JSON.stringify(chipCountsFiltered) === JSON.stringify(chipCountsAll)
+  && JSON.stringify(reviewUpdatedOrder) === JSON.stringify(['验收-新', '验收-最久'])
+  && JSON.stringify(ackPosts.slice().sort()) === JSON.stringify(['r1', 'r2'])
+  && emptyShown && resetShown && resetRows.length === 5
+  && tabPanelsOk.every(Boolean) && workBackVisible;
+console.log('filterSortOk=', filterSortOk, 'defaultOrder=', defaultOrder.join(','), 'ackPosts=', ackPosts.join(','),
+  'reviewRows=', reviewRows.join(','), 'reviewUpdated=', reviewUpdatedOrder.join(','),
+  'chipCounts=', chipCountsAll.join(','), 'empty/reset/len=', emptyShown, resetShown, resetRows.length,
+  'tabPanels=', tabPanelsOk.join(','), workBackVisible);
+if (!filterSortOk) { console.log('filterSort assertions failed'); }
+await page.evaluate(() => {
+  window.__setState({
+    theme: { bg: '#f3f5f8', 'card.bg': '#fff', 'card.bg2': '#eef1f5', text: '#171e2a' },
+    work: { items: [], attention_count: 0 }, workers: [], health: { bridge: true }, header: {}, left: {},
+    system: {}, keymap: {}, apps: {}, guide: {}, dispatch: {}, chat: null,
+  });
+});
+
 await page.locator('#tabs .tab').nth(1).click();
 await page.evaluate((c) => window.__setSessions(c), MOCK_CATALOG);
 await page.waitForSelector('#dspList .dspsess');
@@ -180,7 +261,7 @@ console.log('openPost=', JSON.stringify(openPost));
 console.log('sendPost=', JSON.stringify(sendPost), 'draftBeforeResult=', sendDraft);
 console.log('failedNotice=', failedNotice, 'okNotice=', okNotice, 'backToDispatch=', backToDispatch);
 console.log('errors=', errors.length ? errors : 'none');
-const ok = dchatVisible && backToDispatch && archivedClosed && activeOpen === 1
+const ok = filterSortOk && dchatVisible && backToDispatch && archivedClosed && activeOpen === 1
   && tabs[0] === '待我处理' && tabs[1] === '派发'
   && liveRows === 1 && liveText.includes('思考：')
   && groupLabels.includes('tuwen-editor · githubrepos')

@@ -57,8 +57,8 @@ function shellHtml() {
   const src = fs.readFileSync(CPP, 'utf8');
   const chunks = [...src.matchAll(/R"HTML\(([\s\S]*?)\)HTML"/g)].map((m) => m[1]);
   if (chunks.length < 3) throw new Error('WorkWebView.cpp 里的 R"HTML 段数量不对');
-  // 首帧 STATE 用占位对象，随后 __setState 覆盖。
-  return chunks[0] + '{}' + chunks[2];
+  // 首帧 STATE 用占位对象（chunks[1] 是 `let STATE = `），随后 __setState 覆盖。
+  return chunks[0] + chunks[1] + '{}' + chunks[2];
 }
 
 const THEMES = {
@@ -421,10 +421,10 @@ function stateFor(page, themeName) {
 const PAGES = [
   { key: 'inbox', tab: 0, name: '待我处理' },
   { key: 'dispatch', tab: 1, name: '派发' },
-  { key: 'events', tab: 2, name: '事件流' },
-  { key: 'system', tab: 3, name: '系统' },
-  { key: 'keymap', tab: 4, name: '按键映射' },
-  { key: 'apps', tab: 5, name: '应用' },
+  { key: 'apps', tab: 2, name: '应用' },
+  { key: 'keymap', tab: 3, name: '按键映射' },
+  { key: 'system', tab: 4, name: '系统' },
+  { key: 'events', tab: 5, name: '事件流' },
   { key: 'guide', tab: 6, name: '使用引导' },
   { key: 'chat', tab: 0, name: '会话聊天' },
 ];
@@ -471,9 +471,9 @@ async function runSelectShots(browser, tmp) {
     await page.waitForTimeout(120);
     await page.evaluate(({ s, tab }) => {
       window.__setState(s);
-      const btns = [...document.querySelectorAll('.tab')];
+      const btns = [...document.querySelectorAll('#tabs .tab')];
       if (btns[tab]) btns[tab].click();
-    }, { s: stateFor('keymap', themeName), tab: 4 });
+    }, { s: stateFor('keymap', themeName), tab: 3 });
     await page.waitForTimeout(220);
     await page.click('#kmScene');
     await page.waitForTimeout(260);
@@ -551,7 +551,7 @@ async function runSelectShots(browser, tmp) {
   await page.waitForTimeout(120);
   await page.evaluate((s) => {
     window.__setState(s);
-    const btns = [...document.querySelectorAll('.tab')];
+    const btns = [...document.querySelectorAll('#tabs .tab')];
     if (btns[0]) btns[0].click();
   }, stateFor('inbox', 'light'));
   await page.waitForTimeout(180);
@@ -563,7 +563,7 @@ async function runSelectShots(browser, tmp) {
       return { id, h: +b.height.toFixed(2), top: +b.top.toFixed(2),
         bottom: +b.bottom.toFixed(2) };
     });
-    const workHead = measure(['filter', 'multi', 'clear']);
+    const workHead = measure(['chips', 'wsort', 'filter', 'multi']);
     const lv = document.getElementById('lvoice');
     const lr = document.getElementById('lremote');
     const oldH = lv.hidden;
@@ -575,7 +575,7 @@ async function runSelectShots(browser, tmp) {
     return { workHead, vrow };
   });
   for (const [name, arr, what] of [
-    ['待办头部', others.workHead, 'select #filter 与 .ghost 按钮'],
+    ['待办头部', others.workHead, 'select #wsort / #filter 与 .ghost 按钮'],
     ['语音主界面底行', others.vrow, 'select #vBackend2 与 .btn 按钮'],
   ]) {
     const hs = arr.map((x) => x.h);
@@ -627,7 +627,7 @@ async function main() {
       // 派发页的会话目录走独立接口（不进 5 秒整窗 state），和真实外壳同一条路。
       if (typeof window.__setSessions === 'function') window.__setSessions(sessions);
       // 切页签：直接点按钮，和真人操作同一条路径。
-      const btns = [...document.querySelectorAll('.tab')];
+      const btns = [...document.querySelectorAll('#tabs .tab')];
       if (btns[tab]) btns[tab].click();
     }, {
       s: stateFor(job.page.key, job.themeName),

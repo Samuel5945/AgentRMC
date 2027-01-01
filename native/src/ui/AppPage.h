@@ -25,6 +25,8 @@ public:
     // 手机页图标（GET /m/appicon?id=）：按 id 返回高分辨率 PNG 字节；
     // 未知 id / 空图标返回空。图标版本号随 rebuild 递增，URL 带它做缓存失效。
     QByteArray webIconPng(const QString &id);
+    // 目录内应用已解析的真实图标（iconCache_，不含手绘占位）；供待办头像使用。
+    QIcon iconForAppId(const QString &id) const { return iconCache_.value(id); }
     qint64 webIconRev() const { return iconRev_; }
     void webLaunch(const QString &id);
     QJsonObject webAddApp(const QString &name, const QString &path,

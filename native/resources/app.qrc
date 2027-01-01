@@ -9,6 +9,9 @@
         <file>icons/close.svg</file>
         <file>icons/app-codex.png</file>
         <file>icons/app-wallpaper-engine.png</file>
+        <file>icons/agent-qoder.png</file>
+        <file>icons/agent-deepseek.png</file>
+        <file>icons/agent-opensquilla.png</file>
         <file alias="icons/icon.ico">../../assets/icon.ico</file>
         <file alias="remote/pairing-earbuds.png">../../assets/remote/pairing-earbuds-v2.png</file>
     </qresource>

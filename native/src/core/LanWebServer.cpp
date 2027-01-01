@@ -440,6 +440,11 @@ void LanWebServer::setAppIconProvider(
     appIconProvider_ = std::move(provider);
 }
 
+void LanWebServer::setAgentIconProvider(
+    std::function<QByteArray(const QString &agent)> provider) {
+    agentIconProvider_ = std::move(provider);
+}
+
 void LanWebServer::setUploadHandler(
     std::function<QJsonObject(const QJsonObject &, const QByteArray &)> handler) {
     uploadHandler_ = std::move(handler);
@@ -1306,6 +1311,25 @@ void LanWebServer::route(QTcpSocket *socket, const QByteArray &method,
                "X-Content-Type-Options: nosniff\r\n", "private, max-age=86400");
         return;
     }
+    // 待办页头像图标：宿主的程序真实图标（前端圆形裁剪），同样带鉴权与私有缓存。
+    if (path == "/m/agenticon" && method == "GET") {
+        if (authDevice(headerLines) < 0) {
+            finish(socket, "401 Unauthorized");
+            return;
+        }
+        const QString agent = queryValue(query, "agent");
+        const QByteArray png =
+            (!agent.isEmpty() && agentIconProvider_)
+                ? agentIconProvider_(agent)
+                : QByteArray();
+        if (png.isEmpty()) {
+            finish(socket, "404 Not Found");
+            return;
+        }
+        finish(socket, "200 OK", png, "image/png",
+               "X-Content-Type-Options: nosniff\r\n", "private, max-age=86400");
+        return;
+    }
     if (path.startsWith("/m/theme/") && method == "GET") {
         if (authDevice(headerLines) < 0) {
             finish(socket, "401 Unauthorized");
@@ -2000,10 +2024,6 @@ QString LanWebServer::mobileHtml() const {
  .dot.on{background:var(--ok)}
  .dot.bad{background:var(--danger)}
  .spacer{margin-left:auto}
- .pill{font-size:11px;color:var(--muted);border:1px solid var(--w14);
-   background:var(--w6);border-radius:999px;padding:3px 10px}
- .pill.on{color:var(--ok);font-weight:600;border-color:transparent;
-   background:var(--w6);background:color-mix(in srgb,var(--ok) 12%,transparent)}
  #offline{flex:0 0 auto;margin:0 14px 6px;padding:8px 12px;border-radius:10px;
    font-size:13px;color:var(--pending);background:var(--w6);border:1px solid var(--w14)}
  #pages{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
@@ -2011,13 +2031,12 @@ QString LanWebServer::mobileHtml() const {
  .scroll{flex:1;min-height:0;overflow-y:auto;scrollbar-width:none;
    padding:6px 14px 18px;-webkit-overflow-scrolling:touch}
  .scroll::-webkit-scrollbar{width:0;height:0}
-/* 待办列表参考 QQ 消息列表：纯白/实色底 + 左侧方圆形头像 + 右侧两行文字，
+/* 待办列表参考 QQ 消息列表：纯白/实色底 + 左侧圆形程序图标头像 + 右侧两行文字，
    不做边框卡片盒；行间只靠留白分隔，按压/选中才浮出圆角底色。
    分两层：.hint 是手势底下露出来的动作提示，.face 是行面。 */
 body.worktab #top,body.worktab #pwork,body.worktab #tabbar{background:var(--surface)}
 /* 美术主题 card.bg 是半透明：行面自身留半透明质感，页头/列表区不再叠一层，避免插画被压黑或出现条纹。 */
 body.art.worktab #top,body.art.worktab #pwork,body.art.worktab #tabbar{background:transparent}
-body.art .bar{border-color:transparent}
 #pwork #list.scroll{padding:4px 6px 14px}
 .card{position:relative;margin-bottom:2px;border-radius:13px;overflow:hidden;
   background:transparent;touch-action:pan-y;-webkit-user-select:none;user-select:none;
@@ -2029,15 +2048,12 @@ body.art .bar{border-color:transparent}
     background .14s ease,padding-left .2s ease;
   will-change:transform}
 .face:active{background:var(--w8)}
-.ava{position:relative;flex:0 0 50px;width:50px;height:50px;border-radius:13px;
+.ava{position:relative;flex:0 0 50px;width:50px;height:50px;border-radius:50%;
   display:flex;align-items:center;justify-content:center;color:#fff;
-  font-weight:700;line-height:1;letter-spacing:.2px;flex-shrink:0;
-  box-shadow:inset 0 0 0 1px rgba(255,255,255,.10)}
+  font-weight:700;line-height:1;letter-spacing:.2px;flex-shrink:0}
+.ava-ic{position:absolute;inset:0;width:100%;height:100%;border-radius:50%;
+  object-fit:cover;display:block;background:var(--surface)}
 .cbody{flex:1 1 auto;min-width:0;padding-top:2px}
-/* .bar 复用为头像右下角阶段状态点（QQ/微信在线圆点），环色与行面一致。 */
-.bar{position:absolute;right:-2px;bottom:-2px;width:13px;height:13px;
-  border-radius:50%;border:2.5px solid var(--surface);box-sizing:border-box;
-  transition:opacity .16s ease}
 /* 滑动提示：右滑露左边「启动 Agent」，左滑露右边「标为已处理」。
    底色用 ::before 上色再压不透明度，换主题不用改这里。 */
 .hint{position:absolute;inset:0;display:flex;align-items:center;gap:5px;
@@ -2103,7 +2119,6 @@ body.art .bar{border-color:transparent}
 /* 多选：行原位让出勾选圈，选中整行淡色高亮；不再整表重建。 */
 .card.sel .face{background:var(--a26)}
 .card.multi .face{padding-left:44px}
-.card.multi .bar{opacity:0}
 .card.multi .zrestart{display:none}
 .chk{position:absolute;left:9px;top:23px;width:24px;height:24px;border-radius:50%;
   border:2px solid var(--w30);background:var(--surface);display:flex;align-items:center;
@@ -2157,7 +2172,7 @@ body.art .bar{border-color:transparent}
   border:1px solid var(--w14);background:var(--panel,var(--surface));
   box-shadow:0 7px 22px var(--w14);
   opacity:0;transform:translateY(10px);
-  transition:opacity .18s ease,transform .18s ease}
+)HTML") + QString::fromUtf8(R"HTML(  transition:opacity .18s ease,transform .18s ease}
 #dlHud.on{opacity:1;transform:none}
 )HTML") + QString::fromUtf8(R"HTML(#dlHud[hidden]{display:none !important}
 /* 浮层亮着时提示往上让一位：浮层顶在底部按钮栏上方、高约 60px，原位会压到文件名。 */
@@ -2526,9 +2541,48 @@ body.dling #toast{bottom:calc(150px + env(safe-area-inset-bottom,0px))}
  #sessRefresh{flex:0 0 auto;min-height:44px;padding:0 4px;border:0;
    background:transparent;color:var(--accent);font-size:12.5px;font-weight:600}
  #sessRefresh:disabled{opacity:.45}
- #agentChips{flex:0 0 auto;display:flex;gap:7px;padding:0 14px 9px;
-   overflow-x:auto;scrollbar-width:none}
- #agentChips::-webkit-scrollbar{display:none}
+ #agentChips{flex:0 0 auto;display:flex;flex-wrap:nowrap;align-items:flex-start;
+   gap:8px;padding:6px 14px 9px;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
+ #agentChips::-webkit-scrollbar{display:none;width:0;height:0}
+ #agentEditBtn{flex:0 0 auto;min-height:44px;padding:0 4px;border:0;
+   background:transparent;color:var(--accent);font-family:inherit;
+   font-size:12.5px;font-weight:600}
+ #agentEditBtn.on{font-weight:700}
+ #agentEditBtn[hidden]{display:none !important}
+ .ag-item{position:relative;flex:0 0 64px;width:64px;padding:2px 0 0;border:0;
+   background:transparent;display:flex;flex-direction:column;align-items:center;
+   font-family:inherit;color:var(--text-dim);-webkit-tap-highlight-color:transparent}
+ .ag-circle{position:relative;width:44px;height:44px;border-radius:50%;box-sizing:border-box;
+   border:2px solid transparent;display:flex;align-items:center;justify-content:center;
+   color:#fff;font-weight:700;font-size:15px;box-shadow:none;
+   transition:border-color .15s ease,transform .15s ease}
+ .ag-item:active .ag-circle{transform:scale(.93)}
+ .ag-img{position:absolute;inset:0;width:100%;height:100%;border-radius:50%;
+   object-fit:cover;display:block;background:var(--surface)}
+ .ag-name{max-width:64px;margin-top:4px;font-size:10px;line-height:13px;
+   color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .ag-item.on .ag-circle{border-color:var(--accent)}
+ .ag-item.on .ag-name{color:var(--accent);font-weight:600}
+ .ag-badge{position:absolute;top:1px;left:3px;width:18px;height:18px;border-radius:50%;
+   display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;
+   line-height:1;color:#fff;box-shadow:0 1px 4px rgba(0,0,0,.22);z-index:2;pointer-events:none}
+ .ag-badge.rm{background:var(--danger)}
+ .ag-badge.add{background:var(--ok)}
+ .ag-hidden .ag-circle{opacity:.5}
+ .ag-hidden .ag-name{color:var(--faint)}
+ .ag-sep{flex:0 0 auto;align-self:center;width:1px;height:36px;background:var(--w14);margin:4px 2px}
+ .ag-tool-btn{flex:0 0 auto;align-self:center;min-height:36px;margin:4px 2px 0 4px;
+   padding:0 11px;border-radius:10px;border:1px solid var(--a64);background:var(--a26);
+   color:var(--accent);font-family:inherit;font-size:11.5px;font-weight:600;white-space:nowrap}
+ #agUndoBar{position:fixed;left:16px;right:16px;z-index:2147483001;
+   bottom:calc(74px + env(safe-area-inset-bottom));display:flex;align-items:center;
+   gap:10px;padding:10px 12px;border-radius:14px;background:var(--panel,var(--surface));
+   border:1px solid var(--w18);box-shadow:0 10px 28px rgba(0,0,0,.2);color:var(--text);font-size:12.5px}
+ #agUndoBar[hidden]{display:none !important}
+ #agUndoTxt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ #agUndoBtn{flex:0 0 auto;border:0;background:var(--a26);color:var(--accent);font-weight:600;
+   font-size:12.5px;border-radius:8px;padding:6px 12px;font-family:inherit}
+ #agUndoClose{flex:0 0 auto;border:0;background:transparent;color:var(--muted);font-size:16px;padding:2px 6px}
  .chip{flex:0 0 auto;display:flex;align-items:center;gap:6px;min-height:40px;
    padding:0 12px;border-radius:12px;border:1px solid var(--w14);
    background:var(--w6);color:var(--text-dim);font-size:13px}
@@ -2594,7 +2648,7 @@ body.dling #toast{bottom:calc(150px + env(safe-area-inset-bottom,0px))}
  .searrow{flex:0 0 auto;font-size:20px;line-height:1;color:var(--faint)}
  .dempty{flex:1;display:flex;align-items:center;justify-content:center;
    flex-direction:column;gap:8px;padding:34px 24px;text-align:center}
- .dempty h3{margin:0;font-size:15px}
+)HTML") + QString::fromUtf8(R"HTML( .dempty h3{margin:0;font-size:15px}
  .dempty p{margin:0;font-size:12.5px;line-height:1.7;color:var(--muted)}
  .dload{display:flex;align-items:center;justify-content:center;gap:8px;
    padding:30px 0;color:var(--muted2);font-size:13px}
@@ -2948,7 +3002,6 @@ body.dling #toast{bottom:calc(150px + env(safe-area-inset-bottom,0px))}
   <span class="logo">A</span><span class="brand">AgentRMC</span>
   <span class="dot" id="netDot"></span>
   <span class="spacer"></span>
-  <span class="pill" id="listenPill">未监听</span>
  </div>
  <div id="offline" hidden>连接不上电脑，正在重试…</div>
  <div id="pages">
@@ -2985,6 +3038,7 @@ body.dling #toast{bottom:calc(150px + env(safe-area-inset-bottom,0px))}
      <p class="dsub" id="dispatchCount">先看上下文，再决定派给谁</p>
     </div>
     <button id="sessNew" hidden>＋ 新建任务</button>
+    <button id="agentEditBtn" type="button" hidden aria-pressed="false">编辑</button>
     <button id="sessRefresh">刷新</button>
    </div>
    <div id="agentChips"></div>
@@ -3146,6 +3200,7 @@ body.dling #toast{bottom:calc(150px + env(safe-area-inset-bottom,0px))}
 </div>
 <div id="dlSay" class="sr" role="status"></div>
 <div id="toast"></div>
+<div id="agUndoBar" hidden role="status"><span id="agUndoTxt"></span><button type="button" id="agUndoBtn">撤销</button><button type="button" id="agUndoClose" aria-label="关闭">×</button></div>
 <script>
 )HTML") + QString::fromUtf8(R"HTML(let STATE=null,tab=0,timer=null,lastSig='',appsSig='',APPS_EDITING=false;
 const AP_ICON_EDIT='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H6.5A2.5 2.5 0 0 0 4 6.5v11A2.5 2.5 0 0 0 6.5 20h11a2.5 2.5 0 0 0 2.5-2.5V13"/><path d="M17.8 3.2a2.12 2.12 0 0 1 3 3L11 16l-4 1 1-4 9.8-9.8Z"/></svg>';
@@ -3159,6 +3214,7 @@ function chatProjectPath(){
 let chatId='',chatMsgs=[],chatIds=new Set(),chatTotal=0,chatHasMore=false,chatLoading=false,chatAtBottom=true,chatMeta={},chatModel='',chatLive=null;
 let chatKind='work',chatExe='',chatSession='',chatProject='',chatAgentName='',chatCanDispatch=true;
 let CATALOG=null,catalogLoading=false,catalogAt=0,catalogError='',dispatchSig='',selectedExe='';
+let AGENT_EDIT=false,agUndoTimer=null,agUndoFn=null;const AGENT_PENDING=new Set();
 const GROUP_STATE=new Map();  // 项目折叠态：跨轮询/切换 Agent/进出聊天保持
 const $=id=>document.getElementById(id);
 const COLOR={'needs-me':'var(--pending)','review':'var(--ok)','working':'var(--info)'};
@@ -3433,7 +3489,7 @@ let WHERE_HITS={};
 function whereLabel(it){
  let w=where(it);
  if(!it.session_id||w.indexOf('会话 ')===0||w==='未关联会话') return w;
- if((WHERE_HITS[(it.title||'')+'|'+w]||0)>1){
+)HTML") + QString::fromUtf8(R"HTML( if((WHERE_HITS[(it.title||'')+'|'+w]||0)>1){
 )HTML") + QString::fromUtf8(R"HTML(  if(it.session_title&&w!==it.session_title){
    const t=it.session_title;
    w+=' · '+(t.length>12?t.slice(0,12)+'…':t);
@@ -3602,9 +3658,15 @@ function card(it){
  ava.style.background='linear-gradient(145deg,'+sp.c1+','+sp.c2+')';
  ava.style.fontSize=sp.txt.length>=2?'15px':'22px';
  ava.textContent=sp.txt;
- const bar=document.createElement('div');bar.className='bar';
- bar.style.background=stageColor(it);
- ava.append(bar);
+ // 程序真实图标盖在字母兜底上层：加载成功自然遮住字母；404/加载失败移除自己露出字母。
+ // 圆形裁剪由 CSS border-radius:50% + object-fit:cover 完成；右下角不挂阶段状态点。
+ if(it.icon){
+  const im=document.createElement('img');
+  im.className='ava-ic';im.alt='';im.decoding='async';
+  im.onerror=()=>{im.remove();};
+  im.src=String(it.icon);
+  ava.append(im);
+ }
  const bodyEl=document.createElement('div');bodyEl.className='cbody';
  const l1=document.createElement('div');l1.className='l1';
  const name=document.createElement('span');name.className='name';name.textContent=it.title||'';
@@ -3714,7 +3776,7 @@ function card(it){
  return el;
 }
 // ---------- 聊天页：点卡片进入，打开即最新，旧记录上翻按页加载 ----------
-function msgKey(m){return m.id||(m.at+'|'+m.role+'|'+(m.text||'').slice(0,80));}
+)HTML") + QString::fromUtf8(R"HTML(function msgKey(m){return m.id||(m.at+'|'+m.role+'|'+(m.text||'').slice(0,80));}
 // 手机上传的附件在正文里是「请查看文件：<PC 绝对路径>」——那是给 agent 按路径
 // 读文件用的，对用户没意义。渲染时把这行摘掉，换成缩略图/附件条
 // （2026-11-18 用户反馈：「不是局域网传输嘛，怎么是串路径」）。
@@ -5701,59 +5763,153 @@ async function loadSessions(force){
   if(tab===1&&!chatId)renderDispatch();
  }
 }
+// 横排圆形小图标：真实程序图标圆形裁剪（服务端 /m/agenticon），下垫短字标兜底。
+// 普通态轻点只切换选中；移除/恢复统一进「编辑」模式（带 − / + 角标 + 撤销条，不弹 confirm）。
+function agentShortLabel(name){
+ const n=String(name||'');
+ if(n==='DeepSeek Harness')return 'DeepSeek';
+ if(n==='WorkBuddy AI')return 'Buddy AI';
+ if(n==='WorkBuddy')return 'Buddy';
+ return n||'Agent';
+}
+// 纯图标圆标：不放字母占位；服务端对 7 个候选都有真实/官方图标 PNG，万一加载失败也只换中性图形图标。
+const AG_ICON_FALLBACK='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#8a94a3" stroke-width="2"><rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/></svg>');
+function buildAgentCircle(agent){
+ const c=document.createElement('span');c.className='ag-circle';
+ c.style.background='var(--w8)';
+ const src=agent.icon||(agent.exe?('/m/agenticon?agent='+encodeURIComponent(agent.exe)): '');
+ const im=document.createElement('img');im.className='ag-img';im.alt='';im.decoding='async';
+ im.onerror=function(){if(im.dataset.fbk)return;im.dataset.fbk='1';im.src=AG_ICON_FALLBACK;};
+ if(src)im.src=src;else im.src=AG_ICON_FALLBACK;
+ c.append(im);
+ return c;
+}
 function agentChip(agent){
  const b=document.createElement('button');
- b.className='chip'+(agent.exe===selectedExe?' on':'');
+ b.type='button';
+ b.className='ag-item'+(agent.exe===selectedExe?' on':'');
+ b.dataset.exe=agent.exe;b.dataset.kind='active';
  b.setAttribute('aria-pressed',String(agent.exe===selectedExe));
- const st=document.createElement('span');st.className='st'+(agent.alive?' on':'');
- const name=document.createElement('span');name.textContent=agent.name||agent.exe;
- const n=document.createElement('span');n.className='n';
- n.textContent=String((agent.sessions||[]).length);
- b.append(st,name,n);
- b.title='点按切换；长按可把这个 Agent 从派发页移除（会话记录保留，可恢复）';
- // 长按 / 右键移除：已卸载的宿主会话记录还在，目录会一直列着——给用户一个
- // 手动清掉的入口（只藏展示，不删记录，「恢复已移除」找回）。
- let pressTimer=null,longPressed=false;
- const askRemove=()=>{
-  if(!confirm('从派发页移除「'+(agent.name||agent.exe)+'」？常用于已卸载的 Agent；会话记录不会被删除，可点「恢复已移除」找回。'))return;
-  postResult({cmd:'agentHide',exe:agent.exe}).then(res=>{
-   const d=res&&res.data?res.data:null;
-   if(res&&res.ok&&d&&d.ok){toast('已移除「'+(agent.name||agent.exe)+'」，可点「恢复已移除」找回');loadSessions(true);}
-   else toast((d&&d.error)||'移除失败',2600);
-  });
- };
- b.oncontextmenu=(e)=>{e.preventDefault();askRemove();};
- b.addEventListener('pointerdown',()=>{
-  longPressed=false;
-  pressTimer=setTimeout(()=>{pressTimer=null;longPressed=true;askRemove();},600);
- });
- ['pointerup','pointerleave','pointercancel'].forEach(ev=>
-  b.addEventListener(ev,()=>{if(pressTimer){clearTimeout(pressTimer);pressTimer=null;}}));
- b.onclick=()=>{
-  if(longPressed){longPressed=false;return;}
+ b.setAttribute('aria-label',(agent.name||agent.exe)+'，'+(agent.sessions||[]).length+' 个会话');
+ b.title=agent.name||agent.exe;
+ b.append(buildAgentCircle(agent));
+ const nm=document.createElement('span');nm.className='ag-name';
+ nm.textContent=agentShortLabel(agent.name||agent.exe);
+ b.append(nm);
+ if(AGENT_EDIT){
+  const badge=document.createElement('span');badge.className='ag-badge rm';
+  badge.setAttribute('aria-hidden','true');badge.textContent='−';
+  b.append(badge);
+ }
+ b.onclick=(e)=>{
+  e.preventDefault();
+  if(AGENT_EDIT){hideDispatchAgent(agent);return;}
   if(selectedExe===agent.exe)return;
   selectedExe=agent.exe;dispatchSig='';
   $('sessList').scrollTop=0;renderDispatch();
  };
  return b;
 }
-// 「恢复已移除」入口：有移除项才出现；全部 Agent 都被移除时也要能找回。
-function agentRestoreChip(){
- const hidden=(CATALOG&&CATALOG.hidden_agents)||[];
- if(!hidden.length)return null;
+function hiddenAgentChip(agent){
  const b=document.createElement('button');
- b.className='chip ghostchip';
- b.textContent='恢复已移除 · '+hidden.length;
- b.title='已移除：'+hidden.map(a=>a.name||a.exe).join('、');
- b.onclick=()=>{
-  if(!confirm('把已移除的 Agent 重新显示到派发页（'+hidden.map(a=>a.name||a.exe).join('、')+'）？'))return;
-  postResult({cmd:'agentRestore'}).then(res=>{
-   const d=res&&res.data?res.data:null;
-   if(res&&res.ok&&d&&d.ok){toast('已恢复移除的 Agent');loadSessions(true);}
-   else toast((d&&d.error)||'恢复失败',2600);
-  });
- };
+ b.type='button';b.className='ag-item ag-hidden';
+ b.dataset.exe=agent.exe;b.dataset.kind='hidden';
+ b.setAttribute('aria-label','恢复 '+(agent.name||agent.exe));
+ b.title='点按恢复「'+(agent.name||agent.exe)+'」到派发页';
+ b.append(buildAgentCircle(agent));
+ const nm=document.createElement('span');nm.className='ag-name';
+ nm.textContent=agentShortLabel(agent.name||agent.exe);
+ b.append(nm);
+ const badge=document.createElement('span');badge.className='ag-badge add';
+ badge.setAttribute('aria-hidden','true');badge.textContent='+';
+ b.append(badge);
+ b.onclick=(e)=>{e.preventDefault();restoreDispatchAgent(agent.exe,false);};
  return b;
+}
+function hideAgUndo(){
+ if(agUndoTimer){clearTimeout(agUndoTimer);agUndoTimer=null;}
+ agUndoFn=null;
+ const bar=$('agUndoBar');if(bar)bar.hidden=true;
+}
+function showAgUndo(text,fn){
+ hideAgUndo();
+ $('agUndoTxt').textContent=text;agUndoFn=fn;
+ const bar=$('agUndoBar');bar.hidden=false;
+ agUndoTimer=setTimeout(hideAgUndo,5500);
+}
+async function hideDispatchAgent(agent){
+ const exe=agent.exe;if(!exe||AGENT_PENDING.has(exe))return;
+ AGENT_PENDING.add(exe);
+ const nm=agent.name||exe;
+ // 先乐观更新本地目录让圆图标立刻消失；失败回滚重拉。
+ let removedObj=null;
+ if(CATALOG&&Array.isArray(CATALOG.agents)){
+  const i=CATALOG.agents.findIndex(a=>a.exe===exe);
+  if(i>=0)removedObj=CATALOG.agents.splice(i,1)[0];
+  if(removedObj){
+   if(!Array.isArray(CATALOG.hidden_agents))CATALOG.hidden_agents=[];
+   CATALOG.hidden_agents.push({exe:removedObj.exe,name:removedObj.name,icon:removedObj.icon});
+  }
+ }
+ if(selectedExe===exe)selectedExe=CATALOG&&CATALOG.agents&&CATALOG.agents.length?CATALOG.agents[0].exe:'';
+ dispatchSig='';renderDispatch();
+ const res=await postResult({cmd:'agentHide',exe});
+ AGENT_PENDING.delete(exe);
+ if(res&&res.ok&&res.data&&res.data.ok){
+  showAgUndo('已移除「'+nm+'」',()=>{restoreDispatchAgent(exe,true);});
+  loadSessions(true);
+ }else{
+  toast((res&&res.data&&res.data.error)||'移除失败',2400);
+  loadSessions(true);
+ }
+}
+async function restoreDispatchAgent(exe,isUndo){
+ if(!exe||AGENT_PENDING.has(exe))return;
+ AGENT_PENDING.add(exe);
+ if(isUndo)hideAgUndo();
+ const res=await postResult({cmd:'agentRestore',exe});
+ AGENT_PENDING.delete(exe);
+ if(res&&res.ok&&res.data&&res.data.ok){
+  if(!isUndo)toast('已恢复该 Agent');
+  loadSessions(true);
+ }else{
+  toast((res&&res.data&&res.data.error)||'恢复失败',2400);
+  loadSessions(true);
+ }
+}
+function renderAgentStrip(agents){
+ const chips=$('agentChips');chips.replaceChildren();
+ agents.forEach(a=>chips.append(agentChip(a)));
+ const hidden=(CATALOG&&CATALOG.hidden_agents)||[];
+ if(AGENT_EDIT){
+  if(hidden.length){
+   const sep=document.createElement('span');sep.className='ag-sep';sep.setAttribute('aria-hidden','true');
+   chips.append(sep);
+   hidden.forEach(h=>chips.append(hiddenAgentChip(h)));
+   if(hidden.length>1){
+    const all=document.createElement('button');
+    all.type='button';all.id='agRestoreAllBtn';all.className='ag-tool-btn';
+    all.textContent='恢复全部';
+    all.onclick=async()=>{
+     const res=await postResult({cmd:'agentRestore'});
+     if(res&&res.ok&&res.data&&res.data.ok){AGENT_EDIT=false;toast('已恢复全部 Agent');}
+     else toast((res&&res.data&&res.data.error)||'恢复失败',2400);
+     loadSessions(true);
+    };
+    chips.append(all);
+   }
+  }
+ }
+}
+function syncAgentEditUi(activeCount,hiddenCount){
+ const btn=$('agentEditBtn');
+ btn.hidden=!CATALOG||(activeCount===0&&hiddenCount===0);
+ btn.textContent=AGENT_EDIT?'完成':'编辑';
+ btn.classList.toggle('on',AGENT_EDIT);
+ btn.setAttribute('aria-pressed',String(AGENT_EDIT));
+ $('sessList').style.pointerEvents=AGENT_EDIT?'none':'';
+ $('sessList').style.opacity=AGENT_EDIT?'.45':'';
+ if(AGENT_EDIT)$('dispatchCount').textContent='点 − 移除 · 右侧 + 恢复（可横滑查看）';
 }
 function sessionCard(agent,row){
  const el=document.createElement('div');el.className='sescard';
@@ -5855,7 +6011,8 @@ function archiveSection(agent,count,defaultOpen){
 }
 function renderDispatch(){
  if(!CATALOG){
-  $('agentChips').replaceChildren();
+  renderAgentStrip([]);
+  syncAgentEditUi(0,0);
   $('sessEmpty').hidden=true;
   $('sessList').hidden=false;
   const list=$('sessList');list.replaceChildren();
@@ -5874,42 +6031,41 @@ function renderDispatch(){
  }
  const agents=CATALOG.agents||[];
  if(!agents.length){
-  const chips=$('agentChips');chips.replaceChildren();
-  const rc=agentRestoreChip();if(rc)chips.append(rc);
+  renderAgentStrip(agents);
   $('sessList').hidden=true;$('sessEmpty').hidden=false;
-  $('dispatchCount').textContent='没有找到最近的 Agent 会话';
+  $('dispatchCount').textContent='当前没有显示的 Agent';
+  syncAgentEditUi(0,((CATALOG&&CATALOG.hidden_agents)||[]).length);
   syncNewTaskBtn();
   return;
  }
  if(!agents.some(a=>a.exe===selectedExe))selectedExe=agents[0].exe;
- const sig=selectedExe+'|'+JSON.stringify(CATALOG);
+ const sig=selectedExe+'|'+(AGENT_EDIT?'e':'v')+'|'+JSON.stringify(CATALOG);
  if(sig===dispatchSig)return;
  dispatchSig=sig;
- const chips=$('agentChips');chips.replaceChildren();
- agents.forEach(a=>chips.append(agentChip(a)));
- const rc=agentRestoreChip();if(rc)chips.append(rc);
+ renderAgentStrip(agents);
  const agent=agents.find(a=>a.exe===selectedExe)||agents[0];
  const rows=agent.sessions||[];
  const list=$('sessList');const keep=list.scrollTop;
  list.replaceChildren();list.hidden=false;$('sessEmpty').hidden=true;
  if(!rows.length){
   $('dispatchCount').textContent=agent.name+' · 暂无会话';
-  list.hidden=true;$('sessEmpty').hidden=false;syncNewTaskBtn();return;
+  list.hidden=true;$('sessEmpty').hidden=false;syncNewTaskBtn();
+  syncAgentEditUi(agents.length,((CATALOG&&CATALOG.hidden_agents)||[]).length);return;
  }
 const groups=new Map();
 const unclassified=[];
 rows.forEach(row=>{
- // 没有项目，或项目是宿主自动生成的临时工作区（WorkBuddy 的日期目录等）：
+)HTML") + QString::fromUtf8(R"HTML( // 没有项目，或项目是宿主自动生成的临时工作区（WorkBuddy 的日期目录等）：
  // 都是「单任务」，统一进未分类任务，不按目录名/日期各开一组。
  if(!hasProject(row.project)||row.generated){unclassified.push(row);return;}
  const key=projectKey(row.project);
  if(!groups.has(key))groups.set(key,{path:row.project,items:[]});
  groups.get(key).items.push(row);
 });
- const allGroups=[...groups.values()];
+)HTML") + QString::fromUtf8(R"HTML( const allGroups=[...groups.values()];
  const nameHits=new Map();
  allGroups.forEach(g=>{
-  const n=base(g.path).toLowerCase();
+)HTML") + QString::fromUtf8(R"HTML(  const n=base(g.path).toLowerCase();
   nameHits.set(n,(nameHits.get(n)||0)+1);
  });
 const active=[],archived=[];
@@ -5954,6 +6110,7 @@ if(archTotal){
  list.append(box.el);
 }
  list.scrollTop=keep;
+ syncAgentEditUi(agents.length,((CATALOG&&CATALOG.hidden_agents)||[]).length);
 }
 const AP_EDIT={source:'startmenu',sources:{},filter:'',loading:false,saving:false,confirm:null};
 function apSetNote(text,bad){
@@ -6930,9 +7087,6 @@ function render(){
  const cnt=$('tabCount');const prev=cnt.textContent;
  cnt.hidden=!att;cnt.textContent=String(att);
  if(att&&prev!==String(att)){cnt.classList.remove('bump');void cnt.offsetWidth;cnt.classList.add('bump');}
- const meta=(STATE||{}).meta||{};
- $('listenPill').textContent=meta.listening?'监听中':'未监听';
- $('listenPill').className='pill'+(meta.listening?' on':'');
  const inChat=!!chatId;
  $('tabbar').hidden=inChat;
  $('pchat').hidden=!inChat;
@@ -6945,6 +7099,7 @@ function render(){
   const on=i===tab;b.classList.toggle('active',on);
   if(on)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');
  });
+ if((inChat||tab!==1)&&AGENT_EDIT){AGENT_EDIT=false;hideAgUndo();}
  if(inChat){renderChatFrame();return;}
  if(ntOpen&&(inChat||tab!==1))ntDismiss();
  if(tab===0)renderWork();
@@ -6966,6 +7121,13 @@ $('sessRefresh').onclick=()=>{
  $('sessRefresh').disabled=true;
  loadSessions(true).finally(()=>{$('sessRefresh').disabled=false;});
 };
+$('agentEditBtn').onclick=()=>{
+ AGENT_EDIT=!AGENT_EDIT;
+ if(!AGENT_EDIT)hideAgUndo();
+ dispatchSig='';renderDispatch();
+};
+$('agUndoBtn').onclick=()=>{const fn=agUndoFn;hideAgUndo();if(fn)fn();};
+$('agUndoClose').onclick=hideAgUndo;
 document.querySelectorAll('#tabbar .tab').forEach(b=>{
  b.onclick=()=>{
   tab=+b.dataset.tab;
@@ -6997,7 +7159,7 @@ $('apPath').oninput=()=>{
  apUpdateSelection();apUpdatePicked();
 };
 $('apSrcList').onscroll=apUpdateFade;
-document.querySelectorAll('#apForm .aptab').forEach(b=>{
+)HTML") + QString::fromUtf8(R"HTML(document.querySelectorAll('#apForm .aptab').forEach(b=>{
  b.onclick=()=>apSetSource(b.dataset.src);
 });
 $('apMask').onclick=e=>{if(e.target===$('apMask'))apClose();};

@@ -222,7 +222,12 @@ const SESSIONS = () => ([
         can_dispatch: true
       }
     ]
-  }
+  },
+  // 以下 4 个本机暂无可读会话：验证服务端/页面不再因 sessions 为空把它们吞掉（共 7 个）。
+  { exe: 'Qoder.exe', name: 'Qoder', alive: true, window: true, can_dispatch: true, count: 0, sessions: [] },
+  { exe: 'ZCode.exe', name: 'ZCode', alive: true, window: true, can_dispatch: true, count: 0, sessions: [] },
+  { exe: 'WorkBuddy.exe', name: 'WorkBuddy', alive: true, window: true, can_dispatch: true, count: 0, sessions: [] },
+  { exe: 'DeepSeek Harness.exe', name: 'DeepSeek Harness', alive: false, window: false, can_dispatch: true, count: 0, sessions: [] }
 ]);
 
 function sessionTranscript(exe, session) {
@@ -323,10 +328,32 @@ function DSH_TASK() {
   };
 }
 
+const AGENT_ICON_PNGS = {"W": "iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAADR0lEQVR4nO2dS25bMQxFnSDbKOddXbqUrK6ZayMpAqRAJjHs9yzy/s40P4o8oiLZT3769fr34xJseZ4OIMwSAcyJAOZEAHMigDkRwJwIYE4EMCcCmBMBzIkA5kQAcyKAORHAnAhgTgQwJwKYEwHMiQDmRABzIoA5EcCcCGDOy8WE9fb77p+pP+8XdZ5UHww5UnBHIaQE2FF0dRnoBegsuqIMtAIgFF5BBDoBEAvPLALVNpCh+Exx0nQApoSydQP4DsBcfIb4oQVAT57COCCXAOSEqS0JcB1AufiI44MSAC05DuOEEQApKU7jhREgGAuAMhscxz0uAEISnMf/7Dx4FCbzMN4BwixjAmT2Y+Rj5CRwsvi3nMQt8PgeicWbQu9Nan37fvVO1d4BWN+3t0jjtuwAOxJYX79TrSO0/hPYkbzds6caZmenZFLbwK7WWWAv6Z5BRoDuopSIBG0C7GxrU8WojX+3axmg7wDTM7HIOwG1ACjJL5A4YAVQ2zp10ZE32g6ANusKLB7rg6Cjs6tIi2jXAc4U6rPwP7XWdeVru+OSFQBp/b81lkUYs1UH6EjkApJgJ3QCHGmzR4u5DO4VohMgPBZ5Ac628iW+FMgLEK4TAcyJAOZEAHPkBTi7LSuybd29yAsQxAToPJypxkOnKegEmHg4RJntAiAl8tZYijBmqw5w9iXbn5JaV762O64pbN8QgjTLJ6HsAIizbYHFAyVAZhtu3mg7ANKsWyBx2AmAkPxFXPxWARQeo1J83I2+A0xJsMhnvpwAnUVZIsVvF0DhcoUlcMmF/EHQ/yKx3hHUicU1cUzHu5Vr4h7P9yKi3xNo85ExTklGPjEd2wXkeBgjH1LbwEAmQLrAfB7GO4C7BDU8/nEBEJLgPG4IAcIcMAIgzAbH8cIIgJQUp3FCCYCWHIfxQX54tOJpYYEVHrYDMCRNaRzQAqAnTyF+6CWAeUko8MLTdADGpBZJnHQdAL0bFFHh6QVAEqEICy8jgMNn++1ESoDdMpRI0S0EcLz39wg2AgSBbWB4PBHAnAhgTgQwJwKYEwHMiQDmRABzIoA5EcCcCGBOBDAnApgTAcyJAOZEAHMigDkRwJwIYE4EMCcCmBMBzPkH5vc3A7sD7NEAAAAASUVORK5CYII=", "Z": "iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAACcUlEQVR4nO3dsU0DYRAF4TOiEiJSCtiAhKJJCFwYaAMSpBO2OYv938xUgHjf+iyD5NPT88vnZtge/vsHsP9NAPAEAE8A8AQATwDwBABPAPAEAE8A8AQATwDwBABPADudP943QgIAj98JAJ4AwNffCQA8ficAeAIAX38nAHgC2LjX3+EBnMHjd3gAe9Xr20YIDeAMv340AMeHAzAwAK8fDMDx4QAMDMDrBwNwfDgAAwPw+uEADAzA6wcDcHw4AAMD8PrBABwfDsDAALx+MADHhwM4qoL8P2AUAK8fDMDx4QAMDMDrhwMwMACvHwzA8eEADAzA6z+u02rfGpY0fg34xHHJV4CEasD4ywFIuv4pLQMgafwacv1LAUipBo2/DICU669h4y8BIGX8qY0HkFINvP7xAFKuv4aOPx5AQjV4/NEAUq5/eiMBpIxfw69/LICEaoHxRwJIuP5aZPxxABLGX61RABKqha5/FICE66/Fxu8eN9gvLwFa5CvA6tWC148DcK/rr0XHxwG4R7Xw+J0A4AkAfP0oAEc//ytgfBSAI6uQ8TsBwBMA+Po7AYDHxwA44g1gBY6PAWD7CQB8/Z0AwOMjAPjnXziAv1Th198JADx+JwDw+PEAfP7DAdxSga6/EwB4/E4A4PE7AcCLBXDNG8CCXn80gEsr8PgbHUDBx9/oACwUwCXPf68/GMBvOT4cgIEBeP1gAI4PALD3BtDxIQDsuhAAvH4wAMcHAfj5/Hd8GAC7vlgAXj8YgOMDAXw//x0fCsBuKwqA1w/48mg7tqhXALs+AcATADwBwBMAPAHAEwA8AcATADwBwBMAPAHA+wLCgpVu7wexZgAAAABJRU5ErkJggg==", "Q": "iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAACc0lEQVR4nO3dgVHDMBAFUcdDLQwUFxWj5hhoBmqwiX3/tLsVcNKz7GSG+PH8+P7dDNte/QdYbQKAJwB4AoAnAHgCgCcAeAKAJwB4AoAnAHgCgCcAeAKAJwB4AoAnAHgCgCcAeAKAJwB4AoAnAHhvW8Pm1/uW2vj82Tr16PKPIcmb3hlDNICOm94NQySAlTY+HULcQ+DKm584XxSAtMUhzBlxC0haENotofwEIG9+wvw7efiUKtehDICbn7EeLb8JTLh3roK65CHwPwuVuPGd57sdwNnF6bDxHWe9FcCZBem48Z3mLv8YuPrmp8+xp14FyYt2pqPz3PVAGXkCrLb5yXNFArDFABw5zhKvkld2ZL47bgOeAPCiAKx+9SfOeTmAjl+PJnX1+sWcAElXBWneGABWkwDgCQCeAOAJAJ4A4AkAngDgCQCeAOAJAJ4A4AkAngDgCQCeAOAJAJ4A4AkAngDgCQCeAOAJAJ4A4AkAngDgCQCeAOAJAJ4A4AkAngDgCQCeAOAJAJ4A4MUAoP2a2AyZd6f8GlbXxsXrF3MCJF0VpDmjANiiANJ+ILmyGfbD2Z4A8CIBrHoKzMC5dvorU+ivzIk8AVZDMIPn8L2BF+Z7A1+8MF2+WJqN5it5dewrjsVECLPhTG1fHp18X+1U2UNg4hVcWdV6lH4KEEH9OpR/DKQjGMXzlz0E0u/rIwR++QmQuCikOaMApC0OYb6oW8DKt4QRtvEtAHTHMEI3vSWALhhGg01vD8AWfgi0exMAPAHAEwA8AcATADwBwBMAPAHAEwA8AcATADwBwBMAPAHAEwA8AcATADwBwBMAPAHAEwC8P7puv1Z+JpPdAAAAAElFTkSuQmCC", "QC": "iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAACtklEQVR4nO3da07cQBQF4SFS7l7Jgshe+0+iKEgEYjP24PH0PVW1AqT++jRP8fT95fnXxbB9e/QHYI9NAPAEAE8A8AQATwDwBABPAPAEAE8A8AQADw9gPL9cyOEB0EMDGK+3n7wCaAAmAHzYBfg4+wP6DGABGBjA2m0fwBVAArC3BAAPB+DazA/YM4ADYO8TADwUgK3zPkDPAAqAgQHsvdUDsgIYALacAOAhANw65wPwDCAA2HoCgBcP4KszPsKfgXgA9nkCgBcN4Kj5HsHPQDQAAwM4+taO0BWIBWDbEgC8SAD3musR+AxEArDtCQBeHIB7z/QIewbiABgYwFm3cwStQBQA258A4MUAOHuWR8gzEAPAbuup87+MmekW1s8fl461BDDTwXeH0AbAzIfeGcPUADoeejcM0wFIOvQOGKYBQDj4GSE8FADx0GfDcDoAD30uDKcB8ODnhHBXAB76/BgOB+Ch98JwCAAPvS+GLwHw4PtD2A3AQ8/C4AKEdNoCLOUqQD8HWEoMwK8C1hID8PsAa4kB+J3ApYQA/VnAUmIA/jRwLSKGov8+ABVCTXDw0wJIxVATHXobAN0x1KSH3hJAFwzV4NDbA5gRQjU7+AgAj8ZQTQ/93/zjUHgxAM6+jRVw+6MA2G0JAF4UgLNmuULmPw6A7S8OwL1vZwXd/kgAti8BwIsEcK+ZrrD5jwVg2xMAvFgAR891Bc5/NADbVjSAo25thd7+eAB2PQHAiwfw1fmu4PlHALDPEwA8BIBbZ7zC5x8DwNYTADwMgL1zXoD5RwGw5VAAtt7qgtx+HAD7PwHAwwG4Nu8Fmn8kAHufAOAhAazNfMHmHwvA3sIC+HjbC3j70QDsbwKAhwZQr7NPnf8LHYAJ4EK+/X9yAeAJAJ4A4AkAngDgCQCeAOAJAJ4A4AkA3m993uY7LsaWkwAAAABJRU5ErkJggg==", "DS": "iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAAD4ElEQVR4nO2d23FbMQxEZU86cA0pBZWkglTiglBSJjUk4w9/RBN5ZIsk9rUF2CD2EIQo3Kun7z9+/blEtnqeDiCaVQAwVwAwVwAwVwAwVwAwVwAwVwAwVwAwVwAwVwAwVwAwVwAwVwAwVwAwVwAwVwAwlz0A/fpycdaT60jY/4yvn78vbrID4J4dX0YgWB0B95b7NjoWLCrAI4aWeDWQBmDlTi5RECQB2FnCSwwEuR5g9/ndYv2BTAWYMKYEqgE9AAg7sohBoAUAwXgFECh7AETzkeOSqQBMCS6SakABAJPxbCBAA8BsPAsIkAAoGY8OAlwTqGw+4vpgKgBaYlyqwTgAjsYjgTAGQIzHAGGkB4j5OHk5WgFiPF41OAJAjMcFYSsAMR4fhG09QMznyOfyChDjuarBMgBiPCcIqQCEgqwA10pF4GgEn5XvuZVUm/KZewBwUd8DXCvHgulN4LUCAs7ROfJlUPoDnLxkHgBAlvMA13I8FgrgkxIMAE4gFIDxsEOhSMlxWB9cBVCtBgVmPAUACiAUqPFUADCCUODGUwLAAEKRGA/bBDInuUDjkqsAaNWgCI3fVgFOG/KW/CkDauB/r87vt8vGIE8m5/1/nQCwBoCjGAq9FST7LkFcy6o4jjSBCsdCCZR7iKlgtvJZwPGuiG1LD6DQHxSw8XAVgGmHIf5eQA/mb/wiCKk/KNFzfmsFYH8le7++0Jf7R+KHfDSM+WaNLU/Qj4YpgdCgeVneA6wMbvp8VDef6gURjNWgCdZP92gYAwhNtF7aR8MQQWjC9R2fB1h9riOA0MRrknhR5CQETb6O8Ykg1gQ2adxwALAltEnipAMA/Sxt4NhkZgJXfxmzyrRevOsfWeNqELdeBT9q5nS5baByvzKvdDOBp41oUONX/t2jAKwKeLcxDWT8iXxSzgTuMqmBzD85Ezg2D4AEwiqdXhMMAJMzbQgg1OAa7GcC2R8N68wE/ptQlmQWUKyZCdyYXFXjLWYCE8vQdwFIib/n83ST3188IpuZwI9u1FrkBvMrspsJvHWn3kLfYXxGtjOB108E9YInhJDWd68yE2g+K5CZwAfFuOuhJoJYE9ikccMBwJbQJomTDgD0s7SBY5MBAHWXNVg88gCgJL6FjacA4F3OM4G7RQGA60zgCY2/JAqlqWtD8+kqANIkDbvx9AAggVCExssAMAlCERtP2QMgmVEC5ktVAJaZQDRJAuDe2X9G0gCgzAQiS6YH+EhfNbHEzbepAKdnApl0/AcjpvXRj0eUkfG2FSAy7AGi2woA5goA5goA5goA5goA5goA5goA5goA5goA5voL0zfZq4YNIuAAAAAASUVORK5CYII=", "S": "iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAADNElEQVR4nO2dPY7bMBBGvUGQS6TnFdOkzCXDPudIsMC6CVysbIn8ft6rd+HhzOOIokzr7fePb39vUMuX3QHAXhCgHAQoBwHKQYByEKAcBCgHAcpBgHIQoBwEKAcBykGAchCgHAQoBwHKQYByEKAcBCgHAcpBgHIQoBwEKAcBykGAcr7eShi//hz+n/nz+y2dt9SjYc8UvFGIKAGuKHq6DBECrCx8mgjWAuwsfIoIlgIoFd5dBCsBlAvvKoLNPoBT8Z3itRDAJZmOcUtfAs5O4JG2PDZ+9kpkBTijAGcmfYjFEy3Aq8m+MtFDOLYIAZ5N8I7EDqNYLRaBbgmdT36u0uLQ+mmgwkyaHzEoFdWyAxxNoELxX4lHRRgJAdyL7yzBdgFSiu8qwXYBkorvFud2AY7Y75TU3buOcR3ArfhOcW8T4LPWOyTxjPh3dQGLDgBhArTMfocuINsBUoqvPp7lAuy+71VnLM6PbAeAYgFU22XiuJYKQPvXy5NcB1CcJcnjs/4+wB2OhgUK4HK5GObPM5Z9J9CloEqsEEZuDQBBHYBZr98NLhGAwvuIcKoAFN5PhNMEuKr4rw5U4UjXEM2N3G2g4m3SVeNS6ZZSAjxKSoIUQ6TYj2ANYIrcGsDFeHem8l3A/yBC6T7AI5DhOGwFQ86zgM/a/P53CSv/V8e2KgdSt4GOR6umuayyAjQVYSdyj4PTF4tDbHxLBWCm6uVJrgMozpLkcUkKAMECcBnQyo9sB1Bsl4nj2SKA8nHptuPwsh0AwgVo6QJDePbbdABXCYZB3FsFcNnvTz4yZtEB3CQYJnFKCOD206ppP327XYAkCYZZ8WUESJBgGBbf/vsA96TvTOYQE9G2Azi+gmWYveLG4qVR6m/mGsKxxQigcqhTOZ54Ad7hzaHlAiQstKbgrJddBLom0TluCwFckukYr8UlwOmSME0Kby2AogjTrPARAtzhaFi5ADtEmKYzPlqAq2WYIUWvEOAMIWZgwWsFAPN9ALgGBCgHAcpBgHIQoBwEKAcBykGAchCgHAQoBwHKQYByEKAcBCgHAcpBgHIQoBwEKAcBykGAchCgHAQoBwHKQYBy/gFx83BlDvuxZwAAAABJRU5ErkJggg=="};
+function agentIconPngBuf(agent) {
+  const a = String(agent || '');
+  if (a.indexOf('WorkBuddy') >= 0 || a.indexOf('workbuddy') >= 0) return Buffer.from(AGENT_ICON_PNGS['W'], 'base64');
+  if (a.indexOf('Qoder CN') >= 0 || a.indexOf('qoder') >= 0 && a.indexOf('cn') >= 0) return Buffer.from(AGENT_ICON_PNGS['QC'], 'base64');
+  if (a.indexOf('Qoder') >= 0 || a.indexOf('qoder') >= 0) return Buffer.from(AGENT_ICON_PNGS['Q'], 'base64');
+  if (a.indexOf('ZCode') >= 0 || a.indexOf('zcode') >= 0) return Buffer.from(AGENT_ICON_PNGS['Z'], 'base64');
+  if (a.indexOf('DeepSeek') >= 0 || a.indexOf('harness') >= 0) return Buffer.from(AGENT_ICON_PNGS['DS'], 'base64');
+  if (a.indexOf('Squilla') >= 0 || a.indexOf('squilla') >= 0) return Buffer.from(AGENT_ICON_PNGS['S'], 'base64');
+  const keys = Object.keys(AGENT_ICON_PNGS);
+  let h = 0; for (let i = 0; i < a.length; i++) h = (h * 31 + a.charCodeAt(i)) >>> 0;
+  return Buffer.from(AGENT_ICON_PNGS[keys[h % keys.length]], 'base64');
+}
+
 function state(theme) {
+  const witems = ITEMS().map((i) => ({
+    ...i, done: i.done || ACK.has(i.id),
+    // 模拟服务端 lanShellState 下发的头像 URL；a7 给 404 地址验证字母兜底。
+    icon: i.id === 'a7' ? '/m/agenticon?agent=missing&v=1'
+      : ('/m/agenticon?agent=' + encodeURIComponent(i.agent_exe || i.title) + '&v=1'),
+  }));
   return {
     theme: themeOf(theme),
-    work: { items: ITEMS().map((i) => ({ ...i, done: i.done || ACK.has(i.id) })), attention_count: Math.max(0, 3 - ACK.size) },
+    work: { items: witems,
+      // 与 lanShellState 新口径一致：attention_count 只数 needs-me（3 待处理 + 2 待验收 + 2 进行中）。
+      attention_count: witems.filter((i) => i.stage === 'needs-me' && !i.done).length },
         dispatch: { noticeId: '', notice: '', noticeExe: '', draftId: '', draftText: '',
           dshTask: DSH_TASK(), dshModels: DSH_MODELS() },
     health: { bridge: true, uptime_seconds: 5400, workers: [{ alive: true }, { alive: true }], spool_pending: 0, problems: [] },
@@ -378,6 +405,7 @@ function APPS() {
 
 let CURRENT_THEME = 'light';
 const ACK = new Set();
+const HIDDEN_AG = [];
 // 配对流程夹具（重复配对用例用；平时 on=false，/m/state 不鉴权，不影响其他场景）。
 // 行为对齐 LanWebServer：有效设备 cookie 再配对复用原记录并轮换令牌，无 cookie
 // 的新设备才新增一条。
@@ -506,6 +534,15 @@ function startServer() {
     const server = http.createServer((req, res) => {
       const url = new URL(req.url, 'http://127.0.0.1');
       const theme = url.searchParams.get('theme') || CURRENT_THEME;
+      if (url.pathname === '/m/agenticon') {
+        const agent = url.searchParams.get('agent') || '';
+        if (!agent || agent.startsWith('missing')) {
+          res.writeHead(404, { 'Content-Type': 'application/json' });
+          return res.end('{"ok":false}');
+        }
+        res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'private, max-age=86400' });
+        return res.end(agentIconPngBuf(agent));
+      }
       if (url.pathname === '/m/state') {
         if (PAIR.on) {
           const dev = PAIR.devices.find((d) => d.token === pairCookie(req));
@@ -559,8 +596,14 @@ function startServer() {
         return;
       }
       if (url.pathname === '/m/sessions') {
+        const all = SESSIONS().map((a) => ({ ...a, icon: '/m/agenticon?agent=' + encodeURIComponent(a.exe) + '&v=1' }));
+        const agents = all.filter((a) => !HIDDEN_AG.includes(a.exe));
+        const hidden_agents = HIDDEN_AG.map((exe) => {
+          const a = all.find((x) => x.exe === exe);
+          return { exe, name: a ? a.name : exe, icon: '/m/agenticon?agent=' + encodeURIComponent(exe) + '&v=1' };
+        });
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-        return res.end(JSON.stringify({ agents: SESSIONS(), generated_at: iso(Date.now()) }));
+        return res.end(JSON.stringify({ agents, hidden_agents, generated_at: iso(Date.now()) }));
       }
       if (url.pathname === '/m/session') {
         const exe = url.searchParams.get('exe') || '';
@@ -804,13 +847,26 @@ function startServer() {
             res.writeHead(409, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ ok: false, code: 409, error: '该会话已有派发在途，等回执后再派' }));
           }
+          if (action.cmd === 'agentHide' && action.exe) {
+            if (!HIDDEN_AG.includes(action.exe)) HIDDEN_AG.push(action.exe);
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ ok: true }));
+          }
+          if (action.cmd === 'agentRestore') {
+            if (action.exe) {
+              const i = HIDDEN_AG.indexOf(action.exe);
+              if (i >= 0) HIDDEN_AG.splice(i, 1);
+            } else HIDDEN_AG.length = 0;
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ ok: true }));
+          }
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end('{"ok":true}');
         });
         return;
       }
       if (url.pathname === '/m/' || url.pathname === '/m' || url.pathname === '/') {
-        ACK.clear();  // 每个截图/测试场景都从同一份四条假数据开始
+        ACK.clear(); HIDDEN_AG.length = 0;  // 每个截图/测试场景都从同一份假数据开始
         HOST_TASKS.length = 0;
         CURRENT_THEME = url.searchParams.get('theme') || 'light';
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -888,6 +944,20 @@ const SCENES = {
     await page.waitForSelector('#sessList .sescard');
     await page.locator('#sessList .projhead').first().click();
     await page.waitForTimeout(200);
+  },
+  dispatchEdit: async (page) => {
+    await page.click('#tabbar .tab[data-tab="1"]');
+    await page.waitForSelector('#agentChips .ag-item');
+    await page.click('#agentEditBtn');
+    await page.waitForTimeout(200);
+  },
+  dispatchUndo: async (page) => {
+    await page.click('#tabbar .tab[data-tab="1"]');
+    await page.waitForSelector('#agentChips .ag-item');
+    await page.click('#agentEditBtn');
+    await page.locator('#agentChips .ag-item[data-kind="active"]').nth(0).click();
+    await page.waitForSelector('#agUndoBar:not([hidden])');
+    await page.waitForTimeout(320);
   },
   // 应用页：四列网格，图标直接落在页面底上（常态 / 编辑态）。
   apps: async (page) => {
@@ -1102,6 +1172,73 @@ async function runFlow() {
      && !/\*\*|##|`/.test(previewClean.msgText) && previewClean.subH <= 24
      && previewClean.hasAva && previewClean.msgWidth <= previewClean.subWidth + 1,
     '列表为 QQ 式头像+两行布局，正文摘要剥掉 Markdown 符号且单行收起', JSON.stringify(previewClean));
+
+  // —— 待办头像：程序真实图标圆形裁剪，字母兜底与 404 自移除 ——
+  await page.waitForFunction(() => {
+    const imgs = [...document.querySelectorAll('#list .card .ava .ava-ic')];
+    return imgs.length > 0 && imgs.every((im) => im.complete && im.naturalWidth > 0);
+  }, { timeout: 3000 }).catch(() => {});
+  const avaState = await page.evaluate(() => {
+    const cards = [...document.querySelectorAll('#list .card')];
+    const info = cards.map((c) => {
+      const id = c.dataset.id;
+      const ava = c.querySelector('.ava');
+      const r = ava.getBoundingClientRect();
+      const brCss = getComputedStyle(ava).borderTopLeftRadius;
+      const br = brCss.trim().endsWith('%') ? (parseFloat(brCss) / 100) * r.width : parseFloat(brCss);
+      const img = ava.querySelector('img.ava-ic');
+      const noDot = !ava.querySelector('.bar');
+      const ics = getComputedStyle(img || ava);
+      const imgR = img ? img.getBoundingClientRect() : { width: 0 };
+      return {
+        id, round: Math.abs(br - r.width / 2) < 0.6 && r.width === r.height,
+        hasImg: !!img,
+        imgOk: img ? (img.complete && img.naturalWidth > 0) : false,
+        imgCircle: img ? Math.abs((ics.borderTopLeftRadius.trim().endsWith('%')
+          ? parseFloat(ics.borderTopLeftRadius) / 100 * imgR.width
+          : parseFloat(ics.borderTopLeftRadius)) - imgR.width / 2) < 0.6 : true,
+        imgCover: img ? ics.objectFit === 'cover' : true,
+        noDot,
+        letter: (ava.childNodes[0] && ava.childNodes[0].nodeType === 3) ? ava.childNodes[0].textContent.trim() : '',
+      };
+    });
+    const byId = Object.fromEntries(info.map((x) => [x.id, x]));
+    const realLoaded = info.filter((x) => x.hasImg && x.imgOk);
+    const noIconCard = card({ id: 'probe_no_icon', title: 'Qoder', stage: 'review' });
+    const noIconHasImg = !!noIconCard.querySelector('.ava-ic');
+    return {
+      total: info.length, allRound: info.every((x) => x.round),
+      loadedCount: realLoaded.length, expectLoaded: cards.length - 1,
+      allLoadedRoundCover: realLoaded.every((x) => x.imgCircle && x.imgCover),
+      allNoDot: info.every((x) => x.noDot),
+      a7Fallback: byId.a7 && !byId.a7.hasImg && byId.a7.letter.length > 0 && byId.a7.round,
+      noIconFallback: !noIconHasImg && !!noIconCard.querySelector('.ava').textContent.trim(),
+      info,
+    };
+  });
+  ok(avaState.total >= 6 && avaState.allRound && avaState.loadedCount === avaState.expectLoaded
+    && avaState.allLoadedRoundCover && avaState.allNoDot
+    && avaState.a7Fallback && avaState.noIconFallback,
+    '待办头像是圆形真实图标（border-radius 圆、cover、图标已解码）且无右下角圆点，404/无图标回退字母',
+    JSON.stringify({ total: avaState.total, loaded: avaState.loadedCount, allRound: avaState.allRound, allNoDot: avaState.allNoDot, a7Fallback: avaState.a7Fallback }));
+
+  // —— 底部「待我处理」红点只算 needs-me（3），不含待验收(2)和进行中(2)，0 时隐藏 ——
+  const badgeInit = await page.evaluate(() => {
+    const b = document.getElementById('tabCount');
+    return { hidden: b.hidden, text: b.textContent,
+      allCount: document.querySelector('#stageRow .wstage[data-stage="all"] .wn').textContent };
+  });
+  ok(!badgeInit.hidden && badgeInit.text === '3' && badgeInit.allCount === '7',
+    '待我处理红点只显示待处理数量（3），不是全部待办(7)或待处理+待验收(5)', JSON.stringify(badgeInit));
+  const badgeZero = await page.evaluate(() => {
+    const old = STATE.work.attention_count;
+    STATE.work.attention_count = 0; render();
+    const h = document.getElementById('tabCount').hidden;
+    STATE.work.attention_count = old; render();
+    return h;
+  });
+  ok(badgeZero, '待处理为 0 时底部红点隐藏');
+  ok(await page.evaluate(() => !document.getElementById('listenPill') && !document.getElementById('top').textContent.includes('监听中')), '手机顶栏去掉「监听中」胶囊');
 
   ok(await cards() === 7, '初始 7 条待办（夹具 ITEMS 全量）', String(await cards()));
   const prioOrder = await cardIds();
@@ -1383,8 +1520,8 @@ async function runFlow() {
   ok(await page.locator('#papps .appcard .adel').count() === 0, '退出编辑态后删除按钮消失');
   await page.click('#tabbar .tab[data-tab="1"]');
   await page.waitForSelector('#sessList .sescard');
-  ok(await page.locator('#agentChips .chip').count() === 3, '会话目录按 Agent 列出', String(await page.locator('#agentChips .chip').count()));
-  ok(await page.locator('#agentChips .chip').nth(0).evaluate((el) => el.classList.contains('on')), '默认选中最近 Agent');
+  ok(await page.locator('#agentChips .ag-item').count() === 7, '会话目录列出全部 7 个 Agent（含 4 个 0 会话的）', String(await page.locator('#agentChips .ag-item').count()));
+  ok(await page.locator('#agentChips .ag-item').nth(0).evaluate((el) => el.classList.contains('on')), '默认选中最近 Agent');
   ok(await page.locator('#sessList .sescard').count() === 6, '展示所选 Agent 的完整项目会话');
   ok(await page.locator('#sessList .projhead').count() === 6, '项目、未分组、已归档分别成组');
   const heads = page.locator('#sessList .projhead');
@@ -1419,13 +1556,149 @@ async function runFlow() {
   ok(await firstGroup.locator('.projbody').evaluate((el) => el.hidden), '收起后组内容隐藏');
   ok(await page.locator('#sessList .projbody:not([hidden]) .sescard').evaluateAll((els) => els.filter((el) => el.getBoundingClientRect().height > 0).length) === 0, '收起只隐藏本组会话');
 
-  await page.locator('#agentChips .chip').nth(1).click();
+  await page.locator('#agentChips .ag-item').nth(1).click();
   await page.waitForTimeout(120);
-  await page.locator('#agentChips .chip').nth(0).click();
+  await page.locator('#agentChips .ag-item').nth(0).click();
   await page.waitForTimeout(120);
   ok(await page.locator('#sessList .projgroup').first().evaluate((el) => el.classList.contains('closed')), '切换 Agent 后折叠状态保持');
   await page.locator('#sessList .projgroup').first().locator('.projhead').click();
   ok(await page.locator('#sessList .projgroup').first().locator('.projhead').getAttribute('aria-expanded') === 'true', '项目组可重新展开');
+
+  // —— 派发 Agent 横排圆形小图标 + 编辑/撤销/恢复交互 ——
+  const stripGeom = await page.evaluate(() => {
+    const box = document.getElementById('agentChips');
+    const cs = getComputedStyle(box);
+    const items = [...box.querySelectorAll('.ag-item')];
+    const rowsTop = items.map((el) => +el.getBoundingClientRect().top.toFixed(1));
+    const circles = items.map((el) => {
+      const c = el.querySelector('.ag-circle');
+      const r = c.getBoundingClientRect();
+      const im = el.querySelector('img.ag-img');
+      const nm = el.querySelector('.ag-name').getBoundingClientRect();
+      const brCss = getComputedStyle(c).borderTopLeftRadius;
+      const br = brCss.endsWith('%') ? parseFloat(brCss) / 100 * r.width : parseFloat(brCss);
+      const nmEl = el.querySelector('.ag-name');
+      const bcs = getComputedStyle(c);
+      const bwOk = ['borderTopWidth', 'borderBottomWidth', 'borderLeftWidth', 'borderRightWidth']
+        .every((k) => parseFloat(bcs[k]) === 2);
+      const imRect = im ? im.getBoundingClientRect() : null;
+      const on = el.classList.contains('on');
+      const cols = ['borderTopColor', 'borderBottomColor', 'borderLeftColor', 'borderRightColor'].map((k) => bcs[k]);
+      const allSameColor = cols.every((v) => v === cols[0]);
+      const opaque = (v) => { const m = /rgba?\(([^)]+)\)/.exec(v); if (!m) return true; const p = m[1].split(',').map(Number); return (p.length > 3 ? p[3] : 1) > 0.99; };
+      return { round: Math.abs(br - r.width / 2) < 0.6, sizeOk: Math.abs(r.width - 44) < 1,
+        nameBelow: nm.top >= r.bottom - 1, imgOk: !!(im && im.complete && im.naturalWidth > 0),
+        captionFit: nmEl.scrollWidth <= nmEl.clientWidth + 1, label: nmEl.textContent,
+        borderRing: bwOk && bcs.boxShadow === 'none' && (!on || (allSameColor && opaque(cols[0]))),
+        imgInside: !im || (imRect && Math.abs(imRect.width - (r.width - 4)) <= 1.5),
+        inBox: r.left >= box.getBoundingClientRect().left - 0.5 && r.right <= box.getBoundingClientRect().right + 0.5 };
+    });
+    const onItem = box.querySelector('.ag-item.on');
+    const onC = onItem && onItem.querySelector('.ag-circle');
+    const onR = onC && onC.getBoundingClientRect();
+    const bRect = box.getBoundingClientRect();
+    const selInView = !!onR && onR.left >= bRect.left - 0.5 && onR.right <= bRect.right + 0.5 && onR.top >= bRect.top - 0.5 && onR.bottom <= bRect.bottom + 0.5;
+    return { wrap: cs.flexWrap, overflowX: cs.overflowX, sbw: cs.scrollbarWidth,
+      sameRow: Math.max(...rowsTop) - Math.min(...rowsTop) <= 2,
+      scrollable: box.scrollWidth > box.clientWidth,
+      noLetters: items.every((el) => el.querySelector('.ag-circle').textContent.trim() === '' && !el.querySelector('.ag-fb')),
+      circlesOk: circles.every((x) => x.round && x.sizeOk && x.nameBelow && x.imgOk && x.borderRing && x.imgInside),
+      allCaptionFit: circles.every((x) => x.captionFit), selInView,
+      noCodeBuddy: !CATALOG.agents.some((a) => a.exe === 'CodeBuddy.exe'),
+      labels: circles.map((x) => x.label),
+      count: items.length };
+  });
+  ok(stripGeom.count === 7 && stripGeom.wrap === 'nowrap' && stripGeom.sameRow && stripGeom.scrollable
+    && stripGeom.sbw === 'none' && stripGeom.circlesOk && stripGeom.allCaptionFit
+    && stripGeom.selInView && stripGeom.noCodeBuddy && stripGeom.noLetters,
+    'Agent 一横排圆图标：候选池不含 CodeBuddy、纯图标零字母占位、选中环完整不被裁切、名字零截断', JSON.stringify(stripGeom));
+
+  // 普通态：右键/长按不再触发移除或原生 confirm。
+  const normalSafe = await page.evaluate(async () => {
+    window.__origConfirm = window.confirm; window.__confirmCalls = 0;
+    window.confirm = () => { window.__confirmCalls++; return true; };
+    const first = document.querySelector('#agentChips .ag-item');
+    first.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    first.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 700));
+    first.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+    return { active: document.querySelectorAll('#agentChips .ag-item').length, confirmCalls: window.__confirmCalls };
+  });
+  ok(normalSafe.active === 7 && normalSafe.confirmCalls === 0,
+    '普通态长按/右键不移除也不弹 confirm，轻点只切换', JSON.stringify(normalSafe));
+
+  // 进入编辑态：− 角标出现、列表禁点、0 隐藏时不显示恢复全部。
+  await page.click('#agentEditBtn');
+  await page.waitForTimeout(80);
+  const editOn = await page.evaluate(() => ({
+    text: document.getElementById('agentEditBtn').textContent,
+    pressed: document.getElementById('agentEditBtn').getAttribute('aria-pressed'),
+    badges: document.querySelectorAll('#agentChips .ag-badge.rm').length,
+    listPe: getComputedStyle(document.getElementById('sessList')).pointerEvents,
+    hint: document.getElementById('dispatchCount').textContent,
+  }));
+  ok(editOn.text === '完成' && editOn.pressed === 'true' && editOn.badges === 7 && editOn.listPe === 'none',
+    '编辑态：按钮变「完成」、7 个 − 角标、会话列表禁点防误触', JSON.stringify(editOn));
+
+  // 点第 1 个移除（无 confirm）→ 撤销条出现、1 个隐藏时「恢复全部」隐藏 → 点「撤销」恢复。
+  await page.locator('#agentChips .ag-item[data-kind="active"]').nth(0).click();
+  await page.waitForSelector('#agUndoBar:not([hidden])');
+  await page.waitForTimeout(280);
+  const afterOneHide = await page.evaluate(() => ({
+    active: document.querySelectorAll('#agentChips .ag-item[data-kind="active"]').length,
+    hidden: document.querySelectorAll('#agentChips .ag-item[data-kind="hidden"]').length,
+    addBadges: document.querySelectorAll('#agentChips .ag-badge.add').length,
+    undoTxt: document.getElementById('agUndoTxt').textContent,
+    restoreAllShown: !!document.getElementById('agRestoreAllBtn'),
+    confirmCalls: window.__confirmCalls,
+  }));
+  ok(afterOneHide.active === 6 && afterOneHide.hidden === 1 && afterOneHide.addBadges === 1
+    && afterOneHide.undoTxt.includes('已移除') && !afterOneHide.restoreAllShown && afterOneHide.confirmCalls === 0,
+    '编辑态点 − 直接移除（不弹 confirm）：活跃 6、隐藏 1 带 +、撤销条出现、仅 1 个隐藏时不显示「恢复全部」', JSON.stringify(afterOneHide));
+  await page.click('#agUndoBtn');
+  await page.waitForTimeout(300);
+  ok(await page.evaluate(() => document.querySelectorAll('#agentChips .ag-item[data-kind="active"]').length === 7
+    && document.querySelectorAll('#agentChips .ag-item[data-kind="hidden"]').length === 0
+    && document.getElementById('agUndoBar').hidden),
+  '撤销后第 7 个 Agent 回来、隐藏清空、撤销条收起');
+
+  // 单独点隐藏图标的 + 恢复。
+  await page.locator('#agentChips .ag-item[data-kind="active"]').nth(2).click();
+  await page.waitForTimeout(280);
+  await page.locator('#agentChips .ag-item[data-kind="hidden"]').first().click();
+  await page.waitForTimeout(300);
+  ok(await page.evaluate(() => document.querySelectorAll('#agentChips .ag-item[data-kind="active"]').length === 7),
+    '编辑态点隐藏圆图标的 + 单独恢复一个');
+
+  // 连删两个 → 出现「恢复全部」（>1 才显示）→ 一键恢复全部并自动退出编辑态。
+  await page.locator('#agentChips .ag-item[data-kind="active"]').nth(0).click();
+  await page.waitForTimeout(260);
+  await page.locator('#agentChips .ag-item[data-kind="active"]').nth(0).click();
+  await page.waitForTimeout(280);
+  const twoHidden = await page.evaluate(() => ({
+    active: document.querySelectorAll('#agentChips .ag-item[data-kind="active"]').length,
+    hidden: document.querySelectorAll('#agentChips .ag-item[data-kind="hidden"]').length,
+    restoreAll: !!document.getElementById('agRestoreAllBtn'),
+  }));
+  ok(twoHidden.active === 5 && twoHidden.hidden === 2 && twoHidden.restoreAll,
+    '隐藏 2 个时出现「恢复全部」入口', JSON.stringify(twoHidden));
+  await page.click('#agRestoreAllBtn');
+  await page.waitForTimeout(320);
+  const afterRestoreAll = await page.evaluate(() => ({
+    active: document.querySelectorAll('#agentChips .ag-item[data-kind="active"]').length,
+    hidden: document.querySelectorAll('#agentChips .ag-item[data-kind="hidden"]').length,
+    btnText: document.getElementById('agentEditBtn').textContent,
+    pressed: document.getElementById('agentEditBtn').getAttribute('aria-pressed'),
+    listPe: getComputedStyle(document.getElementById('sessList')).pointerEvents,
+    confirmCalls: window.__confirmCalls,
+    origConfirm: typeof window.__origConfirm === 'function',
+  }));
+  await page.evaluate(() => { if (window.__origConfirm) window.confirm = window.__origConfirm; window.__confirmCalls = undefined; });
+  ok(afterRestoreAll.active === 7 && afterRestoreAll.hidden === 0 && afterRestoreAll.btnText === '编辑'
+    && afterRestoreAll.pressed === 'false' && afterRestoreAll.listPe !== 'none' && afterRestoreAll.confirmCalls === 0,
+    '「恢复全部」一键恢复 7 个并自动退出编辑态、列表恢复可点，全程 0 次 confirm', JSON.stringify(afterRestoreAll));
+  await page.locator('#agentChips .ag-item').nth(0).click();
+  await page.waitForTimeout(120);
 
   await page.locator('#sessList .sescard').nth(0).click();
   await page.waitForSelector('#pchat:not([hidden]) .chatlist .bub');
@@ -2135,7 +2408,7 @@ async function runFlow() {
   ok(await page.locator('#pchat').evaluate((el) => el.hidden),
     '系统返回回到上一级（列表）');
 
-  await page.locator('#agentChips .chip').nth(1).click();
+  await page.locator('#agentChips .ag-item').nth(1).click();
   await page.waitForTimeout(120);
   ok(await page.locator('#sessList .sescard.readonly').count() === 1, '不支持派发的 Agent 标为只读');
   await page.locator('#sessList .sescard').nth(0).click();

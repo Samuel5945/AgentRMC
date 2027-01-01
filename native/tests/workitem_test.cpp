@@ -592,6 +592,113 @@ int main(int argc, char *argv[]) {
               liveStillOpen);
     }
 
+    {
+        // 手机红点口径：只数 needs-me，不含 review 与 working；attentionCount 旧口径不动。
+        WorkItemStore b(dir.path() + "/badge.json");
+        const WorkItem nm = b.upsert("hook", "Qoder.exe", "nm-1", "D:/a",
+                                     "permission", "Qoder", "确认", "Qoder.exe", "e1");
+        const WorkItem rv = b.upsert("hook", "WorkBuddyAI.exe", "rv-1", "D:/b",
+                                     "stop", "WorkBuddy AI", "完成", "WorkBuddyAI.exe", "e2");
+        b.upsert("live", "ZCode.exe", "wk-1", "D:/c", "progress", "ZCode",
+                 "正在处理", "ZCode.exe", "");
+        check("needsMeCount counts only needs-me (excludes review and working)",
+              !nm.id.isEmpty() && !rv.id.isEmpty() &&
+              b.needsMeCount() == 1 && b.attentionCount() == 2 && b.openCount() == 3);
+        b.ack(nm.id);
+        check("needsMeCount reaches 0 when only review remains",
+              b.needsMeCount() == 0 && b.attentionCount() == 1);
+    }
+    {
+        // syncLiveSessions：用 now0 作时间锚点，避免和 upsert 内部真实时钟比较时错位。
+        WorkItemStore s(dir.path() + "/live.json");
+        const QDateTime now0 = QDateTime::currentDateTimeUtc();
+        const auto cardFor = [&s](const QString &sid) -> const WorkItem * {
+            for (const WorkItem &it : s.items()) {
+                if (!it.done && it.sessionId == sid) return &it;
+            }
+            return nullptr;
+        };
+        LiveSessionHit hA;
+        hA.agentExe = "WorkBuddyAI.exe"; hA.sessionId = "sA";
+        hA.project = "D:/p"; hA.title = "WorkBuddy AI"; hA.activityAt = now0;
+        const bool added = s.syncLiveSessions({hA}, now0);
+        const WorkItem *ca = cardFor("sA");
+        check("live hit creates a working card without attention",
+              added && ca != nullptr && ca->stage == "working" &&
+              ca->source == "live" && s.needsMeCount() == 0);
+
+        LiveSessionHit hA2 = hA;
+        hA2.activityAt = now0.addSecs(5);
+        const bool againChanged = s.syncLiveSessions({hA2}, now0.addSecs(10));
+        check("repeat live hit refreshes heartbeat without duplicating card",
+              !againChanged && s.openCount() == 1);
+
+        // needs-me 绝不顶回 working
+        s.upsert("hook", "ZCode.exe", "sB", "D:/b", "permission", "ZCode",
+                 "等你确认", "ZCode.exe", "perm-b");
+        LiveSessionHit hB;
+        hB.agentExe = "ZCode.exe"; hB.sessionId = "sB"; hB.title = "ZCode";
+        hB.activityAt = now0.addSecs(20);
+        s.syncLiveSessions({hB}, now0.addSecs(20));
+        check("live sync never overrides needs-me card",
+              cardFor("sB") != nullptr && cardFor("sB")->stage == "needs-me");
+
+        // review 在无新写入时保留；有新写入（新轮）才转回 working
+        s.upsert("hook", "Qoder.exe", "sC", "D:/c", "stop", "Qoder",
+                 "做完了", "Qoder.exe", "stop-c");
+        LiveSessionHit hC;
+        hC.agentExe = "Qoder.exe"; hC.sessionId = "sC"; hC.title = "Qoder";
+        hC.activityAt = now0;  // 不晚于 review.updatedAt（≈now0 或之后几毫秒）
+        s.syncLiveSessions({hC}, now0.addSecs(1));
+        const bool keptReview = cardFor("sC") != nullptr &&
+                                cardFor("sC")->stage == "review";
+        hC.activityAt = now0.addSecs(12);
+        s.syncLiveSessions({hC}, now0.addSecs(12));
+        check("live sync keeps review until genuinely newer activity arrives",
+              keptReview && cardFor("sC") != nullptr &&
+              cardFor("sC")->stage == "working");
+
+        // 销账后不复活，直到出现比销账更新的写入
+        const QString aId = cardFor("sA") != nullptr ? cardFor("sA")->id : QString();
+        s.ack(aId);
+        const QDateTime afterAck = QDateTime::currentDateTimeUtc();
+        LiveSessionHit hOld = hA;
+        hOld.activityAt = now0;  // 早于销账时间
+        s.syncLiveSessions({hOld}, afterAck.addSecs(5));
+        const bool notResurrected = cardFor("sA") == nullptr;
+        LiveSessionHit hNew = hA;
+        hNew.activityAt = afterAck.addSecs(10);
+        s.syncLiveSessions({hNew}, afterAck.addSecs(12));
+        check("acked live card stays closed until newer session activity",
+              notResurrected && cardFor("sA") != nullptr &&
+              cardFor("sA")->stage == "working");
+    }
+    {
+        // live 卡静默超时自动结案；桥 progress 回声能续命且不被默认文案覆盖。
+        WorkItemStore q(dir.path() + "/live_quiet.json");
+        const QDateTime now0 = QDateTime::currentDateTimeUtc();
+        LiveSessionHit h;
+        h.agentExe = "Qoder.exe"; h.sessionId = "qS"; h.project = "D:/q";
+        h.title = "Qoder"; h.activityAt = now0;
+        q.syncLiveSessions({h}, now0);
+        q.upsert("hook", "Qoder.exe", "qS", "D:/q", "progress", "Qoder",
+                 "调用 Bash 中", "Qoder.exe", "ev-q1", true);
+        const bool stillOn = q.syncLiveSessions({}, now0.addSecs(30));
+        const WorkItem *qc = nullptr;
+        for (const WorkItem &it : q.items()) {
+            if (it.sessionId == "qS" && !it.done) qc = &it;
+        }
+        check("live card survives quiet window and keeps progress message",
+              !stillOn && qc != nullptr && qc->message == "调用 Bash 中");
+        const bool closed = q.syncLiveSessions({}, now0.addSecs(200));
+        bool stillOpen = false;
+        for (const WorkItem &it : q.items()) {
+            if (it.sessionId == "qS" && !it.done) stillOpen = true;
+        }
+        check("live working card auto-closes after quiet timeout",
+              closed && !stillOpen && q.openCount() == 0);
+    }
+
     std::printf(failures == 0 ? "\nALL PASS\n" : "\n%d FAILED\n", failures);
     return failures == 0 ? 0 : 1;
 }

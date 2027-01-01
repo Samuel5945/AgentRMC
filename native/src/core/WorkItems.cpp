@@ -1,5 +1,7 @@
 #include "core/WorkItems.h"
 
+#include <QSet>
+
 #include <QDebug>
 #include <QDir>
 #include <QFile>
@@ -340,6 +342,9 @@ WorkItem WorkItemStore::upsert(const QString &source, const QString &agentExe,
                 target->sessionId = sessionId;
             }
             target->updatedAt = now;
+            if (kind == QStringLiteral("progress") && !sessionId.isEmpty()) {
+                liveBeatAt_.insert(sessionId, now);
+            }
             if (!wasAttention && isAttentionStage(stage)) {
                 target->attentionSince = now;
             }
@@ -417,6 +422,9 @@ WorkItem WorkItemStore::upsert(const QString &source, const QString &agentExe,
     if (isAttentionStage(stage)) {
         item.attentionSince = now;
     }
+    if (kind == QStringLiteral("progress") && !sessionId.isEmpty()) {
+        liveBeatAt_.insert(sessionId, now);
+    }
     items_.prepend(item);
     if (!sessionId.isEmpty()) {
         closeOtherStates(sessionId, item.id);
@@ -434,6 +442,131 @@ int WorkItemStore::attentionCount() const {
         }
     }
     return count;
+}
+
+int WorkItemStore::needsMeCount() const {
+    int count = 0;
+    for (const WorkItem &item : items_) {
+        if (!item.done && item.stage == QLatin1String("needs-me")) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+bool WorkItemStore::syncLiveSessions(const QVector<LiveSessionHit> &hits,
+                                     const QDateTime &now) {
+    // 120s 内有写入才算「正在更新」；live 卡 150s 无任何活跃信号（扫描写入 / 桥
+    // progress 心跳 / turn-start）自动结案，避免中断或没走 stop 的会话当死卡挂着。
+    constexpr qint64 kFreshMs = 120000;
+    constexpr qint64 kQuietCloseMs = 150000;
+    const QString defaultMsg = QStringLiteral("正在处理");
+    const QDateTime freshCutoff = now.addMSecs(-kFreshMs);
+    const QDateTime quietCutoff = now.addMSecs(-kQuietCloseMs);
+    QSet<QString> seen;
+    bool dirtySave = false;
+    bool changedUi = false;
+
+    for (const LiveSessionHit &h : hits) {
+        if (h.sessionId.isEmpty() || !h.activityAt.isValid()) {
+            continue;
+        }
+        const QDateTime act = h.activityAt > now ? now : h.activityAt;
+        if (act < freshCutoff) {
+            continue;  // 写入已超 120s，不算正在更新
+        }
+        seen.insert(h.sessionId);
+        liveBeatAt_.insert(h.sessionId, now);
+
+        WorkItem *target = nullptr;
+        for (WorkItem &it : items_) {
+            if (!it.done && it.sessionId == h.sessionId) {
+                target = &it;
+                break;
+            }
+        }
+        if (target != nullptr) {
+            if (target->stage == QLatin1String("needs-me")) {
+                continue;  // 要人动手的待处理绝不顶回进行中
+            }
+            if (target->stage == QLatin1String("review")) {
+                // 验收卡之后又有新写入（2s 余量吸毫秒精度差）才视为用户开了新轮。
+                if (act > target->updatedAt.addMSecs(2000)) {
+                    target->stage = QStringLiteral("working");
+                    target->kind = QStringLiteral("progress");
+                    target->source = QStringLiteral("live");
+                    if (!h.project.isEmpty()) target->project = h.project;
+                    if (!h.title.isEmpty()) target->title = h.title;
+                    target->message = h.message.isEmpty() ? defaultMsg : h.message;
+                    target->updatedAt = act;
+                    dirtySave = true;
+                    changedUi = true;
+                }
+                continue;
+            }
+            if (target->stage != QLatin1String("working")) {
+                continue;
+            }
+            // 只补默认/空文案，不盖掉桥 progress 回声刚写的「调用 X / 思考中」。
+            if (!h.message.isEmpty() &&
+                (target->message.isEmpty() || target->message == defaultMsg)) {
+                target->message = h.message;  // 内存刷新，下次结构变化一起落盘
+            }
+            if (act > target->updatedAt) {
+                target->updatedAt = act;  // 心跳只动内存，不写盘也不触发整表重排
+            }
+            continue;
+        }
+
+        // 无活卡：最近一次结案/销账时间晚于本次会话活跃时间 → 不复活。
+        const WorkItem *lastDone = nullptr;
+        for (const WorkItem &it : items_) {
+            if (it.done && it.sessionId == h.sessionId &&
+                (lastDone == nullptr || it.updatedAt > lastDone->updatedAt)) {
+                lastDone = &it;
+            }
+        }
+        if (lastDone != nullptr && lastDone->updatedAt >= act) {
+            continue;
+        }
+        const QString title = h.title.isEmpty() ? h.agentExe : h.title;
+        const QString msg = h.message.isEmpty() ? defaultMsg : h.message;
+        const WorkItem created = upsert(QStringLiteral("live"), h.agentExe,
+                                       h.sessionId, h.project,
+                                       QStringLiteral("progress"), title, msg,
+                                       h.agentExe, QString(), false);
+        for (WorkItem &it : items_) {
+            if (it.id == created.id) {
+                it.source = QStringLiteral("live");
+                it.updatedAt = act;
+                break;
+            }
+        }
+        dirtySave = true;
+        changedUi = true;
+    }
+
+    for (WorkItem &it : items_) {
+        if (it.done || it.stage != QLatin1String("working") ||
+            it.source != QLatin1String("live")) {
+            continue;
+        }
+        if (!it.sessionId.isEmpty() && seen.contains(it.sessionId)) {
+            continue;
+        }
+        const QDateTime lastBeat = liveBeatAt_.value(it.sessionId, it.updatedAt);
+        if (!lastBeat.isValid() || lastBeat < quietCutoff) {
+            it.done = true;
+            it.stage = QStringLiteral("done");
+            it.updatedAt = now;
+            dirtySave = true;
+            changedUi = true;
+        }
+    }
+    if (dirtySave) {
+        save();
+    }
+    return changedUi;
 }
 
 int WorkItemStore::openCount() const {

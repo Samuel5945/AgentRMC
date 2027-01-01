@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QDateTime>
+#include <QHash>
 #include <QJsonArray>
 #include <QString>
 #include <QVector>
@@ -9,7 +10,7 @@
 // 「谁在干什么、卡在哪、是否需要人」索引。
 struct WorkItem {
     QString id;
-    QString source;      // hook / mcp / voice
+    QString source;      // hook / mcp / voice / dispatch / live
     QString agentExe;    // WorkBuddyAI.exe ...
     QString sessionId;   // 宿主会话 id；老宿主可能没有
     QString project;     // 工作目录；没有就空
@@ -35,6 +36,16 @@ struct WorkItem {
 
 // JSON 文件持久化 + 去重。先做 MVP：一个文件、最多 200 条，够桌面单用户用；
 // 以后要换 SQLite 时 UI/桥接接口不用变。
+// 扫描器看到的「正在更新」宿主会话快照（纯值类型，供 syncLiveSessions 对账）。
+struct LiveSessionHit {
+    QString agentExe;
+    QString sessionId;
+    QString project;
+    QString title;      // 卡片标题（宿主显示名，调用方给，保持 WorkItems 不依赖 GUI/Win32）
+    QString message;    // 可选活动文案；空则落默认「正在处理」
+    QDateTime activityAt;  // 会话最近一次写入时间（UTC）
+};
+
 class WorkItemStore {
 public:
     explicit WorkItemStore(QString path);
@@ -63,6 +74,14 @@ public:
 
     const QVector<WorkItem> &items() const { return items_; }
     int attentionCount() const;
+    // 只数「待处理 needs-me」：手机底部红点口径（不含待验收 review 与进行中 working）。
+    int needsMeCount() const;
+    // 把一批当前正在更新的会话对账进列表：无活卡且未被销账抑制时建 working 卡
+    //（source="live"）；不顶 needs-me，review 之后有新写入才转回 working；
+    // source="live" 的 working 卡超过静默阈值无任何信号自动结案。纯内存心跳不落盘，
+    // 仅卡片增/减/阶段变化才 save。返回界面可见状态是否有变化。供 8s 扫描与单测直调。
+    bool syncLiveSessions(const QVector<LiveSessionHit> &hits,
+                          const QDateTime &now = QDateTime::currentDateTimeUtc());
     int openCount() const;
 
     // 列表顺序：等你处理 > 待验收 > 进行中；同一档里「先开始等人的」在前，
@@ -105,4 +124,7 @@ private:
 
     QString path_;
     QVector<WorkItem> items_;
+    // 每个 session 最近一次「正在更新」信号（扫描 mtime / turn-start / progress 回声），
+    // 只在内存里给 live 卡静默超时判用，不写进 JSON。
+    QHash<QString, QDateTime> liveBeatAt_;
 };

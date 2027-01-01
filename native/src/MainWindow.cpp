@@ -25,6 +25,9 @@
 #include "core/AgentWindow.h"
 #include "core/HostRuntime.h"
 #include "core/AppLauncher.h"
+#include "core/ShellIcon.h"
+
+#include <QBuffer>
 #include "core/InputEngine.h"
 #include "core/ModelImport.h"
 #include "core/Presets.h"
@@ -1734,6 +1737,12 @@ MainWindow::MainWindow(bool withTray, const QString &pin, bool autoListen,
     connect(healthTimer_, &QTimer::timeout, this, &MainWindow::watchdogTick);
     healthTimer_->start(5000);
     QTimer::singleShot(0, this, &MainWindow::watchdogTick);
+    // 「进行中」会话活跃度扫描：8s 一拍，后台线程只读会话目录元数据/只读库，
+    // 让直接在宿主里更新的对话也进进行中（DSH 投影缓存非线程安全，DSH 走 turn-start）。
+    liveScanTimer_ = new QTimer(this);
+    connect(liveScanTimer_, &QTimer::timeout, this,
+            [this] { scanLiveSessions(); });
+    liveScanTimer_->start(8000);
 }
 
 QWidget *MainWindow::buildHeader() {
@@ -2684,6 +2693,19 @@ QString pluginBundleDir() {
 // 宿主进程名 → 应用表 id。表里的名字和 displayName 不完全一路（DSH 的表项叫
 // DeepSeek、快捷方式才叫 DeepSeek Harness），所以按 exe 手写对应，不靠猜。
 // 表里没有的宿主（比如 CodeBuddy）回空串：启动不了就明说，别把提醒销了。
+// 派发页的候选 Agent 集合：不含 CodeBuddy（2026-01-01 用户明确派发里只有 WorkBuddy /
+// WorkBuddy AI 等这 7 个，不该出现 CodeBuddy）。不动 AgentWindow::knownExes——窗口/进程
+// 探测仍用它，只收口派发目录与派发显隐。
+QStringList dispatchAgentExes() {
+    QStringList out;
+    for (const QString &exe : AgentWindow::knownExes()) {
+        if (exe.compare(QStringLiteral("CodeBuddy.exe"), Qt::CaseInsensitive) != 0) {
+            out << exe;
+        }
+    }
+    return out;
+}
+
 QString hostAppId(const QString &exe) {
     static const QVector<QPair<QString, QString>> kIds = {
         {QStringLiteral("Qoder.exe"), QStringLiteral("qoder")},
@@ -3285,6 +3307,81 @@ void MainWindow::refreshSystemPage() {
     }
 }
 
+void MainWindow::scanLiveSessions() {
+    if (workItems_ == nullptr || liveScanBusy_) {
+        return;
+    }
+    QStringList exes;
+    for (const QString &exe : AgentWindow::knownExes()) {
+        if (exe.compare(QStringLiteral("DeepSeek Harness.exe"),
+                        Qt::CaseInsensitive) == 0) {
+            continue;
+        }
+        if (AgentWindow::processAlive(exe)) {
+            exes << exe;
+        }
+    }
+    if (exes.isEmpty()) {
+        // 没有存活宿主时也跑一次空集对账，让静默超时的 live 卡按时结案。
+        if (workItems_->syncLiveSessions({})) {
+            refreshWorkItems();
+        }
+        return;
+    }
+    liveScanBusy_ = true;
+    QPointer<MainWindow> self(this);
+    QThreadPool::globalInstance()->start([self, exes] {
+        QVector<LiveSessionHit> hits;
+        const QDateTime now = QDateTime::currentDateTimeUtc();
+        for (const QString &exe : exes) {
+            // 只调 listSessions（无 g_cache / 无共享静态缓存；ReadOnlyDb 每实例 UUID
+            // 连接名），绝不调 SessionTranscript::read（全局 g_cache 非线程安全）。
+            const QVector<SessionTranscript::SessionInfo> sessions =
+                SessionTranscript::listSessions(exe, 12);
+            int keptForHost = 0;
+            for (const SessionTranscript::SessionInfo &info : sessions) {
+                if (info.archived || info.id.isEmpty()) {
+                    continue;
+                }
+                QDateTime at = QDateTime::fromString(info.updatedAt,
+                                                     Qt::ISODateWithMs);
+                if (!at.isValid()) {
+                    at = QDateTime::fromString(info.updatedAt, Qt::ISODate);
+                }
+                if (!at.isValid() || at.msecsTo(now) > 10 * 60 * 1000) {
+                    continue;
+                }
+                LiveSessionHit h;
+                h.agentExe = exe;
+                h.sessionId = info.id;
+                h.project = info.project;
+                h.title = AgentWindow::displayName(exe);
+                h.activityAt = at.toUTC();
+                hits.append(h);
+                if (++keptForHost >= 8) {
+                    break;
+                }
+            }
+        }
+        if (self == nullptr) {
+            return;
+        }
+        QMetaObject::invokeMethod(
+            self, [self, hits]() { self->applyLiveSessions(hits); },
+            Qt::QueuedConnection);
+    });
+}
+
+void MainWindow::applyLiveSessions(const QVector<LiveSessionHit> &hits) {
+    liveScanBusy_ = false;
+    if (workItems_ == nullptr) {
+        return;
+    }
+    if (workItems_->syncLiveSessions(hits)) {
+        refreshWorkItems();
+    }
+}
+
 void MainWindow::watchdogTick() {
     if (bridgeRequested_ && bridge_ != nullptr && !bridge_->isRunning()) {
         if (bridge_->start()) {
@@ -3496,16 +3593,29 @@ void MainWindow::handleNotify(const QString &kind, const QString &title,
         raiseExe = AgentWindow::exeForDisplayName(title);
     }
     if (kind == QStringLiteral("turn-start")) {
-        // 同一 session 已经开始新对话：上一轮的 review 视为已看到，直接归档。
-        // 上一轮缓存的派发回复也要清：新一轮若没回复，不能拿旧正文顶上。
+        // 同一 session 已经开始新对话：清掉上一轮缓存的派发回复。
         if (!sessionId.isEmpty()) {
             dispatchReplyBySession_.remove(sessionId);
         }
-        if (workItems_ != nullptr && !sessionId.isEmpty() &&
-            workItems_->resolveReviews(sessionId)) {
+        if (workItems_ != nullptr && !sessionId.isEmpty()) {
+            if (replay) {
+                // 离线补投只归档旧验收，不把历史轮当成正在跑建卡。
+                workItems_->resolveReviews(sessionId);
+            } else {
+                // 2026-01-01 用户：进行中不只显示从 RMC 发的对话。turn-start 是结构性
+                // 「一轮开始」信号（UserPromptSubmit / DSH claimed / OSQ committed），
+                // 直接在宿主里发起的对话也立即落 working 卡；后续 permission/question/stop
+                // 仍走既有 upsert 合并推进到待处理/待验收。静默：不出声不冒泡不抢前台。
+                const QString msg = message.isEmpty()
+                                        ? QStringLiteral("正在处理")
+                                        : message;
+                const QString cardTitle =
+                    title.isEmpty() ? AgentWindow::displayName(raiseExe) : title;
+                workItems_->upsert(QStringLiteral("live"), raiseExe, sessionId,
+                                   project, QStringLiteral("progress"),
+                                   cardTitle, msg, raiseExe, QString(), false);
+            }
             refreshWorkItems();
-            appendEvent(QStringLiteral("status"), QString(), QString(),
-                        QString::fromUtf8("新对话开始，旧验收已归档"), 0);
         }
         return;
     }
@@ -3864,6 +3974,174 @@ QJsonArray MainWindow::supportedDispatchExes() const {
         }
     }
     return out;
+}
+
+QIcon MainWindow::agentAvatarIcon(const QString &agent) {
+    const QString key = agent.trimmed();
+    if (key.isEmpty()) {
+        return {};
+    }
+    QStringList exes;
+    const auto addExe = [&exes](const QString &e) {
+        const QString t = e.trimmed();
+        if (!t.isEmpty() && !exes.contains(t, Qt::CaseInsensitive)) {
+            exes << t;
+        }
+    };
+    addExe(key);
+    if (!key.endsWith(QStringLiteral(".exe"), Qt::CaseInsensitive)) {
+        addExe(AgentWindow::exeForDisplayName(key));
+    }
+
+    // ① 应用目录映射（与派发启动同源的 hostAppId）→ AppPage 已解析的真实图标。
+    for (const QString &ex : exes) {
+        const QString appId = hostAppId(ex);
+        if (appId.isEmpty() || appPage_ == nullptr) {
+            continue;
+        }
+        const QIcon ic = appPage_->iconForAppId(appId);
+        if (!ic.isNull()) {
+            return ic;
+        }
+    }
+    // ①b AppPage 目录未收录（被应用页隐藏 / 0 会话 / 未进 appPageCatalog）时：
+    //     直接按目录 entry 抽路径（只要文件存在，不看 found 标志）或 aumid 商店图标。
+    for (const QString &ex : exes) {
+        const QString appId = hostAppId(ex);
+        if (appId.isEmpty()) continue;
+        const AppEntry *entry = AppLauncher::findApp(appId);
+        if (entry == nullptr) continue;
+        const AppTarget t = AppLauncher::resolve(*entry);
+        const QString suf = QFileInfo(t.target).suffix().toLower();
+        if (!t.target.isEmpty() && QFileInfo::exists(t.target) &&
+            (suf == QLatin1String("lnk") || suf == QLatin1String("exe") ||
+             suf == QLatin1String("ico"))) {
+            const QIcon ic = ShellIcon::fromPath(t.target);
+            if (!ic.isNull()) return ic;
+        }
+        if (!entry->aumid.isEmpty()) {
+            const QIcon ic = ShellIcon::fromAumid(entry->aumid);
+            if (!ic.isNull()) return ic;
+        }
+    }
+    // ② 正在运行的宿主进程路径 → ShellIcon（GetDIBits 正序解码，exe 无小箭头）。
+    for (const QString &ex : exes) {
+        const QString img = AgentWindow::imagePath(ex);
+        if (!img.isEmpty() && QFileInfo::exists(img)) {
+            const QIcon ic = ShellIcon::fromPath(img);
+            if (!ic.isNull()) {
+                return ic;
+            }
+        }
+    }
+    // ③ 未映射进 hostAppId 的宿主（如 CodeBuddy）：在应用目录里按目标文件名/名称/别名找。
+    for (const AppEntry &entry : AppLauncher::catalog()) {
+        const AppTarget t = AppLauncher::resolve(entry);
+        const QString suf = QFileInfo(t.target).suffix().toLower();
+        if (t.target.isEmpty() || !QFileInfo::exists(t.target) ||
+            (suf != QLatin1String("lnk") && suf != QLatin1String("exe") &&
+             suf != QLatin1String("ico"))) {
+            continue;
+        }
+        const QString base = QFileInfo(t.target).completeBaseName();
+        bool match = false;
+        for (const QString &ex : exes) {
+            if (base.compare(QFileInfo(ex).completeBaseName(), Qt::CaseInsensitive) == 0 ||
+                entry.name.compare(ex, Qt::CaseInsensitive) == 0 ||
+                entry.aliases.contains(ex, Qt::CaseInsensitive)) {
+                match = true;
+                break;
+            }
+        }
+        if (!match) {
+            continue;
+        }
+        const QIcon ic = ShellIcon::fromPath(t.target);
+        if (!ic.isNull()) {
+            return ic;
+        }
+    }
+    // ④ 内置官方图标兜底（本机未安装 / 系统通道取不到时）：绝不让圆标退成字母。
+    //    agent-qoder：qoder.com 官网官方图标（Qoder CN 官网同源）；
+    //    agent-deepseek：DeepSeek 官方 GitHub 组织头像（蓝鲸鱼）；
+    //    agent-opensquilla：OpenSquilla 256px 橙标（居中留白版）。
+    for (const QString &ex : exes) {
+        const QString low = ex.toLower();
+        QString qrc;
+        if (low == QLatin1String("qoder cn.exe")) {
+            qrc = QStringLiteral(":/icons/agent-qoder.png");
+        } else if (low == QLatin1String("deepseek harness.exe")) {
+            qrc = QStringLiteral(":/icons/agent-deepseek.png");
+        } else if (low == QLatin1String("opensquilla.exe")) {
+            qrc = QStringLiteral(":/icons/agent-opensquilla.png");
+        }
+        if (!qrc.isEmpty()) {
+            const QIcon ic(qrc);
+            if (!ic.isNull()) {
+                return ic;
+            }
+        }
+    }
+    return {};
+}
+
+QByteArray MainWindow::agentAvatarPng(const QString &agent) {
+    const QString cacheKey = agent.trimmed().toLower();
+    if (cacheKey.isEmpty()) {
+        return {};
+    }
+    const qint64 rev = appPage_ != nullptr ? appPage_->webIconRev() : 0;
+    if (rev != agentAvatarRevSeen_) {
+        agentAvatarCache_.clear();
+        agentAvatarRevSeen_ = rev;
+    }
+    const auto hit = agentAvatarCache_.constFind(cacheKey);
+    if (hit != agentAvatarCache_.constEnd()) {
+        return hit.value();
+    }
+    const QIcon icon = agentAvatarIcon(agent);
+    if (icon.isNull()) {
+        return {};
+    }
+    QImage img = icon.pixmap(128, 128).toImage();
+    if (img.isNull()) {
+        return {};
+    }
+    if (img.width() != 128 || img.height() != 128) {
+        img = img.scaled(128, 128, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    }
+    QByteArray png;
+    QBuffer buf(&png);
+    buf.open(QIODevice::WriteOnly);
+    if (!img.save(&buf, "PNG")) {
+        return {};
+    }
+    agentAvatarCache_.insert(cacheKey, png);
+    return png;
+}
+
+void MainWindow::attachMobileWorkIcons(QJsonObject &work) {
+    if (!work.value(QStringLiteral("items")).isArray()) {
+        return;
+    }
+    QJsonArray items = work.value(QStringLiteral("items")).toArray();
+    const QString rev = QString::number(
+        appPage_ != nullptr ? appPage_->webIconRev() : 0);
+    for (int i = 0; i < items.size(); ++i) {
+        QJsonObject obj = items.at(i).toObject();
+        QString key = obj.value(QStringLiteral("agent_exe")).toString().trimmed();
+        if (key.isEmpty()) {
+            key = obj.value(QStringLiteral("title")).toString().trimmed();
+        }
+        if (!key.isEmpty()) {
+            obj.insert(QStringLiteral("icon"),
+                       QStringLiteral("/m/agenticon?agent=") +
+                           QString::fromLatin1(QUrl::toPercentEncoding(key)) +
+                           QStringLiteral("&v=") + rev);
+        }
+        items.replace(i, obj);
+    }
+    work.insert(QStringLiteral("items"), items);
 }
 
 QString MainWindow::workItemsJson() {
@@ -4287,6 +4565,10 @@ void MainWindow::ensureLanServer() {
     lan_->setAppIconProvider([this](const QString &id) {
         return appPage_ != nullptr ? appPage_->webIconPng(id) : QByteArray();
     });
+    // 待办页头像：宿主的程序真实图标 PNG（缓存一次按 URL 复用，轮询只带 ?v= 地址）。
+    lan_->setAgentIconProvider([this](const QString &agent) {
+        return agentAvatarPng(agent);
+    });
     // 白名单已在服务端验过；这里与桌面外壳走同一个 handleWebAction，
     // 做完它内部统一 refresh，桌面外壳自动跟着刷新，双端一致免费。
     lan_->setActionHandler([this](const QJsonObject &action) {
@@ -4363,7 +4645,12 @@ QString MainWindow::lanShellState() {
     QJsonObject work;
     if (workItems_ != nullptr) {
         work = QJsonDocument::fromJson(workItemsJson().toUtf8()).object();
+        // 手机底部「待我处理」红点只给「待处理」：不算待验收与进行中（桌面计数与
+        // 桥健康 JSON 仍沿用 needs-me+review 的 attentionCount 口径）。
+        work.insert(QStringLiteral("attention_count"),
+                    workItems_->needsMeCount());
     }
+    attachMobileWorkIcons(work);
     // 手机第三个页签是应用页（与电脑端同一份 AppPage::webState）：
     // 桌面外壳直接吃 data URL；手机这边把图标换成 /m/appicon 地址——图标
     // 本体走独立路由、浏览器按 URL 缓存（?v= 随 rebuild 变），2.5s 的轮询体
@@ -4928,8 +5215,11 @@ QString MainWindow::lanSessionsJson() {
     for (const QJsonValue &v : hiddenArray) {
         hiddenAgents.append(v.toString());
     }
+    const QString iconRev = QString::number(
+        appPage_ != nullptr ? appPage_->webIconRev() : 0);
     QVector<QPair<QDateTime, QJsonObject>> orderedAgents;
-    for (const QString &exe : AgentWindow::knownExes()) {
+    const QStringList pool = dispatchAgentExes();
+    for (const QString &exe : pool) {
         if (hiddenAgents.contains(exe)) {
             continue;
         }
@@ -4937,9 +5227,9 @@ QString MainWindow::lanSessionsJson() {
         // 本机所有常规宿主会话；目录页只按选中 Agent 渲染，不会一次铺满。
         const QVector<SessionTranscript::SessionInfo> sessions =
             SessionTranscript::listSessions(exe, 200);
-        if (sessions.isEmpty()) {
-            continue;
-        }
+        // 不在服务端因「暂时没有会话」吞掉 Agent：只由 hidden_dispatch_agents
+        // 控制显隐（2026-01-01 用户：8 个隐藏 1 个后应看到 7 个；前端本就有
+        // 「暂无会话」空态，服务端吞掉导致只剩有会话的 3 个）。
         QDateTime latest;
         QJsonArray rows;
         for (const SessionTranscript::SessionInfo &info : sessions) {
@@ -4996,7 +5286,12 @@ QString MainWindow::lanSessionsJson() {
                 latest = updated;
             }
         }
+        const QString iconUrl =
+            QStringLiteral("/m/agenticon?agent=") +
+            QString::fromLatin1(QUrl::toPercentEncoding(exe)) +
+            QStringLiteral("&v=") + iconRev;
         const QJsonObject agent{
+            {QStringLiteral("icon"), iconUrl},
             {QStringLiteral("exe"), exe},
             {QStringLiteral("name"), AgentWindow::displayName(exe)},
             {QStringLiteral("alive"), AgentWindow::processAlive(exe)},
@@ -5007,11 +5302,15 @@ QString MainWindow::lanSessionsJson() {
         };
         orderedAgents.append({latest, agent});
     }
-    std::sort(orderedAgents.begin(), orderedAgents.end(),
-              [](const QPair<QDateTime, QJsonObject> &a,
-                 const QPair<QDateTime, QJsonObject> &b) {
-                  return a.first > b.first;
-              });
+    std::stable_sort(orderedAgents.begin(), orderedAgents.end(),
+                     [](const QPair<QDateTime, QJsonObject> &a,
+                        const QPair<QDateTime, QJsonObject> &b) {
+                         // 有会话的按最近活跃排前；0 会话的排最后且保持 knownExes 序。
+                         if (a.first.isValid() != b.first.isValid()) {
+                             return a.first.isValid();
+                         }
+                         return a.first > b.first;
+                     });
     QJsonArray agents;
     for (const auto &entry : orderedAgents) {
         agents.append(entry.second);
@@ -5019,9 +5318,16 @@ QString MainWindow::lanSessionsJson() {
     // 已移除清单随目录下发：双端据此画「恢复已移除」入口（全移除后也要能找回）。
     QJsonArray hiddenRows;
     for (const QString &exe : hiddenAgents) {
+        if (!pool.contains(exe)) {
+            continue;  // 不在派发候选池里的旧隐藏项不再下发恢复占位
+        }
         hiddenRows.append(QJsonObject{
             {QStringLiteral("exe"), exe},
             {QStringLiteral("name"), AgentWindow::displayName(exe)},
+            {QStringLiteral("icon"),
+             QStringLiteral("/m/agenticon?agent=") +
+                 QString::fromLatin1(QUrl::toPercentEncoding(exe)) +
+                 QStringLiteral("&v=") + iconRev},
         });
     }
     const QJsonObject root{
@@ -5051,7 +5357,7 @@ QJsonObject MainWindow::dispatchAgentVisibility(const QJsonObject &action) {
             }
         }
     } else {
-        if (exe.isEmpty() || !AgentWindow::knownExes().contains(exe)) {
+        if (exe.isEmpty() || !dispatchAgentExes().contains(exe)) {
             return QJsonObject{
                 {QStringLiteral("ok"), false},
                 {QStringLiteral("code"), 404},

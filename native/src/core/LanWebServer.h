@@ -35,6 +35,7 @@ class QTcpSocket;
 //   GET  /m/theme/<rel> → 主题素材（仅 png/jpg/jpeg/webp/gif，禁路径越界）
 //   GET  /m/appicon?id= → 应用图标 PNG（高 DPI 版，浏览器按 URL 缓存；轮询里
 //                         不再背 base64 图标，只给这个带 ?v= 的地址）
+//   GET  /m/agenticon?agent= → 待办页宿主真实图标 PNG（前端 CSS 圆形裁剪）
 // 安全：配对码 128-bit 随机、10 分钟有效；设备令牌存 SHA-256 哈希、可吊销；
 // 每 IP 配对失败 5 次锁 15 分钟；POST 一律要自定义头（CSRF 闸）；不开 CORS；
 // 令牌/配对码不落日志。桥的 agent 侧路由（/notify /command /dispatch/* …）
@@ -141,6 +142,9 @@ public:
     // GET /m/appicon?id= 的 PNG 字节来源（主窗接 AppPage::webIconPng）；空 → 404。
     void setAppIconProvider(
         std::function<QByteArray(const QString &id)> provider);
+    // GET /m/agenticon?agent= 的 PNG 来源（主窗接 MainWindow::agentAvatarPng）。
+    void setAgentIconProvider(
+        std::function<QByteArray(const QString &agent)> provider);
     // 恢复持久化的设备（含 tokenHash）；变化时发 devicesChanged 给主窗落盘。
     void setDevices(const QJsonArray &devices);
     // 配对码有效期；默认 10 分钟，测试可缩短。
@@ -286,6 +290,7 @@ private:
     std::function<QJsonObject(const QJsonObject &)> actionHandler_;
     QString themeRoot_;
     std::function<QByteArray(const QString &)> appIconProvider_;
+    std::function<QByteArray(const QString &)> agentIconProvider_;
     QJsonArray devices_;  // {id,name,tokenHash,deviceIdHash,ip,pairedAt,lastSeen}
     QString pairingCode_;
     QDateTime pairingExpires_;

@@ -135,6 +135,8 @@ private:
     // 旧插件的「生成回复中」回声会把 working 卡永远续下去。按宿主投影的硬账
     // （投影文件没了=会话已删除、turnBoundary 关了=回合已结束）结案。
     void reconcileGhostWorking();
+    void scanLiveSessions();
+    void applyLiveSessions(const QVector<LiveSessionHit> &hits);
     // B2：手机/桌面下发的应答件收件箱（会话 id → 待取 answer 数组）与清理。
     // session 非空只取该会话（bridge 系并发授权 hook 各自轮询，防互踩）。
     QString takeAnswerPending(const QString &exe, const QString &session);
@@ -201,6 +203,15 @@ private:
     // ——DSH 卡从宿主投影缓存读标题（session_title）、空项目回填工作目录。
     // 只补显示，不落盘：标题是宿主异步生成的，落盘会把旧值钉死。
     QString workItemsJson();
+    // 待办页头像的程序真实图标：正方形 PNG 缓存（圆形裁剪由页面 CSS 做），
+    // 应用图标重建（webIconRev）时自动失效。
+    QIcon agentAvatarIcon(const QString &agent);
+    QByteArray agentAvatarPng(const QString &agent);
+    // 只在手机 state 里给 work.items 挂 /m/agenticon 地址（不进桌面 webShellState、
+    // 也不进共享的 workItemsJson）。桌面与手机都绝不往 JSON 塞图标 base64：
+    // 128px PNG 的 data URL 会把 NavigateToString 首帧 HTML 撑超 WebView2 上限
+    // （2026-01-01 实测桌面首帧停在 about:blank 白板）。
+    void attachMobileWorkIcons(QJsonObject &work);
     // 外壳页的配色：把当前主题的 token 翻成 CSS 写法（含字号倍率）。
     QJsonObject webThemeJson();
     // 系统页显示就绪状态：Qt 标签/表格与外壳共用，文案只维护一遍。
@@ -324,6 +335,8 @@ private:
 
     std::unique_ptr<ProfileStore> store_;
     std::unique_ptr<WorkItemStore> workItems_;
+    QHash<QString, QByteArray> agentAvatarCache_;
+    qint64 agentAvatarRevSeen_ = -1;
     // 第 3 批定向派发路由（Qoder 系 CLI 通道）；拒绝原因/草稿回显给外壳。
     SessionDispatch *dispatch_ = nullptr;
     // OpenSquilla 宿主侧真删队列（桥取件走网关 sessions.delete）。
@@ -494,6 +507,8 @@ private:
     // 聊天页当前打开的待办 id（空＝没开）；读取缓存在 SessionTranscript 内部。
     QString chatItemId_;
     QTimer *healthTimer_ = nullptr;
+    QTimer *liveScanTimer_ = nullptr;
+    bool liveScanBusy_ = false;
     QString spoolPath_;
     QDateTime startedAt_;
     QDateTime lastEventAt_;

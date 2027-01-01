@@ -146,6 +146,15 @@ int main(int argc, char **argv) {
         }
         return QByteArray();
     });
+    lan.setAgentIconProvider([](const QString &agent) {
+        if (agent == QStringLiteral("Qoder.exe")) {
+            return QByteArrayLiteral("\x89PNG\r\n\x1a\nQODERAVATAR");
+        }
+        if (agent == QStringLiteral("自定义 Agent")) {
+            return QByteArrayLiteral("\x89PNG\r\n\x1a\nCNAGENTICON");
+        }
+        return QByteArray();
+    });
     QString providerState = QStringLiteral(
         R"({"work":{"items":[]},"meta":{"version":"test"}})");
     lan.setStateProvider([&] { return providerState; });
@@ -473,13 +482,19 @@ int main(int argc, char **argv) {
         check(resp.contains("cmd:'appRemove'"), "GET /m/ apps remove wiring", resp);
         check(resp.contains("cmd:'appHide'"), "GET /m/ apps hide wiring", resp);
         check(resp.contains("cmd:'appRestore'"), "GET /m/ apps restore wiring", resp);
-        // 派发页移除/恢复已卸载 Agent：长按/右键 + 「恢复已移除」入口。
+        // 派发页 Agent：横排圆形小图标 + 「编辑/完成」+ − 移除/撤销/+ 恢复。
         check(resp.contains("cmd:'agentHide'"), "GET /m/ dispatch agent hide wiring",
               resp);
         check(resp.contains("cmd:'agentRestore'"),
               "GET /m/ dispatch agent restore wiring", resp);
-        check(resp.contains("function agentRestoreChip"),
-              "GET /m/ dispatch restore chip helper", resp);
+        check(resp.contains("id=\"agentEditBtn\"") &&
+              resp.contains("function renderAgentStrip") &&
+              resp.contains("function restoreDispatchAgent") &&
+              resp.contains("function hideDispatchAgent"),
+              "GET /m/ dispatch edit strip helpers present", resp);
+        check(!resp.contains("function agentRestoreChip") &&
+              !resp.contains("longPressed"),
+              "GET /m/ old long-press chip helpers removed", resp);
         check(resp.contains("cmd:'appRescan'"), "GET /m/ apps rescan wiring", resp);
         check(resp.contains("cmd:'appSources'"), "GET /m/ apps source wiring", resp);
         check(!resp.contains("appPickFile"), "GET /m/ apps no native file picker", resp);
@@ -758,6 +773,47 @@ int main(int argc, char **argv) {
                 [](const QByteArray &resp) {
                     check(resp.startsWith("HTTP/1.1 404"),
                           "appicon unknown id 404", resp);
+                },
+                next);
+    });
+    // 9b1b. 待办头像图标路由 /m/agenticon：免令牌 401；带令牌 200 PNG + 私有缓存 +
+    // nosniff；中文 agent 参数 percent 解码；未知宿主 404。
+    seq.add(ask(get("/m/agenticon?agent=Qoder.exe"), [](const QByteArray &resp) {
+        check(resp.startsWith("HTTP/1.1 401"), "agenticon no token 401", resp);
+    }));
+    seq.add([&](std::function<void()> next) {
+        request(app, port,
+                get("/m/agenticon?agent=Qoder.exe&v=1", cookieHeader(token)),
+                [](const QByteArray &resp) {
+                    check(resp.startsWith("HTTP/1.1 200"), "agenticon 200", resp);
+                    check(resp.contains("Content-Type: image/png"),
+                          "agenticon is png", resp);
+                    check(resp.contains("Cache-Control: private, max-age="),
+                          "agenticon privately cacheable", resp);
+                    check(resp.contains("X-Content-Type-Options: nosniff"),
+                          "agenticon nosniff", resp);
+                    check(resp.contains("QODERAVATAR"), "agenticon bytes", resp);
+                },
+                next);
+    });
+    seq.add([&](std::function<void()> next) {
+        request(app, port,
+                get("/m/agenticon?agent=%E8%87%AA%E5%AE%9A%E4%B9%89%20Agent",
+                    cookieHeader(token)),
+                [](const QByteArray &resp) {
+                    check(resp.startsWith("HTTP/1.1 200"),
+                          "agenticon utf8 agent decoded", resp);
+                    check(resp.contains("CNAGENTICON"),
+                          "agenticon utf8 agent bytes", resp);
+                },
+                next);
+    });
+    seq.add([&](std::function<void()> next) {
+        request(app, port,
+                get("/m/agenticon?agent=unknown.exe", cookieHeader(token)),
+                [](const QByteArray &resp) {
+                    check(resp.startsWith("HTTP/1.1 404"),
+                          "agenticon unknown agent 404", resp);
                 },
                 next);
     });

@@ -440,6 +440,15 @@ Task/WorkItem 的**会话归属**与**可验证投递**，这两块得自己补�
   `/work-items/update`（MCP）报 progress 仍可建卡、可把 blocked 推进回 working。
   测试种子改用 MCP report（voice 回执会被 stop lineage 规则提前结案，不适合
   当链起点），新增回声不建卡/不顶 needs-me 断言；桥 23/23；DSH 46/46。
+  **2026-01-01 口径补充**（用户要求「进行中」不只显示 RMC 派发的对话）：桥
+  `progress` 回声仍传 `echoOnly=true`（防回合后孤立 delta 复活卡），另加两条
+  建卡入口：① `turn-start`（非 replay 且带 session）直接建 `source="live"`
+  working 卡；② 主窗 8s `syncLiveSessions` 后台线程扫存活宿主最近会话元数据
+  （只调无共享缓存的 `listSessions`，mtime 120s 内视为正在更新；DSH 投影类非
+  线程安全故 DSH 只走 `turn-start`）。`source="live"` 卡不顶 needs-me、review
+  后确有新写入才回 working、销账后须比销账更新的写入才重建、静默 150s 自动
+  结案，同样静默不进红点。手机底部红点（`lanShellState` 的 `work.attention_count`）
+  改为只数 `needs-me`（`needsMeCount()`），不再含待验收；头像右下阶段圆点去掉。
 - 长轮补卡（桥侧判，原生零改动）：回合跑过 120s（`--progress-create-after-ms`），
   桥先 GET /work-items 查账——该会话确实没活卡才用上报口径长一张 working 卡
   （已有卡不插）；直接在宿主里开聊的长思考轮也不再只剩静默。DSH 同款。

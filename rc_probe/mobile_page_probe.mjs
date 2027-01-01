@@ -1432,7 +1432,8 @@ async function runFlow() {
   }), '360px 小屏批量操作栏不溢出');
   await page.click('#batchAck');
   await page.waitForTimeout(120);
-  ok(await page.locator('#list .card.gone').count() === 2, '批量销账两张卡片错峰收走');
+    // 轮询可能恰好在这 120ms 内把已 ACK 的两张收掉（列表已从 6 → 4）：两种都算收走成功。
+  ok(await page.locator('#list .card.gone').count() === 2 || await cards() === 4, '批量销账两张卡片错峰收走');
   await page.waitForTimeout(1000);
   ok(await cards() === 4, '批量销账后从 6 条减到 4 条', String(await cards()));
   ok(posts.filter((p) => p.cmd === 'ack').length === 2, '批量销账只发两次 ack', JSON.stringify(posts));
@@ -1739,7 +1740,9 @@ async function runFlow() {
   await page.click('#chatSend');
   await page.waitForTimeout(320);
   ok(posts.some((p) => p.cmd === 'dispatchSession' && p.session === 'sess-8f31c2a9' && p.agent === 'WorkBuddyAI.exe'), '任意会话派发参数正确', JSON.stringify(posts));
-  ok((await page.textContent('#chatNotice')).includes('已派发'), '派发成功提示可见');
+  ok(((await page.textContent('#chatNotice')) || '').trim() === '', '派发成功不再弹结果提示');
+  ok((await page.locator('#chatList .bub.user').last().textContent()).includes('把这个会话的说明改短一点'),
+    '派发消息先上屏成对话气泡（不等真记录）');
   ok((await page.inputValue('#chatText')) === '', '派发成功后清空草稿');
 
   // 附件：多选上传 → chip 条 → 只有附件也能发 → 路径拼进正文 → 送达后清空。
@@ -2355,6 +2358,7 @@ async function runFlow() {
     out.thoughts = mpThoughts();
     out.levelDefault = mpSel && mpSel.level;
     out.commitAfterPick = !document.querySelector('#chatMpCommit').hidden;
+    out.chipTexts = [...document.querySelectorAll('#chatMpChips .mpchip')].map((b) => b.textContent);
     // 点「设为这条会话的模型」：应发 switchModel（DSH 会话级 + 档位）。
     const savedSession = chatSession;
     chatSession = 'sess-dsh-model';
@@ -2363,6 +2367,13 @@ async function runFlow() {
     postResult = (obj) => { commitMsg = obj; return new Promise(() => {}); };
     document.querySelector('#chatMpCommit').onclick();
     out.commitMsg = commitMsg;
+    // 点思考强度 chip 也应直接发 switchModel（不再拖滑杆 + 点提交）。
+    mpOpen = true; mpLevel = 'models'; mpRenderPanel();
+    let chipMsg = null;
+    postResult = (obj) => { chipMsg = obj; return new Promise(() => {}); };
+    const offChip = [...document.querySelectorAll('#chatMpChips .mpchip')].find((b) => b.textContent === 'off');
+    if (offChip) offChip.onclick();
+    out.chipMsg = chipMsg;
     postResult = origPostResult;
     chatSession = savedSession;
     // 换回 ZCode：同一面板不许出提交键，目录也不许串成 DSH 的。
@@ -2395,6 +2406,10 @@ async function runFlow() {
      mpDsh.commitMsg.modelId === 'glm-5.3-flash' &&
      mpDsh.commitMsg.level === 'high',
     '手机页提交换模型发 switchModel（会话+模型+档位）', mpDsh.commitMsg);
+  ok(mpDsh.chipTexts.includes('默认') && mpDsh.chipTexts.includes('off') && mpDsh.chipTexts.includes('high'),
+    '手机页思考强度用 chips 一键选择（不再用滑杆）', mpDsh.chipTexts);
+  ok(mpDsh.chipMsg && mpDsh.chipMsg.cmd === 'switchModel' && mpDsh.chipMsg.level === 'off',
+    '手机页点思考强度 chip 直接发 switchModel', mpDsh.chipMsg);
   ok(mpDsh.zcodeList.join() === 'prov-1' && mpDsh.zcodeSessionLevel === false
     && mpDsh.zcodeCommit === false,
     '手机页 ZCode 不串 DSH 目录、也不出提交键', mpDsh);

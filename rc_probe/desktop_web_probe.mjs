@@ -296,6 +296,7 @@ await page.click('#dchatSend');
 await page.waitForTimeout(100);
 const sendPost = await page.evaluate(() => window.__lastPost);
 const sendDraft = await page.inputValue('#dchatText');
+const sendEcho = await page.locator('#dchatList .bub.user').last().textContent();
 await page.evaluate(() => window.__setDispatchResult({ ok: false, error: '模拟拒绝' }));
 const failedNotice = await page.textContent('#dchatNotice');
 await page.evaluate(() => window.__setDispatchResult({ ok: true }));
@@ -357,6 +358,7 @@ console.log('dchatVisible=', dchatVisible, 'title=', title.split('\n')[0]);
 console.log('liveRow=', liveRows, 'liveText=', liveText);
 console.log('openPost=', JSON.stringify(openPost));
 console.log('sendPost=', JSON.stringify(sendPost), 'draftBeforeResult=', sendDraft);
+console.log('sendEcho=', sendEcho);
 console.log('failedNotice=', failedNotice, 'okNotice=', okNotice, 'backToDispatch=', backToDispatch);
 console.log('errors=', errors.length ? errors : 'none');
 const ok = filterSortOk && dchatVisible && backToDispatch && archivedClosed && activeOpen === 1
@@ -365,7 +367,8 @@ const ok = filterSortOk && dchatVisible && backToDispatch && archivedClosed && a
   && groupLabels.includes('tuwen-editor · githubrepos')
   && groupLabels.includes('tuwen-editor · Desktop')
   && openPost?.cmd === 'sessionOpen' && sendPost?.cmd === 'dispatchSession'
-  && failedNotice.includes('模拟拒绝') && okNotice.includes('已派发')
+  && sendDraft === '' && sendEcho.includes('继续优化项目分类')
+  && failedNotice.includes('模拟拒绝') && okNotice.trim() === ''
   && cleanGroups === 4 && cleanExpanded && selectable === 4 && singleDelete === 4
   && deletePost?.cmd === 'sessionDelete' && deletePost?.items?.length === 1
   && deleteFail.includes('模拟拒绝') && batchStillOn && batchOff

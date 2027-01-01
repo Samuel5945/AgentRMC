@@ -697,16 +697,13 @@ MainWindow::MainWindow(bool withTray, const QString &pin, bool autoListen,
                 // 和随后的 stop 事件打架。
                 dispatchSessionById_.remove(controlId);
                 controlTextById_.remove(controlId);
-                if (action == QStringLiteral("stop")) {
-                    dispatchNotice_ = QStringLiteral("已停止这一轮");
-                } else {
-                    dispatchNotice_ = QStringLiteral("已插话：并进当前这一轮，不再另起一轮");
+                if (action != QStringLiteral("stop")) {
                     dispatchDraftId_.clear();
                     dispatchDraftText_.clear();
                 }
-                dispatchNoticeKind_ = QStringLiteral("good");
-                dispatchNoticeId_ = itemIdForSession(sid);
-                dispatchNoticeExe_ = exe;
+                // 成功回执只在聊天页里显示（pushSessionResult → __setDispatchResult）。
+                // 不写 dispatchNotice_：那是「待我处理」待办卡上的提示，停止/插话的
+                // 成功文案没必要挂到待办列表（2027-01-01 用户）。
                 appendEvent(QStringLiteral("status"), QString(), QString(),
                             QStringLiteral("会话控制：%1 会话 %2")
                                 .arg(action == QStringLiteral("stop")
@@ -732,9 +729,7 @@ MainWindow::MainWindow(bool withTray, const QString &pin, bool autoListen,
                 Q_UNUSED(exe);
                 dispatchSessionById_.remove(controlId);
                 const QString steerText = controlTextById_.take(controlId);
-                dispatchNotice_ = reason;
-                dispatchNoticeKind_ = QStringLiteral("bad");
-                dispatchNoticeId_ = itemIdForSession(sid);
+                // 同上：错误只回聊天页，不在「待我处理」的待办卡上留一条提示。
                 // 插话没落地：正文回填成草稿，人不用重打一遍（停止没有正文）。
                 if (action == QStringLiteral("steer")) {
                     dispatchDraftId_ = sid;
@@ -763,11 +758,8 @@ MainWindow::MainWindow(bool withTray, const QString &pin, bool autoListen,
                 // 不动工单状态：工单的 working/review 由宿主自己的 turn 事件重算。
                 modelSwitchById_.remove(modelId);
                 const QString label = provider + QLatin1Char('/') + model;
-                dispatchNotice_ =
-                    QStringLiteral("已切到 %1（下一步生效）").arg(label);
-                dispatchNoticeKind_ = QStringLiteral("good");
-                dispatchNoticeId_ = itemIdForSession(sid);
-                dispatchNoticeExe_ = exe;
+                // 不在「待我处理」的待办卡上挂提示（2027-01-01 用户）：成功时
+                // 聊天页模型胶囊自己就更新成新模型了。
                 appendEvent(QStringLiteral("status"), QString(), QString(),
                             QStringLiteral("会话换模型：%1 → 会话 %2")
                                 .arg(label, sid.left(8)),
@@ -791,9 +783,7 @@ MainWindow::MainWindow(bool withTray, const QString &pin, bool autoListen,
                 Q_UNUSED(provider);
                 Q_UNUSED(model);
                 modelSwitchById_.remove(modelId);
-                dispatchNotice_ = reason;
-                dispatchNoticeKind_ = QStringLiteral("bad");
-                dispatchNoticeId_ = itemIdForSession(sid);
+                // 同上：错误只回聊天页，不在待办卡上提示。
                 appendEvent(QStringLiteral("error"), QString(), QString(),
                             QStringLiteral("会话换模型未生效（会话 %1）：%2")
                                 .arg(sid.left(8), reason),
@@ -3986,6 +3976,32 @@ QIcon MainWindow::agentAvatarIcon(const QString &agent) {
         addExe(AgentWindow::exeForDisplayName(key));
     }
 
+    // ⓪ 随包做好的官方圆标优先：默认几个 Agent 不再去系统取本机程序图标。
+    //    本机 exe 图标是圆角方形（DeepSeek 白底鲸鱼＋蓝边），头像按设计是
+    //    border-radius:50% 圆形裁剪 —— 圆裁会把圆角方形 icon 的四角/边框切掉，
+    //    看着像「图标显示不全」（2027-01-01 用户反馈）。这三是专为圆标做的：
+    //    agent-qoder：qoder.com 官网官方图标（Qoder CN 官网同源）；
+    //    agent-deepseek：DeepSeek 官方 GitHub 组织头像（蓝鲸鱼，白底留白）；
+    //    agent-opensquilla：OpenSquilla 256px 橙标（居中留白版）。
+    for (const QString &ex : exes) {
+        const QString low = ex.toLower();
+        QString qrc;
+        if (low == QLatin1String("qoder cn.exe") ||
+            low == QLatin1String("qoder.exe")) {
+            qrc = QStringLiteral(":/icons/agent-qoder.png");
+        } else if (low == QLatin1String("deepseek harness.exe")) {
+            qrc = QStringLiteral(":/icons/agent-deepseek.png");
+        } else if (low == QLatin1String("opensquilla.exe")) {
+            qrc = QStringLiteral(":/icons/agent-opensquilla.png");
+        }
+        if (!qrc.isEmpty()) {
+            const QIcon ic(qrc);
+            if (!ic.isNull()) {
+                return ic;
+            }
+        }
+    }
+
     // ① 应用目录映射（与派发启动同源的 hostAppId）→ AppPage 已解析的真实图标。
     for (const QString &ex : exes) {
         const QString appId = hostAppId(ex);
@@ -4052,27 +4068,6 @@ QIcon MainWindow::agentAvatarIcon(const QString &agent) {
         const QIcon ic = ShellIcon::fromPath(t.target);
         if (!ic.isNull()) {
             return ic;
-        }
-    }
-    // ④ 内置官方图标兜底（本机未安装 / 系统通道取不到时）：绝不让圆标退成字母。
-    //    agent-qoder：qoder.com 官网官方图标（Qoder CN 官网同源）；
-    //    agent-deepseek：DeepSeek 官方 GitHub 组织头像（蓝鲸鱼）；
-    //    agent-opensquilla：OpenSquilla 256px 橙标（居中留白版）。
-    for (const QString &ex : exes) {
-        const QString low = ex.toLower();
-        QString qrc;
-        if (low == QLatin1String("qoder cn.exe")) {
-            qrc = QStringLiteral(":/icons/agent-qoder.png");
-        } else if (low == QLatin1String("deepseek harness.exe")) {
-            qrc = QStringLiteral(":/icons/agent-deepseek.png");
-        } else if (low == QLatin1String("opensquilla.exe")) {
-            qrc = QStringLiteral(":/icons/agent-opensquilla.png");
-        }
-        if (!qrc.isEmpty()) {
-            const QIcon ic(qrc);
-            if (!ic.isNull()) {
-                return ic;
-            }
         }
     }
     return {};
@@ -5557,11 +5552,12 @@ QString MainWindow::dispatchToSession(const QString &agentExe,
     }
     dispatchSessionById_.insert(dispatchId, sessionId);
     dispatchReplyBySession_.remove(sessionId);
-    dispatchNotice_ =
-        QStringLiteral("已派往会话 %1，等回执…").arg(sessionId.left(8));
-    dispatchNoticeKind_ = QStringLiteral("good");
-    dispatchNoticeId_ = itemIdForSession(sessionId);
-    dispatchNoticeExe_ = agentExe;
+    // 成功派发不给提示：消息气泡已经先在聊天页上屏（页面乐观回显），
+    // 待办卡上的 dispatchNotice 只留给失败 / 需要人处理的拒绝原因。
+    dispatchNotice_.clear();
+    dispatchNoticeKind_.clear();
+    dispatchNoticeId_.clear();
+    dispatchNoticeExe_.clear();
     appendEvent(QStringLiteral("status"), QString(), QString(),
                 QStringLiteral("手机派发：%1 → 会话 %2")
                     .arg(cleaned.left(40), sessionId.left(8)),
@@ -6581,12 +6577,10 @@ void MainWindow::handleWebAction(const QJsonObject &action) {
         QString modelId;
         if (dispatch_ == nullptr ||
             !dispatch_->switchModel(exe, sid, selection, &why, &modelId)) {
-            dispatchNotice_ =
+            const QString failWhy =
                 why.isEmpty() ? QStringLiteral("换模型通道没就绪") : why;
-            dispatchNoticeKind_ = QStringLiteral("bad");
-            dispatchNoticeId_ = itemIdForSession(sid);
             appendEvent(QStringLiteral("error"), QString(), QString(),
-                        QStringLiteral("会话换模型未发：%1").arg(dispatchNotice_),
+                        QStringLiteral("会话换模型未发：%1").arg(failWhy),
                         0);
             refreshWorkItems();
             if (workWeb_ != nullptr) {
@@ -6595,15 +6589,13 @@ void MainWindow::handleWebAction(const QJsonObject &action) {
                                 {QStringLiteral("control"),
                                  QStringLiteral("model")},
                                 {QStringLiteral("session"), sid},
-                                {QStringLiteral("error"), dispatchNotice_}});
+                                {QStringLiteral("error"), failWhy}});
                 workWeb_->refresh();
             }
             return;
         }
         modelSwitchById_.insert(modelId, sid);
-        dispatchNotice_ = QStringLiteral("正在切模型，等宿主回执…");
-        dispatchNoticeKind_.clear();
-        dispatchNoticeId_ = itemIdForSession(sid);
+        // 在途/成功提示只在聊天页里（页面自己的 cNotice），待办卡不挂。
         refreshWorkItems();
         if (workWeb_ != nullptr) {
             workWeb_->refresh();
@@ -6638,25 +6630,24 @@ void MainWindow::handleWebAction(const QJsonObject &action) {
         QString controlId;
         if (dispatch_ == nullptr ||
             !dispatch_->control(exe, sid, ctlAction, text, &why, &controlId)) {
-            dispatchNotice_ =
+            const QString failWhy =
                 why.isEmpty() ? QStringLiteral("控制通道没就绪") : why;
-            dispatchNoticeKind_ = QStringLiteral("bad");
-            dispatchNoticeId_ = itemIdForSession(sid);
             appendEvent(QStringLiteral("error"), QString(), QString(),
-                        QStringLiteral("会话控制未发：%1").arg(dispatchNotice_), 0);
+                        QStringLiteral("会话控制未发：%1").arg(failWhy), 0);
             refreshWorkItems();
             if (workWeb_ != nullptr) {
+                workWeb_->pushSessionResult(
+                    QJsonObject{{QStringLiteral("ok"), false},
+                                {QStringLiteral("control"), ctlAction},
+                                {QStringLiteral("session"), sid},
+                                {QStringLiteral("error"), failWhy}});
                 workWeb_->refresh();
             }
             return;
         }
         dispatchSessionById_.insert(controlId, sid);
         controlTextById_.insert(controlId, text);
-        dispatchNotice_ = ctlAction == QStringLiteral("stop")
-                              ? QStringLiteral("正在停止这一轮…")
-                              : QStringLiteral("正在插话…");
-        dispatchNoticeKind_.clear();
-        dispatchNoticeId_ = itemIdForSession(sid);
+        // 在途提示只在聊天页里（页面自己的 cNotice），待办卡不挂。
         refreshWorkItems();
         if (workWeb_ != nullptr) {
             workWeb_->refresh();
@@ -7245,11 +7236,11 @@ void MainWindow::handleWebAction(const QJsonObject &action) {
                 dispatchSessionById_.insert(dispatchId, item->sessionId);
                 // 新一轮派发：旧回复立刻作废，别让本轮 stop 拿到上一轮正文。
                 dispatchReplyBySession_.remove(item->sessionId);
-                dispatchNotice_ = QStringLiteral("已派往会话 %1，等回执…")
-                                      .arg(item->sessionId.left(8));
-                dispatchNoticeKind_ = QStringLiteral("good");
-                dispatchNoticeId_ = id;
-                dispatchNoticeExe_ = item->agentExe;
+                // 成功不提示：聊天页已经先把这条消息上屏。
+                dispatchNotice_.clear();
+                dispatchNoticeKind_.clear();
+                dispatchNoticeId_.clear();
+                dispatchNoticeExe_.clear();
                 dispatchDraftId_.clear();
                 dispatchDraftText_.clear();
                 appendEvent(QStringLiteral("status"), QString(), QString(),

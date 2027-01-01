@@ -1963,8 +1963,13 @@ function makeTaskServices(options = {}) {
     },
     workspaceRegistry: {
       list: () => [
-        { id: 'w1', path: 'D:/work/demo', title: 'demo' },
+        // DSH 0.4 的 Workspace 实体没有 path：主目录在 environments 表里
+        // （environments.mainDirectory(defaultEnvironmentId)）。老形状带 path。
+        { id: 'w1', title: 'demo', defaultEnvironmentId: 'env-w1', sessionIds: [] },
       ],
+      environments: {
+        mainDirectory: (environmentId) => (environmentId === 'env-w1' ? 'D:/work/demo' : ''),
+      },
     },
   };
   return { services, calls };
@@ -2020,6 +2025,8 @@ await check('任务通道: 目录推送含预设 / MCP / 工作区 / 能力表',
     assert.strictEqual(byName.local.state, 'disabled');
     assert.strictEqual(byName.broken.state, 'failed');
     assert.strictEqual(byName.broken.error, 'boom');
+    // ★ 工作区是 DSH 0.4 的形状（实体无 path，靠 environments.mainDirectory 解析）：
+    // 2027-01-01 用户报「新建任务没有已有工作区选项了」——旧代码按 w.path 过滤全空。
     assert.deepStrictEqual(cat.workspaces, [{ id: 'w1', path: 'D:/work/demo', title: 'demo' }]);
     assert.deepStrictEqual(cat.capabilities, {
       create: true, mcpToggle: true, mcpProbe: true, skills: true, browse: true,
@@ -2033,6 +2040,30 @@ await check('任务通道: 目录推送含预设 / MCP / 工作区 / 能力表',
     }
     if (process.platform === 'win32') assert.ok(cat.drives.includes('C:\\'), 'Windows 至少有 C 盘');
     stub.effects.forEach((dispose) => dispose());
+  });
+});
+
+await check('任务通道: 工作区清单兼容 DSH 0.4 无 path 实体 + 老形状 w.path', async () => {
+  const { services } = makeTaskServices();
+  services.workspaceRegistry = {
+    list: () => [
+      { id: 'w1', title: '新形状', defaultEnvironmentId: 'env-1', sessionIds: [] },
+      { id: 'w2', title: '', defaultEnvironmentId: 'env-2', sessionIds: [] },
+      { id: 'w3', title: '带 path 的旧形状', path: 'D:/legacy/dir' },
+      { id: 'w4', title: '环境丢了', defaultEnvironmentId: 'missing' },
+    ],
+    environments: {
+      mainDirectory: (id) => (id === 'env-1' ? 'D:\\projects\\alpha'
+        : (id === 'env-2' ? 'D:\\beta' : '')),
+    },
+  };
+  await withTaskHost([], services, {}, async (seen) => {
+    assert.ok(await waitUntil(() => seen.catalog.length > 0), '目录没推来');
+    assert.deepStrictEqual(seen.catalog[0].workspaces, [
+      { id: 'w1', path: 'D:\\projects\\alpha', title: '新形状' },
+      { id: 'w2', path: 'D:\\beta', title: 'beta' },
+      { id: 'w3', path: 'D:/legacy/dir', title: '带 path 的旧形状' },
+    ]);
   });
 });
 

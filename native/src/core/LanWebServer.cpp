@@ -2519,12 +2519,12 @@ body.dling #toast{bottom:calc(150px + env(safe-area-inset-bottom,0px))}
    font-size:13px;color:var(--muted)}
  .mpthought .trow .tkey{flex:1}
  .mpthought .trow b{color:var(--text);font-weight:600}
- .mpthought input[type=range]{width:100%;height:14px;-webkit-appearance:none;
-   appearance:none;border-radius:8px;outline:none;
-   background:linear-gradient(90deg,#2ea043,#58a6ff)}
- .mpthought input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;
-   width:22px;height:22px;border-radius:11px;background:var(--surface);
-   border:1px solid var(--w18);box-shadow:0 1px 4px rgba(15,23,42,.2)}
+ .mpchips{display:flex;flex-wrap:wrap;gap:6px}
+ .mpchip{min-height:32px;padding:4px 11px;border-radius:9px;
+   border:1px solid var(--w14);background:var(--w6);color:var(--text-dim);
+   font-family:inherit;font-size:12.5px}
+ .mpchip.on{border-color:var(--a64);background:var(--a26);color:var(--accent);
+   font-weight:600}
  .newpill{position:absolute;left:50%;transform:translateX(-50%);bottom:10px;
    border:1px solid var(--a64);background:var(--accent);color:var(--on-accent);
    font-size:13px;font-weight:600;border-radius:14px;padding:6px 14px}
@@ -3140,10 +3140,10 @@ body.dling #toast{bottom:calc(150px + env(safe-area-inset-bottom,0px))}
      <button class="mpback" id="chatMpBack">‹ 上一步</button>
      <div class="mplist" id="chatMpList"></div>
      <div class="mpthought" id="chatMpThought" hidden>
-      <div class="trow"><span class="tkey">思考强度</span><b id="chatMpTVal">跟随会话</b></div>
-      <input type="range" id="chatMpRange" min="0" max="5" value="0" step="1">
+      <div class="trow"><span class="tkey">思考强度</span><b id="chatMpTVal">默认</b></div>
+      <div class="mpchips" id="chatMpChips"></div>
      </div>
-     <button class="mpcommit" id="chatMpCommit" hidden>设为这条会话的模型</button>
+     <button class="mpcommit" id="chatMpCommit" hidden>设为当前模型</button>
      <div class="mpfoot" id="chatMpFoot">管理模型</div>
     </div>
     <div class="mpanel" id="chatFilePanel" hidden>
@@ -3777,6 +3777,19 @@ function card(it){
 }
 // ---------- 聊天页：点卡片进入，打开即最新，旧记录上翻按页加载 ----------
 )HTML") + QString::fromUtf8(R"HTML(function msgKey(m){return m.id||(m.at+'|'+m.role+'|'+(m.text||'').slice(0,80));}
+let chatEchoSeq=0;
+// 派发先上屏：不等回执，先把这条用户消息画进对话；真记录回来再替换 / 失败撤掉。
+function chatEchoPush(text){
+ const m={id:'echo-'+(++chatEchoSeq),role:'user',text:String(text||''),
+  at:new Date().toISOString(),_echo:true};
+ chatMsgs.push(m);chatIds.add(m.id);paintChat('append');
+ return m.id;
+}
+function chatEchoDrop(id){
+ const i=chatMsgs.findIndex(m=>m.id===id);
+ if(i<0)return;
+ chatMsgs.splice(i,1);chatIds.delete(id);paintChat('append');
+}
 // 手机上传的附件在正文里是「请查看文件：<PC 绝对路径>」——那是给 agent 按路径
 // 读文件用的，对用户没意义。渲染时把这行摘掉，换成缩略图/附件条
 // （2026-11-18 用户反馈：「不是局域网传输嘛，怎么是串路径」）。
@@ -4950,12 +4963,12 @@ function mpRenderPanel(){
  commit.hidden=true;
  if(mpLevel==='providers'){
   foot.hidden=false;
-  // 第一行是「会话自己当前的模型」：读到真实模型名就报出来，读不到才写
-  // 「不切换」。选中态＝没做 override。
-  const switchable=mpSwitchable();
-  foot.textContent=switchable
-   ?(mpSessionLevel()?'选一个模型，再点「设为这条会话的模型」':'管理模型')
-   :'当前宿主不支持在 RMC 里切换模型';
+   // 第一行是「会话自己当前的模型」：读到真实模型名就报出来，读不到才写
+   // 「不切换」。选中态＝没做 override。
+   const switchable=mpSwitchable();
+   // 切得动就不挂整行说明（提示过重）；切不动才说明原因。
+   foot.hidden=switchable;
+   foot.textContent=switchable?'':'当前宿主不支持在 RMC 里切换模型';
   list.append(mpTextRow(chatModel?('会话当前 · '+chatModel):'会话当前（不切换）',!mpSel,()=>{
    mpSel=null;mpOpen=false;syncModelChip();panel.hidden=true;
   }));
@@ -4987,21 +5000,34 @@ function mpRenderPanel(){
      mpRenderPanel();syncModelChip();
     }));
   });
-  // 思考强度：选中模型后出现（0=跟随会话）
-  if(mpSel){
-   const lv=mpThoughts();
-   if(lv.length){
-    thought.hidden=false;
-    const range=$('chatMpRange');
-    range.max=String(lv.length);
-    range.value=mpSel.level?String(lv.indexOf(mpSel.level)+1):'0';
-    $('chatMpTVal').textContent=mpSel.level
-     ?(MP_LVL_LABELS[mpSel.level]||mpSel.level):'跟随会话';
+   // 思考强度：选中模型后出现，点选即切（不再拖滑杆 + 点提交键）
+   if(mpSel){
+    const lv=mpThoughts();
+    if(lv.length){
+     thought.hidden=false;
+     const chips=$('chatMpChips');chips.replaceChildren();
+     const d0=mpDetail(mpSel.providerId,mpSel.modelId);
+     const nm={};((d0&&d0.efforts)||[]).forEach(e=>{nm[e.id]=e.name||e.id;});
+     const mk=(label,val)=>{
+      const b=document.createElement('button');b.type='button';
+      b.className='mpchip'+(((mpSel.level||'')===val)?' on':'');
+      b.textContent=label;
+      b.onclick=()=>{
+       if(((mpSel.level||'')===val))return;
+       mpSel.level=val||null;
+       mpCommitModel();  // 点强度 = 直接切
+      };
+      chips.append(b);
+     };
+     mk('默认','');
+     lv.forEach(id=>mk(nm[id]||MP_LVL_LABELS[id]||id,id));
+     $('chatMpTVal').textContent=mpSel.level
+      ?(nm[mpSel.level]||MP_LVL_LABELS[mpSel.level]||mpSel.level):'默认';
+    }
+    // DSH 走会话级切换：点强度即生效；这颗键用于只换模型（不改强度）。
+    const commit=$('chatMpCommit');
+    commit.hidden=!mpSessionLevel();
    }
-   // DSH 走会话级切换：多给一颗提交键（与派发的一次性 override 分开）。
-   const commit=$('chatMpCommit');
-   commit.hidden=!mpSessionLevel();
-  }
  }
 }
 $('chatModelChip').onclick=()=>{
@@ -5013,33 +5039,25 @@ $('chatModelChip').onclick=()=>{
 };
 // 会话级切换（DSH）：立刻下发 switchModel，结果走 sendChat 之外的一条路
 //（postResult 直接拿回执，不等 5 秒整窗）。
-$('chatMpCommit').onclick=async()=>{
+async function mpCommitModel(){
  if(!mpSel||!mpSessionLevel())return;
  const model={providerId:mpSel.providerId,modelId:mpSel.modelId,
   level:mpSel.level||''};
  mpOpen=false;$('chatModelPanel').hidden=true;
- cNotice('','正在切模型，等宿主回执…','');
  const res=await postResult({cmd:'switchModel',exe:mpExeNow(),
   session:chatSession,providerId:model.providerId,modelId:model.modelId,
   level:model.level});
  mpResetState();syncModelChip();
  if(res.ok){
-  cNotice('','已切到 '+(model.modelId||'新模型')+'（下一步生效）','good');
-  toast('已切模型');
+  // 成功只给一条短 toast（不再顶大横幅）；胶囊/记录会显示新模型。
+  toast('已切换模型');
   load();fetchTranscript(0,'append');
  }else{
   cNotice('','没切成功：'+((res.data&&res.data.error)||('HTTP '+res.status)),'bad');
  }
-};
+}
+$('chatMpCommit').onclick=mpCommitModel;
 $('chatMpBack').onclick=()=>{mpLevel='providers';mpRenderPanel();};
-$('chatMpRange').addEventListener('input',()=>{
- if(!mpSel)return;
- const lv=mpThoughts(),i=+$('chatMpRange').value;
- mpSel.level=i>0?lv[i-1]:null;
- $('chatMpTVal').textContent=mpSel.level
-  ?(MP_LVL_LABELS[mpSel.level]||mpSel.level):'跟随会话';
- syncModelChip();
-});
 function pickedModel(){
  if(!mpSel)return null;
  const model={providerId:mpSel.providerId,modelId:mpSel.modelId};
@@ -5351,6 +5369,8 @@ function mergeChatPage(p,mode){
  }else{
   const fresh=msgs.filter(m=>!chatIds.has(msgKey(m)));
   if(fresh.length){
+   // 服务端已有 user 回声：撤掉本地先上屏的占位，别出现两条一样的。
+   if(fresh.some(m=>m.role==='user'))chatMsgs=chatMsgs.filter(m=>!m._echo);
    fresh.forEach(m=>{chatIds.add(msgKey(m));chatMsgs.push(m);});
    paintChat('append');
   }
@@ -5508,15 +5528,20 @@ async function sendChat(){
   return;
  }
  cBusy('');
+ cNotice('','');  // 上一发的失败/提示文案清掉，别挂在这次发送上
  const model=pickedModel();
+ // 先把这条消息画进对话（乐观回显），再等派发结果：人发出去立刻看得到。
+ const echoId=chatEchoPush(t);
+ cValue('','');  // 输入框先清掉；失败时把原文放回去
  const res=chatKind==='session'
   ?await postResult({cmd:'dispatchSession',agent:chatExe,session:chatSession,
      project:chatProject,text:t,model:model||undefined})
   :await postResult({cmd:'dispatch',id:chatId,text:t,model:model||undefined});
  if(!res.ok){
-  // 失败：正文留在框里改完可重发（cValue 会把高度/计数/按钮一起复位）；
+  // 失败：撤掉回显、正文放回框里改完可重发（cValue 会把高度/计数/按钮一起复位）；
   // 附件不清——路径还在 native 落盘目录里，直接再发一次即可。
   cIdle('');
+  chatEchoDrop(echoId);
   cValue('',typed);
   const why=(res.data&&res.data.error)||('HTTP '+res.status);
   cNotice('','没发出去：'+why+'（草稿已保留）','bad');
@@ -5525,11 +5550,8 @@ async function sendChat(){
  cIdle('');
  cValue('','');attClear('');slashHide();atHide();
  // 派发成功：模型选择是一次性的，关掉面板并重置，下一发默认回「会话当前」。
+ // 成功不再弹提示：气泡已经上屏，真记录回来后会替换本地占位。
  mpOpen=false;$('chatModelPanel').hidden=true;mpResetState();
- cNotice('',chatKind==='session'
-  ?'已派发。送达回执到了会进「待我处理」；这里继续看会话记录。'
-  :'已派回这条会话，等回执…','good');
- toast('已派发');
  load();fetchTranscript(0,'append');
 }
 $('chatBack').onclick=()=>{

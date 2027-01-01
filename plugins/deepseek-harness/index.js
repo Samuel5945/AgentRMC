@@ -1757,6 +1757,26 @@ export function apply(ctx, rawConfig) {
       ) || null;
     };
 
+    // 工作区的主目录：DSH 0.4 的 workspaceRegistry.list() 给的是 Workspace 实体
+    //   { id, title, defaultEnvironmentId, sessionIds, ... } —— **没有 path**
+    // （path 由 registry.environments.mainDirectory(defaultEnvironmentId) 给）。
+    // 早先按 w.path 过滤/比对 → 新版整个 workspaces 清单被滤空，新建任务里
+    // 「已有工作区」选项就没了（2027-01-01 用户报）。老形状/夹具的 w.path 也认。
+    const workspacePathOf = (registry, w) => {
+      if (!w) return '';
+      if (w.path) return String(w.path);
+      try {
+        const envs = registry && registry.environments;
+        if (envs && typeof envs.mainDirectory === 'function' && w.defaultEnvironmentId) {
+          return String(envs.mainDirectory(w.defaultEnvironmentId) || '');
+        }
+      } catch (e) {
+        taskWarn('workspace path lookup failed', e);
+      }
+      return '';
+    };
+    const workspaceIdOf = (w) => String((w && (w.id || w.workspaceId)) || '');
+
     async function buildTaskCatalog() {
       const controller = serviceOf('sessionController');
       const skillsSvc = serviceOf('skills');
@@ -1820,11 +1840,12 @@ export function apply(ctx, rawConfig) {
       if (registry && typeof registry.list === 'function') {
         try {
           workspaces = (registry.list() || [])
-            .filter((w) => w && w.path)
-            .map((w) => ({
-              id: String(w.id || ''),
-              path: String(w.path),
-              title: String(w.title || baseName(w.path)),
+            .map((w) => ({ w, path: workspacePathOf(registry, w) }))
+            .filter(({ w, path }) => workspaceIdOf(w) && path)
+            .map(({ w, path }) => ({
+              id: workspaceIdOf(w),
+              path,
+              title: String(w.title || baseName(path)),
             }));
         } catch (e) {
           taskWarn('workspace list failed', e);
@@ -1875,16 +1896,17 @@ export function apply(ctx, rawConfig) {
       if (!registry || !cwd) return '';
       try {
         const hit = typeof registry.list === 'function'
-          ? (registry.list() || []).find((w) => w && w.id && sameDir(w.path, cwd))
+          ? (registry.list() || []).find((w) => workspaceIdOf(w) &&
+              sameDir(workspacePathOf(registry, w), cwd))
           : null;
-        if (hit) return String(hit.id);
+        if (hit) return workspaceIdOf(hit);
       } catch (e) {
         taskWarn('workspace lookup failed', e);
       }
       try {
         if (typeof registry.resolveByPath === 'function') {
           const hit = await registry.resolveByPath(cwd);
-          if (hit && hit.id) return String(hit.id);
+          if (workspaceIdOf(hit)) return workspaceIdOf(hit);
         }
       } catch (e) {
         taskWarn('workspace resolveByPath failed', e);
@@ -1892,7 +1914,7 @@ export function apply(ctx, rawConfig) {
       try {
         if (typeof registry.create === 'function') {
           const ws = await registry.create(cwd);
-          if (ws && ws.id) return String(ws.id);
+          if (workspaceIdOf(ws)) return workspaceIdOf(ws);
         }
       } catch (e) {
         taskWarn('workspace create failed', e);

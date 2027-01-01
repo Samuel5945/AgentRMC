@@ -1464,12 +1464,13 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
    font-size:var(--f11);color:var(--muted)}
  .mpthought .trow .tkey{flex:1}
  .mpthought .trow b{color:var(--text);font-weight:600}
- .mpthought input[type=range]{width:100%;height:12px;-webkit-appearance:none;
-   appearance:none;border-radius:7px;outline:none;
-   background:linear-gradient(90deg,#2ea043,#58a6ff)}
- .mpthought input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;
-   width:18px;height:18px;border-radius:9px;background:var(--surface);
-   border:1px solid var(--w18);box-shadow:0 1px 3px rgba(15,23,42,.25)}
+ .mpchips{display:flex;flex-wrap:wrap;gap:5px}
+ .mpchip{min-height:28px;padding:3px 10px;border-radius:8px;
+   border:1px solid var(--w14);background:var(--w6);color:var(--text-dim);
+   font-family:inherit;font-size:var(--f11)}
+ .mpchip:hover{background:var(--w10)}
+ .mpchip.on{border-color:var(--a64);background:var(--a26);color:var(--accent);
+   font-weight:600}
  .newpill{position:absolute;left:50%;transform:translateX(-50%);bottom:10px;z-index:2;
    border:1px solid var(--a64);background:var(--accent);color:var(--on-accent);
    font-size:var(--f11);font-weight:600;border-radius:12px;padding:4px 12px;
@@ -2079,10 +2080,10 @@ function chatShellHtml(P,o){
   +'<button class="mpback" id="'+P+'MpBack">‹ 上一步</button>'
   +'<div class="mplist" id="'+P+'MpList"></div>'
   +'<div class="mpthought" id="'+P+'MpThought" hidden>'
-  +'<div class="trow"><span class="tkey">思考强度</span><b id="'+P+'MpTVal">跟随会话</b></div>'
-  +'<input type="range" id="'+P+'MpRange" min="0" max="5" value="0" step="1">'
+  +'<div class="trow"><span class="tkey">思考强度</span><b id="'+P+'MpTVal">默认</b></div>'
+  +'<div class="mpchips" id="'+P+'MpChips"></div>'
   +'</div>'
-  +'<button class="mpcommit" id="'+P+'MpCommit" hidden>设为这条会话的模型</button>'
+  +'<button class="mpcommit" id="'+P+'MpCommit" hidden>设为当前模型</button>'
   +'<div class="mpfoot" id="'+P+'MpFoot">管理模型</div>'
   +'</div></div>';
 }
@@ -2159,7 +2160,7 @@ const DSP_GROUP_STATE=new Map();
 const DSP_DEL_SEL=new Set();
 let DSCHAT=null,dchatOpen=false,dchatMsgs=[],dchatIds=new Set(),dchatTotal=0,
     dchatHasMore=false,dchatLoading=false,dchatKey='',DCHAT_PENDING='',
-    DCHAT_REFRESHING=false,dchatLive=null;
+    DCHAT_REFRESHING=false,dchatLive=null,DCHAT_ECHO='';
 const $ = id => document.getElementById(id);
 // CSS 变量名 → token 名，和 style.qss 里的 @token@ 同名；缺项保持 :root 的兜底值。
 // 颜色解析/合成：只认 #rgb(a) 与 rgb(a)()，够了——主题 token 就这两种写法。
@@ -3719,7 +3720,11 @@ window.__setSessionChat=function(p){
     dchatMsgs=fresh.concat(dchatMsgs);
     paintDchat('older',prevH,prevTop);
   }else{
-    dchatMsgs=msgs.slice();dchatIds=new Set(dchatMsgs.map(msgKey));
+    // 乐观回显（发送时先上屏的 _echo 气泡）：服务端同文的 user 消息到了才撤。
+    const echos=dchatMsgs.filter(m=>m._echo&&
+      !msgs.some(s=>s.role==='user'&&s.text===m.text));
+    dchatMsgs=msgs.slice().concat(echos);
+    dchatIds=new Set(dchatMsgs.map(msgKey));
     paintDchat('init');
   }
   dchatLoading=false;
@@ -3859,10 +3864,9 @@ function mpRenderPanel(prefix){
     foot.hidden=false;
     const curModel=mpCurModel(prefix);
     const switchable=mpSwitchable(prefix);
-    // 非 ZCode / 没配供应商目录：这里只报当前模型，底部说明为什么不给切。
-    foot.textContent=switchable
-      ?(mpSessionLevel(prefix)?'选一个模型，再点「设为这条会话的模型」':'管理模型')
-      :'当前宿主不支持在 RMC 里切换模型';
+    // 切得动就不挂整行说明（提示过重）；切不动才说明原因。
+    foot.hidden=switchable;
+    foot.textContent=switchable?'':'当前宿主不支持在 RMC 里切换模型';
     list.append(mpTextRow(curModel?('会话当前 · '+curModel):'会话当前（不切换）',!ctx.sel,()=>{
       ctx.sel=null;ctx.open=false;mpSyncChip(prefix);$panel.hidden=true;
     }));
@@ -3899,17 +3903,31 @@ function mpRenderPanel(prefix){
     });
     if(ctx.sel&&mpThoughts(prefix).length){
       thought.hidden=false;
-      const lv=mpThoughts(prefix),range=$(prefix+'MpRange');
-      range.max=String(lv.length);
-      range.value=ctx.sel.level?String(lv.indexOf(ctx.sel.level)+1):'0';
+      const lv=mpThoughts(prefix),chips=$(prefix+'MpChips');
+      chips.replaceChildren();
+      const d0=mpDetail(prefix,ctx.sel.providerId,ctx.sel.modelId);
+      const nm={};((d0&&d0.efforts)||[]).forEach(e=>{nm[e.id]=e.name||e.id;});
+      const mk=(label,val)=>{
+        const b=document.createElement('button');b.type='button';
+        b.className='mpchip'+(((ctx.sel.level||'')===val)?' on':'');
+        b.textContent=label;
+        b.onclick=()=>{
+          if(((ctx.sel.level||'')===val))return;
+          ctx.sel.level=val||null;
+          mpCommitModel(prefix);  // 点强度 = 直接切
+        };
+        chips.append(b);
+      };
+      mk('默认','');
+      lv.forEach(id=>mk(nm[id]||MP_LVL_LABELS[id]||id,id));
       $(prefix+'MpTVal').textContent=ctx.sel.level
-)HTML") + QString::fromUtf8(R"HTML(        ?(MP_LVL_LABELS[ctx.sel.level]||ctx.sel.level):'跟随会话';
+)HTML") + QString::fromUtf8(R"HTML(        ?(nm[ctx.sel.level]||MP_LVL_LABELS[ctx.sel.level]||ctx.sel.level):'默认';
     }
     // DSH 走「会话级切换」：一个模型选中后多给一颗提交键，点了立刻改会话本身；
 )HTML") + QString::fromUtf8(R"HTML(    // 派发时的那颗「一次性 override」照旧保留（两条语义不混在一个点击上）。
     if(ctx.sel&&mpSessionLevel(prefix)){
       commit.hidden=false;
-      commit.textContent='设为这条会话的模型';
+      commit.textContent='设为当前模型';
     }
   }
 }
@@ -3927,6 +3945,33 @@ function mpToggle(prefix){
   if(ctx.open){fpClose();mpRenderPanel(prefix);}
   else $(prefix+'ModelPanel').hidden=true;
 }
+function dchatEchoPush(text){
+  const id='echo-'+Date.now()+'-'+Math.random().toString(36).slice(2);
+  dchatMsgs.push({id:id,role:'user',text:String(text||''),
+    at:new Date().toISOString(),_echo:true});
+  dchatIds.add(id);DCHAT_ECHO=id;
+  paintDchat('init');
+  return id;
+}
+function dchatEchoDrop(id){
+  const i=dchatMsgs.findIndex(m=>m.id===id);
+  if(i<0)return;
+  dchatMsgs.splice(i,1);dchatIds.delete(id);paintDchat('init');
+}
+// 会话级切换（DSH）：下发 switchModel，结果走 __setDispatchResult 的
+// control:'model' 分支。点思考强度 chip 即调用（不再拖滑杆 + 点提交键）。
+function mpCommitModel(prefix){
+  const ctx=MP[prefix];
+  if(!ctx||!ctx.sel||!mpSessionLevel(prefix))return;
+  const exe=mpExe(prefix);
+  const sid=prefix==='dchat'?(DSCHAT?DSCHAT.row.id:''):chatSid();
+  if(!exe||!sid)return;
+  const model=ctx.sel;
+  ctx.open=false;$(prefix+'ModelPanel').hidden=true;
+  postObj({cmd:'switchModel',exe:exe,session:sid,
+    providerId:model.providerId,modelId:model.modelId,
+    level:model.level||''});
+}
 // 面板事件接线：两个聊天面共用一套生成器（id 按前缀区分）。
 ['dchat','chat'].forEach(prefix=>{
   $(prefix+'ModelChip').onclick=()=>mpToggle(prefix);
@@ -3934,28 +3979,7 @@ function mpToggle(prefix){
     const ctx=MP[prefix];ctx.level='providers';mpRenderPanel(prefix);};
 )HTML") + QString::fromUtf8(R"HTML(  // 会话级切换（DSH）：点了立刻下发 switchModel，回执走 __setDispatchResult
   // 的 control:'model' 分支。与派发的那颗「一次性 override」互不影响。
-  $(prefix+'MpCommit').onclick=()=>{
-    const ctx=MP[prefix];
-    if(!ctx||!ctx.sel||!mpSessionLevel(prefix))return;
-    const exe=mpExe(prefix);
-    const sid=prefix==='dchat'?(DSCHAT?DSCHAT.row.id:''):chatSid();
-    if(!exe||!sid)return;
-    const model=ctx.sel;
-    ctx.open=false;$(prefix+'ModelPanel').hidden=true;
-    cNotice(prefix,'正在切模型，等宿主回执…','');
-    postObj({cmd:'switchModel',exe:exe,session:sid,
-      providerId:model.providerId,modelId:model.modelId,
-      level:model.level||''});
-  };
-  $(prefix+'MpRange').addEventListener('input',()=>{
-    const ctx=MP[prefix];
-    if(!ctx||!ctx.sel)return;
-    const lv=mpThoughts(prefix),i=+$(prefix+'MpRange').value;
-    ctx.sel.level=i>0?lv[i-1]:null;
-    $(prefix+'MpTVal').textContent=ctx.sel.level
-      ?(MP_LVL_LABELS[ctx.sel.level]||ctx.sel.level):'跟随会话';
-    mpSyncChip(prefix);
-  });
+  $(prefix+'MpCommit').onclick=()=>mpCommitModel(prefix);
 });
 // ---------- 活会话/运行态（2026-11-20）----------
 // 宿主插件每 5s 报一次「这个宿主里打开的会话 + 正在跑的会话」，native 按 exe
@@ -4018,7 +4042,10 @@ function sendDchat(){
   // DCHAT_PENDING 记**原文**（不含路径行）：回执回来要对上输入框里的内容。
   DCHAT_PENDING=typed;
   cBusy('dchat');
-  cNotice('dchat','正在派发，等回执…');
+  // 先把消息画进对话（乐观回显），再等派发结果：发出去立刻看得到。
+  dchatEchoPush(t);
+  cValue('dchat','');
+  cNotice('dchat','');
   const model=mpPicked('dchat');
   postObj({cmd:'dispatchSession',exe:exe,session:sid,
     project:DSCHAT.row.project||'',text:t,model:model||undefined});
@@ -4033,7 +4060,7 @@ window.__setDispatchResult=function(r){
       const label=r.model||'';
       if(label&&DSCHAT.meta)DSCHAT.meta.model=label;
       mpReset('dchat');mpSyncChip('dchat');
-      cNotice('dchat','已切到 '+(label||'新模型')+'（下一步生效）','good');
+      cNotice('dchat','');  // 成功不弹大提示：胶囊已经显示新模型
       postObj({cmd:'sessionOpen',exe:dchatExe(),session:DSCHAT.row.id,offset:0,limit:50});
     }else{
       cNotice('dchat','没切成功：'+((r&&r.error)||'未知原因'),'bad');
@@ -4059,13 +4086,18 @@ window.__setDispatchResult=function(r){
     return;
   }
   if(r&&r.ok){
-    if($('dchatText').value===DCHAT_PENDING)cValue('dchat','');
     attClear('dchat');  // 附件已随正文派出去，chip 不能留在下一发
     // 派发成功：override 是一次性的，关面板并重置回「会话当前」。
     mpReset('dchat');mpSyncChip('dchat');$('dchatModelPanel').hidden=true;
-    cNotice('dchat','已派发。送达回执到了会进「待我处理」；这里继续看会话记录。','good');
+    // 成功不再弹提示：消息已先在对话里上屏，立刻拉真记录替换本地回显。
+    cNotice('dchat','');
+    DCHAT_ECHO='';
+    postObj({cmd:'sessionOpen',exe:dchatExe(),session:DSCHAT.row.id,offset:0,limit:50});
   }else{
-    // 失败保留附件（路径还在硬盘上，改完正文能直接重发）。
+    // 失败：撤掉先上屏的回显，正文放回输入框；附件保留（路径还在硬盘上）。
+    if(DCHAT_ECHO)dchatEchoDrop(DCHAT_ECHO);
+    DCHAT_ECHO='';
+    if(!$('dchatText').value&&DCHAT_PENDING)cValue('dchat',DCHAT_PENDING);
     cNotice('dchat','没发出去：'+((r&&r.error)||'未知原因')+'（草稿已保留）','bad');
   }
   DCHAT_PENDING='';
@@ -4902,8 +4934,22 @@ function cNoticeDropOnEmpty(prefix){
 }
 // ---------- 聊天页：打开即最新，旧记录上翻按页加载 ----------
 let CHAT=null,chatMsgs=[],chatIds=new Set(),chatTotal=0,chatHasMore=false,
-    chatLoading=false,chatOpenedId='',chatAtBottom=true,chatLive=null;
+    chatLoading=false,chatOpenedId='',chatAtBottom=true,chatLive=null,CHAT_ECHO='';
 function msgKey(m){return m.id||(m.at+'|'+m.role+'|'+(m.text||'').slice(0,80));}
+// 派发先上屏：不等回执，先把这条用户消息画进对话；真记录回来再替换 / 失败撤掉。
+function chatEchoPush(text){
+  const id='echo-'+Date.now()+'-'+Math.random().toString(36).slice(2);
+  chatMsgs.push({id:id,role:'user',text:String(text||''),
+    at:new Date().toISOString(),_echo:true});
+  chatIds.add(id);CHAT_ECHO=id;
+  paintChat('append');
+  return id;
+}
+function chatEchoDrop(id){
+  const i=chatMsgs.findIndex(m=>m.id===id);
+  if(i<0)return;
+  chatMsgs.splice(i,1);chatIds.delete(id);paintChat('append');
+}
 // 底部实时行：宿主长轮（OpenSquilla 一轮能跑 40 分钟）在 transcript 里没有新行，
 // 页面只剩旧消息＝「半天没动静」（用户 2026-11-20 报）。native 把进行中那张
 // 卡的最新活动回声（思考中/调用工具…）和本轮已跑时长塞进 live，这里原位改文字，
@@ -5133,8 +5179,16 @@ function mergeChatPage(p,mode){
   }else{
     const fresh=msgs.filter(m=>!chatIds.has(msgKey(m)));
     if(fresh.length){
+      // 服务端已有 user 回声 → 撤掉本地先上屏的占位；顺手解「派发中…」的锁
+      // （成功派发不再有 notice，不能再靠 notice 文案变了解锁）。
+      if(fresh.some(m=>m.role==='user'))chatMsgs=chatMsgs.filter(m=>!m._echo);
       fresh.forEach(m=>{chatIds.add(msgKey(m));chatMsgs.push(m);});
       paintChat('append');
+      if(CHAT_PENDING&&fresh.some(m=>m.role==='user')){
+        CHAT_PENDING='';CHAT_SENT_NOTICE='';attClear('chat');
+        cSendReady('chat',!$('chatText').disabled
+          &&($('chatText').value.trim().length>0||attHas('chat')));
+      }
     }
   }
   // 本地算剩余：轮询推的是最新页，它的 hasMore 不代表已加载范围之外还有旧页。
@@ -5159,8 +5213,14 @@ function renderChatFrame(){
   if(CHAT_PENDING&&((d.notice||'')!==CHAT_SENT_NOTICE
                     ||d.draftId===chatOpenedId)){
     const rejected=d.draftId===chatOpenedId&&d.draftText;
-    if(rejected)cValue('chat',d.draftText);
-    else attClear('chat');  // 受理了：附件路径已随正文送出去
+    if(rejected){
+      cValue('chat',d.draftText);
+      // 被拒：撤掉先上屏的乐观气泡，正文回填到输入框。
+      if(CHAT_ECHO){chatEchoDrop(CHAT_ECHO);CHAT_ECHO='';}
+    }else{
+      attClear('chat');  // 受理了：附件路径已随正文送出去
+      CHAT_ECHO='';
+    }
     CHAT_PENDING='';CHAT_SENT_NOTICE='';
     cSendReady('chat',!$('chatText').disabled
       &&($('chatText').value.trim().length>0||attHas('chat')));
@@ -5242,7 +5302,8 @@ function sendChat(){
   CHAT_PENDING=typed||t;
   CHAT_SENT_NOTICE=((STATE.dispatch||{}).notice)||'';
   cBusy('chat');
-  cNotice('chat','正在派发，等回执…');
+  cNotice('chat','');
+  chatEchoPush(t);  // 先把消息画进对话，再等派发结果
   postObj({cmd:'dispatch',id:chatOpenedId,text:t,model:model||undefined});
   cValue('chat','');
   // 看门狗：postMessage 是单向的，连发同一会话时新 notice 与上一发同文案，

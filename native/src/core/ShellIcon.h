@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QPixmap>
@@ -7,7 +8,8 @@
 
 namespace ShellIcon {
 
-// 普通文件图标（exe / .lnk）：内部走 SHCreateItemFromParsingName + GetImage。
+// 普通文件图标（exe / .lnk / .ico）：.lnk 走 IShellLink 取其 IconLocation（或目标程序）
+// 的原始图标，不带快捷方式小箭头；其余走 SHCreateItemFromParsingName + GetImage。
 inline QIcon fromPath(const QString &path);
 
 // 商店应用图标（AUMID，如 OpenAI.Codex_xxx!App）：先查内存缓存，
@@ -26,7 +28,9 @@ inline QIcon fromAumid(const QString &aumid);
 #include <shlobj.h>    // BHID_EnumItems
 #include <shellapi.h>
 #include <objbase.h>
+#include <objidl.h>    // IPersistFile
 
+#include <vector>
 #include <QHash>
 #include <QMutex>
 #include <QMutexLocker>
@@ -89,35 +93,35 @@ inline QIcon iconFromBitmap(HBITMAP hbm) {
         return {};
     }
     BITMAP bmp{};
-    const bool ok = GetObjectW(hbm, sizeof(bmp), &bmp) != 0;
-    QImage img;
-    if (ok && bmp.bmPlanes == 1 && bmp.bmBitsPixel == 32 &&
-        bmp.bmBits != nullptr) {
-        // 32 位 DIB 的字节序是 BGRA，Qt 的 ARGB32 在内存里正是 BGRA。
-        img = QImage(static_cast<const uchar *>(bmp.bmBits), bmp.bmWidth,
-                     bmp.bmHeight, bmp.bmWidth * 4,
-                     QImage::Format_ARGB32);
-        img = img.copy();  // 离开 bmBits 的生命周期
+    if (GetObjectW(hbm, sizeof(bmp), &bmp) == 0 || bmp.bmWidth <= 0 ||
+        bmp.bmHeight <= 0) {
         DeleteObject(hbm);
-    } else if (ok && bmp.bmBitsPixel == 24 && bmp.bmBits != nullptr) {
-        // 24 位不透明位图（系统图标常见）：逐行按 4 字节对齐拷贝。
-        const int rowBytes = ((bmp.bmWidth * 3 + 3) / 4) * 4;
-        img = QImage(bmp.bmWidth, bmp.bmHeight, QImage::Format_ARGB32);
-        const uchar *src = static_cast<const uchar *>(bmp.bmBits);
-        for (int y = 0; y < bmp.bmHeight; ++y) {
-            QRgb *line = reinterpret_cast<QRgb *>(img.scanLine(y));
-            const uchar *s = src + (bmp.bmHeight - 1 - y) * rowBytes;
-            for (int x = 0; x < bmp.bmWidth; ++x) {
-                line[x] = qRgb(s[x * 3 + 2], s[x * 3 + 1], s[x * 3]);
-            }
-        }
-        DeleteObject(hbm);
-    } else {
-        img = QImage::fromHBITMAP(hbm);  // 成功即接管所有权
-        if (img.isNull()) {
-            DeleteObject(hbm);
-        }
+        return {};
     }
+    const int w = bmp.bmWidth;
+    const int h = bmp.bmHeight;
+    // 用 GetDIBits 并给负 biHeight 请求顶向下行序：BITMAP.bmHeight 恒为正，看不出
+    // 源 DIB 是自底向上还是自顶向下；直接包 bmBits 会把 bottom-up DIB 上下颠倒
+    // （2026-01-01 手机页豆包图标倒置根因）。统一解成 32 位 BGRA，24 位 alpha=0 也
+    // 由下面的全透明兜底按不透明处理。
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = w;
+    bmi.bmiHeader.biHeight = -h;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    std::vector<uchar> buf(static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
+    HDC dc = GetDC(nullptr);
+    const int got = GetDIBits(dc, hbm, 0, static_cast<UINT>(h), buf.data(), &bmi,
+                              DIB_RGB_COLORS);
+    ReleaseDC(nullptr, dc);
+    DeleteObject(hbm);
+    if (got == 0) {
+        return {};
+    }
+    QImage img(buf.data(), w, h, w * 4, QImage::Format_ARGB32);
+    img = img.copy();
     if (img.isNull()) {
         return {};
     }
@@ -139,6 +143,105 @@ inline QIcon iconFromBitmap(HBITMAP hbm) {
         }
     }
     return QIcon(QPixmap::fromImage(img));
+}
+
+// 从 .ico / .exe / .dll 直接抽原始 HICON：不经过 shell 图标叠加，所以没有小箭头。
+inline HICON extractIconFromFile(const QString &file, int iconIndex) {
+    if (file.isEmpty()) {
+        return nullptr;
+    }
+    const LPCWSTR wpath = reinterpret_cast<LPCWSTR>(file.utf16());
+    HICON hicon = nullptr;
+    const UINT got = PrivateExtractIconsW(wpath, iconIndex, kIconSize.cx,
+                                          kIconSize.cy, &hicon, nullptr, 1, 0);
+    if (got == 0 || hicon == nullptr) {
+        if (hicon != nullptr) {
+            DestroyIcon(hicon);
+            hicon = nullptr;
+        }
+        HICON hLarge = nullptr;
+        if (ExtractIconExW(wpath, iconIndex, &hLarge, nullptr, 1) > 0) {
+            hicon = hLarge;
+        }
+    }
+    return hicon;
+}
+
+// QImage::fromHICON 走 Qt 自己的 GetIconInfo/GetDIBits 解码，方向与 alpha 都正确；
+// 拷贝完成后 HICON 由我们负责销毁。
+inline QIcon iconFromHicon(HICON hicon) {
+    if (hicon == nullptr) {
+        return {};
+    }
+    QImage img = QImage::fromHICON(hicon);
+    DestroyIcon(hicon);
+    if (img.isNull()) {
+        return {};
+    }
+    return QIcon(QPixmap::fromImage(img));
+}
+
+// .lnk 快捷方式：优先按 IconLocation 抽（保留用户自定义 .ico 图标包），没有图标
+// 位置时按目标路径抽（目标是 exe 不带箭头）；多退一层嵌套 .lnk。
+inline QIcon fromShortcutLnk(const QString &path, int depth = 0) {
+    ensureComOnThread();
+    IShellLinkW *sl = nullptr;
+    if (FAILED(CoCreateInstance(__uuidof(ShellLink), nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(&sl))) || sl == nullptr) {
+        return {};
+    }
+    bool loaded = false;
+    IPersistFile *pf = nullptr;
+    if (SUCCEEDED(sl->QueryInterface(IID_PPV_ARGS(&pf))) && pf != nullptr) {
+        loaded = SUCCEEDED(pf->Load(reinterpret_cast<LPCOLESTR>(path.utf16()),
+                                    STGM_READ));
+        pf->Release();
+    }
+    if (!loaded) {
+        sl->Release();
+        return {};
+    }
+
+    QIcon icon;
+    wchar_t iconLoc[MAX_PATH] = {};
+    int iconIdx = 0;
+    if (SUCCEEDED(sl->GetIconLocation(iconLoc, MAX_PATH, &iconIdx)) &&
+        iconLoc[0] != L'\0') {
+        QString loc = QString::fromWCharArray(iconLoc);
+        if (loc.contains(QLatin1Char('%'))) {
+            wchar_t expanded[MAX_PATH] = {};
+            if (ExpandEnvironmentStringsW(
+                    reinterpret_cast<LPCWSTR>(loc.utf16()), expanded,
+                    MAX_PATH) > 0) {
+                loc = QString::fromWCharArray(expanded);
+            }
+        }
+        if (QFileInfo::exists(loc)) {
+            icon = iconFromHicon(extractIconFromFile(loc, iconIdx));
+        }
+    }
+
+    if (icon.isNull()) {
+        wchar_t targetPath[MAX_PATH] = {};
+        QString target;
+        if (SUCCEEDED(sl->GetPath(targetPath, MAX_PATH, nullptr, SLGP_RAWPATH)) &&
+            targetPath[0] != L'\0') {
+            target = QString::fromWCharArray(targetPath);
+        }
+        if (!target.isEmpty() && QFileInfo::exists(target)) {
+            if (target.endsWith(QStringLiteral(".lnk"), Qt::CaseInsensitive) &&
+                depth < 2) {
+                icon = fromShortcutLnk(target, depth + 1);
+            } else if (!target.endsWith(QStringLiteral(".lnk"), Qt::CaseInsensitive)) {
+                icon = iconFromHicon(extractIconFromFile(target, 0));
+                if (icon.isNull()) {
+                    icon = iconFromBitmap(getBitmapForPath(target));
+                }
+            }
+        }
+    }
+    sl->Release();
+    return icon;
 }
 
 inline QMutex &cacheMutex() {
@@ -237,6 +340,19 @@ inline QIcon tryAppsFolderNameLocked(const QString &name) {
 namespace ShellIcon {
 
 inline QIcon fromPath(const QString &path) {
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    if (suffix == QLatin1String("lnk")) {
+        const QIcon sc = shell_icon_detail::fromShortcutLnk(path);
+        if (!sc.isNull()) {
+            return sc;
+        }
+    } else if (suffix == QLatin1String("ico")) {
+        const QIcon ic = shell_icon_detail::iconFromHicon(
+            shell_icon_detail::extractIconFromFile(path, 0));
+        if (!ic.isNull()) {
+            return ic;
+        }
+    }
     return shell_icon_detail::iconFromBitmap(
         shell_icon_detail::getBitmapForPath(path));
 }

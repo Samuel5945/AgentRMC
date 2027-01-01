@@ -551,7 +551,7 @@ QString targetPathForIcon(const AppEntry &entry, const AppTarget &target) {
     return {};
 }
 
-// 真实文件图标一律走 ShellIcon（IShellItemImageFactory，64px）。
+// 真实文件图标走 ShellIcon：.lnk 取其原始图标（不含快捷方式小箭头），其余走 Shell 位图。
 QIcon shellIconFor(const AppEntry &entry, const AppTarget &target) {
     const QString path = targetPathForIcon(entry, target);
     if (!path.isEmpty() && QFileInfo::exists(path)) {
@@ -842,9 +842,9 @@ void AppPage::rebuild() {
 
         const bool custom = entry.id.startsWith(QStringLiteral("custom:"));
         // 图标解析优先级：随包资源 → 已解析缓存 → Shell 系统图标
-        // → QFileIconProvider（Qt 稳定路径）→ 通用占位。
-        // Shell 解析只进缓存、不进 appIconFor：首帧失败时缓存记 null，
-        // QFileIconProvider 仍能在 rebuild 里兜住（壁纸引擎那类 .lnk）。
+        // → QFileIconProvider（非 .lnk 的 Qt 兜底）→ 通用占位。
+        // .lnk 不交给 QFileIconProvider（它会叠快捷方式小箭头）；
+        // ShellIcon 内部对 .lnk 已走 IconLocation / 目标 exe / GetImage 多级兜底。
         QIcon icon;
         const QString bundled = bundledIconPath(entry);
         if (!bundled.isEmpty()) {
@@ -863,7 +863,9 @@ void AppPage::rebuild() {
                         icon = shell;
                     } else {
                         const QString path = targetPathForIcon(entry, target);
-                        if (!path.isEmpty() && QFileInfo::exists(path)) {
+                        if (!path.isEmpty() && QFileInfo::exists(path) &&
+                            !path.endsWith(QStringLiteral(".lnk"),
+                                           Qt::CaseInsensitive)) {
                             QFileIconProvider provider;
                             const QIcon qtIcon = provider.icon(QFileInfo(path));
                             if (!qtIcon.isNull()) {

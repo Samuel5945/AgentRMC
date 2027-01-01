@@ -1607,7 +1607,29 @@ MainWindow::MainWindow(bool withTray, const QString &pin, bool autoListen,
                 pendingRequests_.remove(sid);
                 // 卡片在 DSH 侧已关闭/已答：排队中还没送的应答件一并作废，
                 // 否则会把答案送给已经不存在的请求。
+                //
+                // 但「已下发给插件」的应答件要先补一次「翻回进行中」：DSH 的
+                // approval/decided（或 tool/result）事件会先触发 pushRequests
+                // 推空集，pollAnswers 之后才 POST /request-answer/ack。空集先到
+                // 就会在这里把 pendingAnswers_ 删掉，等 ack 到达时
+                // setAnswerAckHandler 查不到 answer_id 直接 return false，
+                // ackAnswer 里的 resumeAfterAnswer 永远轮不到——工单就卡在
+                // 「等你处理」（2027-01-02 用户实测：手机点了允许仍显示待处理）。
+                // 空集 + handed 说明这条选择已经送到宿主，效果等同 ack 成功。
+                bool resumed = false;
+                if (workItems_ != nullptr) {
+                    for (const PendingAnswer &pa : pendingAnswers_) {
+                        if (pa.sessionId == sid && pa.handed &&
+                            !pa.workItemId.isEmpty() &&
+                            workItems_->resumeAfterAnswer(pa.workItemId)) {
+                            resumed = true;
+                        }
+                    }
+                }
                 dropAnswerPendingForSession(sid);
+                if (resumed) {
+                    refreshWorkItems();
+                }
                 // 该会话已经没有待答了：挂在聊天页/手机底部的那条「已排队，等宿主
                 // 确认…」也该撤（应答可能已被别处处理，ack 永远等不到）。
                 if (dispatchNoticeId_ == itemIdForSession(sid)) {

@@ -4770,6 +4770,7 @@ QString MainWindow::enqueueAnswer(const QString &workItemId, const QString &requ
         return QStringLiteral("授权应答 outcome 须为 allowed-once/rejected");
     }
     PendingAnswer pa;
+    pa.workItemId = workItemId;
     pa.sessionId = item->sessionId;
     pa.kind = kind;
     pa.id = requestId;
@@ -4981,6 +4982,14 @@ void MainWindow::ackAnswer(const QString &answerId, bool ok, const QString &erro
         appendEvent(QStringLiteral("status"), QString(), QString(),
                     QStringLiteral("内联应答送达：会话 %1 %2")
                         .arg(pa.sessionId.left(8), pa.kind), 0);
+        // 用户已经选好了：把这张「等你处理」卡自动翻回「进行中」。
+        // 宿主接着跑之后 progress 回声只认 working 卡（echoOnly），
+        // 不翻回的话 needs-me 会一直挂着，也和用户看到的行为对不上
+        // （2027-01-01 用户：选择之后自动变回进行中）。
+        if (workItems_ != nullptr && !pa.workItemId.isEmpty() &&
+            workItems_->resumeAfterAnswer(pa.workItemId)) {
+            refreshWorkItems();
+        }
         // 插件确认送达：现在才收卡、顶下一张。
         if (voicePet_ != nullptr) {
             voicePet_->acceptAnswer(pa.id);

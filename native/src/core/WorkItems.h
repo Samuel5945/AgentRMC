@@ -99,6 +99,11 @@ public:
                     const QString &message);
 
     bool ack(const QString &id);
+    // 用户已经选好了答案 / 授权（插件已确认送达）：把对应那张「等你处理」
+    // (needs-me) 卡翻回「进行中」(working)。宿主接着跑时 progress 回声只认
+    // working 卡（echoOnly），翻回后这些回声才又认得到它；列表也不再把它
+    // 算作待我处理。只动未结案且当前正是 needs-me 的卡，返回是否改了。
+    bool resumeAfterAnswer(const QString &id);
     // 只改活卡的正文（不碰档位）：派发轮晚到的回复补到已经「待验收/等你处理」
     // 的卡上，别把注意力状态降回进行中。没有活卡返回 false。
     bool updateLiveMessage(const QString &sessionId, const QString &message);

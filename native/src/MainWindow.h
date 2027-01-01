@@ -409,6 +409,7 @@ private:
     // B2：手机/桌面下发的应答件（answer_id → {sessionId,kind,id,answers,outcome,exe}）。
     // 插件 1.2s 轮询取件 → 远程面/Web UI 应答 → ack 落账。内存账，超时未取作废。
     struct PendingAnswer {
+        QString workItemId;  // 「等你处理」那张工单：ack 后要把它翻回「进行中」
         QString sessionId;
         QString kind;       // question / approval
         QString id;         // callId / approvalId

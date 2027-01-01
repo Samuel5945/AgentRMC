@@ -686,6 +686,24 @@ bool WorkItemStore::ack(const QString &id) {
     return false;
 }
 
+bool WorkItemStore::resumeAfterAnswer(const QString &id) {
+    for (WorkItem &item : items_) {
+        if (item.done || item.id != id) {
+            continue;
+        }
+        if (item.stage != QStringLiteral("needs-me")) {
+            return false;  // 已经不是「等你处理」：别把别的状态的卡乱改
+        }
+        item.stage = QStringLiteral("working");
+        item.kind = QStringLiteral("progress");
+        item.message = QStringLiteral("已选择，继续处理中…");
+        item.updatedAt = QDateTime::currentDateTimeUtc();
+        save();
+        return true;
+    }
+    return false;
+}
+
 bool WorkItemStore::resolveSession(const QString &sessionId,
                                    const QString &keepId,
                                    bool includeReview) {

@@ -698,6 +698,42 @@ int main(int argc, char *argv[]) {
         check("live working card auto-closes after quiet timeout",
               closed && !stillOpen && q.openCount() == 0);
     }
+    {
+        // 用户答完「等你处理」的提问/授权（插件 ack 送达）→ 卡自动翻回进行中。
+        WorkItemStore r(dir.path() + "/answer_resume.json");
+        const WorkItem q = r.upsert("hook", "DeepSeek Harness.exe", "s-ans",
+                                    "D:/repo", "question", "DeepSeek Harness",
+                                    "要选哪个？", "DeepSeek Harness.exe", "q-1");
+        check("answer resume: card starts as needs-me",
+              q.stage == "needs-me" && r.needsMeCount() == 1);
+        check("answer resume: choosing turns needs-me into working",
+              r.resumeAfterAnswer(q.id));
+        const WorkItem *after = nullptr;
+        for (const WorkItem &it : r.items()) {
+            if (it.id == q.id) after = &it;
+        }
+        check("answer resume: stage working and out of needs-me count",
+              after != nullptr && after->stage == "working" &&
+                  r.needsMeCount() == 0 && r.attentionCount() == 0);
+        // 翻回 working 后，宿主接下来的 progress 回声（echoOnly 只认 working）
+        // 才又认得到这张卡 —— 不翻回时它会被 needs-me 守卫挡掉。
+        const WorkItem echo = r.upsert(
+            "hook", "DeepSeek Harness.exe", "s-ans", "D:/repo", "progress",
+            "DeepSeek Harness", "读文件 …", "DeepSeek Harness.exe", "e-1", true);
+        check("answer resume: progress echo updates the resumed card",
+              echo.id == q.id && echo.stage == "working" &&
+                  echo.message == "读文件 …");
+        check("answer resume: already working is a no-op",
+              !r.resumeAfterAnswer(q.id));
+        WorkItemStore r2(dir.path() + "/answer_resume.json");
+        bool persisted = false;
+        if (r2.load()) {
+            for (const WorkItem &it : r2.items()) {
+                if (it.id == q.id && it.stage == "working") persisted = true;
+            }
+        }
+        check("answer resume: state persists across reload", persisted);
+    }
 
     std::printf(failures == 0 ? "\nALL PASS\n" : "\n%d FAILED\n", failures);
     return failures == 0 ? 0 : 1;

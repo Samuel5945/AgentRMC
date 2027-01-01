@@ -571,6 +571,21 @@ void WorkWebView::pushFiles(const QJsonObject &payload) {
                                nullptr);
 }
 
+void WorkWebView::pushVoiceDraft(const QString &target, const QString &text) {
+    if (!documentReady_ || d_->webview == nullptr) {
+        return;
+    }
+    const QJsonObject payload{
+        {QStringLiteral("target"), target},
+        {QStringLiteral("text"), text}};
+    const QString json = QString::fromUtf8(
+        QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    const QString script = QStringLiteral("window.__voiceDraft(") + jsEscape(json)
+                           + QStringLiteral(");");
+    d_->webview->ExecuteScript(reinterpret_cast<LPCWSTR>(script.utf16()),
+                               nullptr);
+}
+
 void WorkWebView::pushFilePanel(const QString &rawJson) {
     if (!documentReady_ || d_->webview == nullptr) {
         return;
@@ -902,7 +917,7 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
 .appcard .astate.accent{color:var(--accent);border-color:var(--a64);
   background:var(--a26)}
 .appcard .astate.miss{color:var(--warn);border-color:var(--w30)}
-.appcard.editing{cursor:default}
+)HTML") + QString::fromUtf8(R"HTML(.appcard.editing{cursor:default}
 .appcard .adel{position:absolute;top:2px;right:2px;width:24px;height:24px;
   border-radius:7px;border:0;background:var(--w10);color:var(--muted);
 )HTML") + QString::fromUtf8(R"HTML(  font-size:13px;font-weight:700;line-height:1;display:flex;align-items:center;
@@ -1071,11 +1086,10 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
  .btn:disabled{color:var(--faint);background:transparent;border-color:var(--w10)}
  .btn.primary:disabled{background:var(--w8);border-color:transparent}
  /* 窄窗时按钮自己收边距，别把左栏头部那排挤成折行（实测 250px 左栏 +
-    「朗读最近/试一句/遥控器」三颗会各自竖排）。 */
+    头部按钮在窄窗下会竖排）。 */
  @media (max-width:1040px){
    .btn{padding:6px 9px}
    .lhead .hbtn{padding:2px 4px}
-   .vdock .btn{padding:6px 8px}
  }
  .placeholder{flex:1 1 auto;padding:40px;text-align:center;color:var(--muted);
    font-size:var(--f12)}
@@ -1157,7 +1171,7 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
   font-size:var(--f11);line-height:1.7}
 .dspempty b{display:block;color:var(--text);font-size:var(--f12);margin-bottom:5px}
 .dspnotice{flex:0 0 auto;margin-top:6px;padding:6px 9px;border-radius:8px;
-  font-size:var(--f10);line-height:1.55;color:var(--text-dim);
+)HTML") + QString::fromUtf8(R"HTML(  font-size:var(--f10);line-height:1.55;color:var(--text-dim);
   background:var(--w6);border:1px solid var(--w14);word-break:break-all}
 .dspnotice.bad{color:var(--warn);border-color:var(--w30)}
 .dspsess.clean{cursor:default}
@@ -1323,6 +1337,8 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
     color:var(--text-dim);cursor:default;padding:0}
   .cico:hover{background:var(--w10);color:var(--text)}
   .cico svg{width:15px;height:15px;display:block;pointer-events:none}
+ .cico.cmic.rec,.cico.cmic.rec:hover{color:var(--danger);background:var(--w10);box-shadow:inset 0 0 0 1px var(--danger)}
+ .cico.cmic:disabled{opacity:.45}
   .cico:disabled{color:var(--faint)}
   .crow{display:flex;align-items:center;gap:6px;flex-wrap:nowrap}
   .chint{font-size:var(--f10);color:var(--ghost);margin-right:auto;
@@ -1376,9 +1392,9 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
    align-items:center}
  .modelchip .caret svg{width:11px;height:11px;display:block}
   .mpanel{position:absolute;left:0;right:0;bottom:calc(100% + 8px);z-index:30;
-    /* 面板必须实心：主题的 card.bg 在美术主题下是半透明，直接当背景用会透出
+)HTML") + QString::fromUtf8(R"HTML(    /* 面板必须实心：主题的 card.bg 在美术主题下是半透明，直接当背景用会透出
        底下聊天气泡，字糊成一片（用户 2026-11-18 反馈）。
-       背景由 applyTheme 算出实色后**直接写内联样式**（见 setPanelSolid），
+)HTML") + QString::fromUtf8(R"HTML(       背景由 applyTheme 算出实色后**直接写内联样式**（见 setPanelSolid），
        这里的声明只是首帧兜底。
 )HTML") + QString::fromUtf8(R"HTML(       两个坑都别再踩：① backdrop-filter 配 border-radius 会整块渲染成洋红；
        ② overflow:hidden 的圆角遮罩同样会出洋红——列表本来也不会溢出，
@@ -1531,14 +1547,21 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
    color:var(--accent)}
  .vstate .tr{color:var(--text)}
  .tools{display:flex;gap:6px;flex:0 0 auto}
- .wave{height:40px;flex:0 0 40px;border-radius:10px;border:1px solid var(--w18);
-   background:var(--w8);display:flex;align-items:center;justify-content:center;
-   gap:2px;cursor:default;overflow:hidden;padding:0}
+ .wave{height:46px;flex:0 0 46px;border-radius:12px;border:1px solid var(--w18);
+   background:var(--w8);display:flex;align-items:center;justify-content:flex-start;
+   gap:8px;cursor:pointer;overflow:hidden;padding:0 12px}
  .wave.on{background:var(--a26);border-color:var(--a64)}
  .wave.rec{background:rgba(63,185,80,.14);border-color:rgba(63,185,80,.45)}
- .wave i{width:3px;border-radius:2px;background:var(--muted);height:6px}
- .wave.on i{background:var(--accent)}
- .wave.rec i{background:var(--ok)}
+ .w-ico{flex:0 0 auto;display:inline-flex;align-items:center;color:var(--muted)}
+ .wave.on .w-ico{color:var(--accent)}
+ .wave.rec .w-ico{color:var(--ok)}
+ .w-txt{flex:0 0 auto;font-size:var(--f11);font-weight:600;color:var(--text);white-space:nowrap}
+ .w-bars{flex:1 1 auto;min-width:0;height:100%;display:flex;align-items:center;
+   justify-content:space-between;gap:2px;padding:0 2px}
+ .wave .w-bars i{display:block;width:3px;min-width:1px;flex:0 1 3px;border-radius:2px;
+   background:var(--muted);height:6px}
+ .wave.on .w-bars i{background:var(--accent)}
+ .wave.rec .w-bars i{background:var(--ok)}
  .picker{display:flex;gap:6px;flex:0 0 auto}
  .picker select{flex:1;min-width:0}
  .lfoot{font-size:var(--f10);color:var(--muted);flex:0 0 auto}
@@ -1564,7 +1587,6 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
  .rfoot{display:flex;align-items:center;gap:7px;font-size:var(--f10);
    color:var(--muted);flex:0 0 auto}
  .rfoot .spacer{margin-left:auto}
- .vline{font-size:var(--f10);color:var(--muted);flex:0 0 auto}
  .vhist{flex:1 1 auto;min-height:0;overflow-y:auto;scrollbar-width:none;
    display:flex;flex-direction:column;gap:2px}
  .vhist::-webkit-scrollbar{width:0;height:0}
@@ -1573,17 +1595,74 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
  .vh.out{color:var(--text);text-align:right;margin-left:auto;background:var(--w8)}
  .vh.in{color:var(--accent);text-align:left;margin-right:auto;background:var(--w6)}
  .vh:hover{background:var(--w6)}
- .vempty{flex:1 1 auto;display:flex;align-items:center;justify-content:center;
-   color:var(--muted);font-size:var(--f11);text-align:center}
- .vdock{display:flex;flex-direction:column;gap:6px;flex:0 0 auto}
+ .vcomp{margin-top:0;padding:7px 10px 6px;gap:5px}
+ .vcomp input{width:100%;box-sizing:border-box;height:30px;min-height:30px;border:none;outline:none;
+   background:transparent;font-family:inherit;font-size:var(--f12);color:var(--text);
+   padding:4px 2px 0;display:block}
+ .vcomp input::placeholder{color:var(--muted2)}
+ .vcomp input:focus{background:transparent;border:none;box-shadow:none}
+ .vcomp .crow{gap:5px}
+ .vcomp .csend{margin-left:auto}
+ .vsplit{position:relative;display:inline-flex;align-items:center;flex:0 0 auto}
+ .vmic{width:30px;height:30px;flex:0 0 30px;display:inline-flex;align-items:center;justify-content:center;
+   border:none;border-radius:50%;background:transparent;color:var(--muted);padding:0;cursor:default}
+ .vmic:hover{background:var(--w10)}
+ .vmic.rec,.vmic.rec:hover{background:var(--w10);color:var(--danger);box-shadow:inset 0 0 0 1px var(--danger)}
+ .vmic svg{width:16px;height:16px;display:block;pointer-events:none}
+ .varrow{width:20px;height:30px;flex:0 0 20px;display:inline-flex;align-items:center;justify-content:center;
+   border:none;border-radius:7px;background:transparent;color:var(--muted);padding:0;margin-left:-3px;cursor:default}
+ .varrow:hover,.varrow.on{background:var(--w10);color:var(--text)}
+ .varrow svg{width:12px;height:12px;pointer-events:none}
+ .lwrap{position:relative;flex:1 1 auto;min-width:0;display:flex}
+ .lchip{display:inline-flex;align-items:center;gap:6px;height:30px;max-width:100%;min-width:0;
+   padding:0 8px;border:1px solid transparent;border-radius:8px;background:transparent;
+   color:var(--text-dim);font-family:inherit;font-size:var(--f11);font-weight:500;cursor:default}
+ .lchip:hover,.lchip.on{background:var(--w10);color:var(--text)}
+ .lchip .cdot{flex:0 0 5px;width:5px;height:5px;border-radius:50%;background:var(--accent)}
+ .lchip.off .cdot{background:var(--faint)}
+ .lchip .ltxt{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
+ .lchip svg{flex:0 0 12px;width:12px;height:12px;pointer-events:none}
+ .vpop{box-sizing:border-box;position:absolute;left:0;bottom:calc(100% + 6px);width:218px;
+   background:var(--panel);border:1px solid var(--w18);border-radius:10px;padding:5px;
+   box-shadow:0 10px 28px rgba(0,0,0,.22);z-index:60;display:flex;flex-direction:column;gap:1px}
+ .vpop[hidden]{display:none !important}
+ .vpop .vsec{font-size:10px;color:var(--muted);padding:4px 8px 3px}
+ .vpop .vitem{display:flex;align-items:center;gap:6px;width:100%;padding:6px 8px;border:none;border-radius:7px;
+   background:transparent;color:var(--text);font-family:inherit;font-size:var(--f11);text-align:left;cursor:default}
+)HTML") + QString::fromUtf8(R"HTML( .vpop .vitem:hover{background:var(--w8)}
+)HTML") + QString::fromUtf8(R"HTML( .vpop .vitem.sel{background:var(--a26);color:var(--accent)}
+ .vpop .vitem .vname{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .vpop .vbadge{flex:0 0 auto;font-size:10px;color:var(--muted);background:var(--w8);border-radius:5px;padding:1px 5px}
+ .vpop .vcheck{flex:0 0 12px;width:12px;font-size:11px;color:var(--accent);text-align:center}
+ .vpop .vsep{height:1px;background:var(--w14);margin:4px 4px}
+ .vpop .vitem.vcfg{color:var(--text-dim)}
+ .lpop{left:auto;right:0;width:210px;box-sizing:border-box}
  .vrow{display:flex;align-items:center;gap:6px}
  /* 输入框和下拉同一套：半透明底 + 细描边，悬停加深一档、聚焦换主题色。
     原来用 --raised（不透明 #161d2a）+ --line（浅板岩灰），在美术主题的
     半透明卡片上就是一块实心黑砖（2026-11-10 用户反馈「就重在下拉/输入框」）。 */
+ .vpbtn{border:1px solid var(--w14);background:var(--w6);color:var(--text-dim);
+   font-family:inherit;font-size:var(--f10);height:calc(var(--f10) + 14px);
+   padding:0 9px;border-radius:8px;display:inline-flex;align-items:center;
+   justify-content:center;white-space:nowrap;flex:0 0 auto;box-sizing:border-box;cursor:default}
+)HTML") + QString::fromUtf8(R"HTML( .vpbtn:hover{background:var(--w10);color:var(--text);border-color:var(--w30)}
+ .vpbtn:disabled{opacity:.45}
+ .vfootbar{flex-wrap:nowrap;gap:4px}
+ .vfootbar .msel[data-for="vBackend"]{flex:0 1 126px;width:auto;min-width:0}
+ .vfootbar .msel-btn{height:28px;background:transparent;border-color:transparent;
+   color:var(--text-dim);box-shadow:none;padding:0 6px 0 4px}
+ .vfootbar .msel-btn:hover,.vfootbar .msel.open>.msel-btn{background:var(--w8);
+   border-color:transparent;box-shadow:none;color:var(--text)}
+ .vfootbar .btn{flex:0 0 auto;height:28px;padding:0 10px;background:transparent;
+   border-color:transparent;color:var(--text-dim)}
+ .vfootbar .btn:hover{background:var(--w8);color:var(--text);border-color:transparent}
+ .vfootbar .btn.toggled{background:var(--a26);border-color:transparent;color:var(--accent)}
+ .vfootbar #chatBtn,.vfootbar #chatBtnCard{margin-left:auto}
+ .vrow input,.vrow .btn{height:calc(var(--f11) + 18px);box-sizing:border-box}
  .vrow input{font-size:var(--f11);color:var(--text);
    background:var(--w6);border:1px solid var(--w14);border-radius:8px;
    font-family:inherit}
- .vrow input{flex:1;min-width:0;padding:5px 8px}
+)HTML") + QString::fromUtf8(R"HTML( .vrow input{flex:1;min-width:0;padding:0 10px}
  .vrow input::placeholder{color:var(--muted2)}
  .vrow input:hover{background:var(--w8);border-color:var(--w30)}
  .vrow input:focus{outline:none;background:var(--w8);
@@ -1602,7 +1681,7 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
  .rz-t{left:0;right:0;top:0;height:5px;cursor:ns-resize}
  .rz-b{left:0;right:0;bottom:0;height:5px;cursor:ns-resize}
  .rz-l{top:0;bottom:0;left:0;width:5px;cursor:ew-resize}
- .rz-r{top:0;bottom:0;right:0;width:5px;cursor:ew-resize}
+)HTML") + QString::fromUtf8(R"HTML( .rz-r{top:0;bottom:0;right:0;width:5px;cursor:ew-resize}
  .rz-tl{left:0;top:0;width:10px;height:10px;cursor:nwse-resize}
  .rz-tr{right:0;top:0;width:10px;height:10px;cursor:nesw-resize}
  .rz-bl{left:0;bottom:0;width:10px;height:10px;cursor:nesw-resize}
@@ -1612,7 +1691,7 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
  .tabs{overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
  .tabs::-webkit-scrollbar{width:0;height:0}
  @media (max-width:1040px){
-   /* 左栏收到 268px：再窄 lhead 那排（语音 + 朗读最近/试一句/遥控器）就要折行，
+)HTML") + QString::fromUtf8(R"HTML(   /* 左栏收到 268px：再窄头部标题 + 按钮排容易折行，
      底部那排下拉也会被挤成「Sens」（实测 212/250px 都踩到）。 */
    #left{flex:0 1 268px;min-width:268px}
    .brand{display:none}
@@ -1663,8 +1742,7 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
  .msel[data-for="wsort"]{width:90px}
  .msel[data-for="filter"]{width:116px}
  .msel[data-for="kmScene"]{width:140px}
- .msel[data-for="vBackend"]{width:92px}
- .msel[data-for="vBackend2"]{min-width:0}
+ .msel[data-for="vBackend"]{flex:1 1 auto;min-width:0}
  .picker .msel{flex:1 1 0;min-width:0}
  .msel-menu{position:fixed;z-index:2147483000;box-sizing:border-box;width:auto;
    min-width:148px;max-width:min(280px,calc(100vw - 16px));
@@ -1713,30 +1791,24 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
 <div id="left">
   <div id="lremote">
     <div class="panel" id="vcard">
-      <div class="lhead"><span class="ltitle">语音</span><span class="spacer"></span><select id="vBackend" title="语音怎么识别：转发当前应用的快捷键，或本地 / 云端模型"></select></div>
+      <div class="lhead"><span class="dot" id="vDot1"></span><span class="ltitle" style="color:var(--text);letter-spacing:0">语音</span><span class="spacer"></span><button type="button" class="vpbtn" id="vMain" title="打开独立的语音面板窗口">独立窗口</button><button type="button" class="vpbtn" id="vToMain" title="切到语音面板（对话与历史记录）">语音面板</button></div>
       <div class="vstate" id="vState"></div>
-      <div class="tools"><button class="btn" id="vTest" title="录 3 秒并转写一次，用来确认本地模型是否正常">试一句</button><button class="btn" id="vSettings">模型设置</button><button class="btn" id="vMain" title="切到无遥控器的简洁语音界面：波形键一键说话">语音主界面</button></div>
-      <button class="wave" id="vWave" title="语音键：点击说话，再点结束"></button>
-      <div class="picker"><select id="pkAgent"></select><select id="pkMode"></select></div>
+      <button type="button" class="wave" id="vWave" title="语音键：点击说话，再点结束"></button>
+      <div class="picker"><select id="pkAgent" title="语音发给哪个 Agent"></select><select id="pkMode" title="会话模式"></select></div>
       <div class="lfoot" id="vFoot"></div>
+      <div class="vrow vfootbar"><select id="vBackend" title="语音识别方式：转发当前应用快捷键，或本地 / 云端模型"></select><button type="button" class="btn" id="chatBtnCard" title="对话模式开关：说话发给模型聊，回复用语音念出来；模型在「模型设置 → 对话 LLM」页里配">对话</button><button type="button" class="btn" id="vSettings" title="模型设置：识别模型 / 云端 ASR / 对话模型 / 语音播报">模型设置</button></div>
     </div>
     <div class="panel" id="rcard">
-      <div class="lhead"><span class="ltitle">遥控器</span><span class="spacer"></span><button class="btn" id="toVoice" title="把这块换成语音主界面（打字/说话都行）">语音</button><span class="badge" id="rBadge">待机</span></div>
+      <div class="lhead"><span class="ltitle">遥控器</span><span class="spacer"></span><span class="badge" id="rBadge">待机</span></div>
       <div class="rbody"><div class="rdev" id="rDev"></div><div class="rlegend" id="rLegend"></div></div>
       <div class="rfoot"><span class="dot" id="rDot"></span><span id="rState"></span><span class="spacer"></span><button class="btn" id="btSet" title="打开 Windows 蓝牙设置">蓝牙设置</button></div>
     </div>
   </div>
   <div class="panel" id="lvoice" hidden>
-    <div class="lhead"><span class="dot" id="vDot2"></span><span class="ltitle" style="color:var(--text);letter-spacing:0">语音</span><span class="spacer"></span><button class="hbtn" id="readLast" title="用桌宠的 TTS 念出最近一条转写">朗读最近</button><button class="hbtn" id="vTest2" title="录 3 秒并转写一次，用来确认本地模型是否正常">试一句</button><button class="hbtn" id="toRemote" title="把左栏这块切回遥控器卡">遥控器</button></div>
-    <button class="wave" id="vWave2" title="语音键：点击说话，再点结束"></button>
-    <div class="picker"><select id="pkAgent2"></select><select id="pkMode2"></select></div>
-    <div class="vline" id="vLine">点击开始 · 再点结束</div>
+    <div class="lhead"><span class="dot" id="vDot2"></span><span class="ltitle" style="color:var(--text);letter-spacing:0">语音</span><span class="spacer"></span><button type="button" class="vpbtn" id="vSettings2" title="模型设置：识别 ASR / 对话 LLM / 语音播报">模型设置</button><button type="button" class="vpbtn" id="toRemote" title="返回语音卡片与遥控器">返回</button></div>
+    <div class="picker"><select id="pkAgent2" title="语音发给哪个 Agent"></select><select id="pkMode2" title="会话模式"></select></div>
     <div class="vhist" id="vHist"></div>
-    <div class="vempty" id="vEmpty">说完的话会攒在这里</div>
-    <div class="vdock">
-      <div class="vrow"><input type="text" id="vTyped" placeholder="说一句话 · Enter 发送"><button class="btn" id="vSend">发送</button></div>
-      <div class="vrow"><select id="vBackend2" style="flex:1 1 auto"></select><button class="btn" id="chatBtn" style="flex:0 0 auto" title="桌宠对话模式：说话发给模型聊，回复用 TTS 念出来">对话</button><button class="btn" id="ttsBtn" style="flex:0 0 auto" title="语音反馈：Base URL / API Key / TTS 模型自填">语音</button><button class="btn" id="vSettings2" style="flex:0 0 auto" title="模型设置：识别模型 / 云端 ASR / 桌宠对话">模型</button></div>
-    </div>
+    <div class="cbox vcomp"><input type="text" id="vTyped" placeholder="说一句话 · Enter 发送"><div class="crow"><div class="vsplit"><button type="button" class="vmic" id="vTalkBtn" title="语音：点击说话，再点结束" aria-label="语音"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="11" rx="3" fill="currentColor" stroke="none"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg></button><button type="button" class="varrow" id="vAsrMore" title="选择语音识别模型" aria-label="选择语音识别模型" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button><div class="vpop" id="vAsrPop" hidden></div></div><div class="lwrap"><button type="button" class="lchip off" id="vLlmChip" title="语言模型：选模型开启对话，或选关闭对话只转写粘贴" aria-expanded="false"><span class="cdot"></span><span class="ltxt">关闭对话</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button><div class="vpop lpop" id="vLlmPop" hidden></div></div><button type="button" class="csend" id="vSend" title="发送" aria-label="发送"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l16-7-6.3 16-2.9-6.4L4 12Z"/></svg></button></div></div>
   </div>
 </div>
 <div id="right">
@@ -1867,7 +1939,7 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
   <div class="foot">
     <span class="hint" id="kmHint">点击手势格改键 · 自动保存</span>
     <span class="swlabel" title="打开后当前前台场景生效：吞掉映射键原生事件，再按映射注入；实体键盘同名键也会按映射处理；双击键的单击延迟约 0.3 秒">接管原生键</span>
-    <button class="sw" id="kmTakeover"></button>
+)HTML") + QString::fromUtf8(R"HTML(    <button class="sw" id="kmTakeover"></button>
   </div>
 </div>
 <div id="apps" class="page" hidden>
@@ -1875,7 +1947,7 @@ QString WorkWebView::htmlFor(const QString &stateJson) const {
     <span class="sectitle">应用启动</span>
     <span class="spacer"></span>
     <div class="apacts">
-      <button type="button" class="iconbtn" id="apRestore" hidden title="恢复默认：显示被隐藏的内置应用" aria-label="恢复默认"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 12a8.5 8.5 0 1 0 2.5-6L3 9"/><path d="M3 3v6h6"/></svg></button>
+)HTML") + QString::fromUtf8(R"HTML(      <button type="button" class="iconbtn" id="apRestore" hidden title="恢复默认：显示被隐藏的内置应用" aria-label="恢复默认"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 12a8.5 8.5 0 1 0 2.5-6L3 9"/><path d="M3 3v6h6"/></svg></button>
       <button type="button" class="iconbtn" id="apRescan" title="重新扫描开始菜单" aria-label="重新扫描"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 12a8.5 8.5 0 1 1-2.5-6L21 9"/><path d="M21 3v6h-6"/></svg></button>
 )HTML") + QString::fromUtf8(R"HTML(      <button type="button" class="iconbtn apedit" id="apEdit" aria-pressed="false" title="编辑应用：进入后可移除自定义应用或隐藏内置应用" aria-label="编辑应用"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H6.5A2.5 2.5 0 0 0 4 6.5v11A2.5 2.5 0 0 0 6.5 20h11a2.5 2.5 0 0 0 2.5-2.5V13"/><path d="M17.8 3.2a2.12 2.12 0 0 1 3 3L11 16l-4 1 1-4 9.8-9.8Z"/></svg></button>
     </div>
@@ -1970,6 +2042,7 @@ const CHAT_ICONS={
  refresh:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 12a8.5 8.5 0 1 1-2.5-6L21 9"/><path d="M21 3v6h-6"/></svg>',
  folder:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A2 2 0 0 1 5 5.5h4l2 2.5h8a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>',
  attach:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.4 11.6 12 20a5 5 0 0 1-7-7l8.5-8.5a3.4 3.4 0 0 1 4.8 4.8L9.7 17.9a1.8 1.8 0 0 1-2.5-2.5l7.8-7.8"/></svg>',
+ mic:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="11" rx="3" fill="currentColor" stroke="none"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>',
  send:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l16-7-6.3 16-2.9-6.4L4 12Z"/></svg>',
  caret:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>'};
 function chatShellHtml(P,o){
@@ -1996,6 +2069,7 @@ function chatShellHtml(P,o){
   +'<textarea id="'+P+'Text" rows="1" placeholder="'+(o.placeholder||'')+'"></textarea>'
   +'<div class="crow">'
   +'<button class="cico" id="'+P+'Attach" title="附上本机文件（不复制，直接给路径）" aria-label="附上本机文件">'+CHAT_ICONS.attach+'</button>'
+  +'<button class="cico cmic" id="'+P+'Mic" title="语音输入：点击开始说话，再点结束；识别文字填入输入框" aria-label="语音输入">'+CHAT_ICONS.mic+'</button>'
   +'<button class="modelchip" id="'+P+'ModelChip" hidden><b id="'+P+'ModelLabel">选择模型</b><span class="lvl" id="'+P+'ModelLvl" hidden></span><span class="caret">'+CHAT_ICONS.caret+'</span></button>'
   +'<span class="chint" id="'+P+'Hint">Enter 发送 · Shift+Enter 换行</span>'
   +'<span class="cchars" id="'+P+'Chars" hidden></span>'
@@ -2017,6 +2091,36 @@ document.getElementById('dchat').innerHTML=chatShellHtml('dchat',
 document.getElementById('chat').innerHTML=chatShellHtml('chat',
  {backTitle:'回到待办列表',placeholder:'派回这条会话的指令，回执到了转进行中…',
   sendLabel:'发送',newPill:true,restart:true});
+// 语音按钮：走主窗一次性草稿捕获，文字只进对应会话输入框草稿（不粘贴前台/不直发）。
+window.__draftTarget='';
+function syncAgentMics(recOverride){
+  const dt=window.__draftTarget||'';
+  const rec=recOverride!==undefined?!!recOverride:!!(HEADER && HEADER.recording);
+  ['dchat','chat'].forEach(p=>{
+    const b=$(p+'Mic'); if(!b) return;
+    const ta=$(p+'Text');
+    b.disabled=!!(ta && ta.disabled);
+    const on=rec && dt===p;
+    b.classList.toggle('rec',on);
+    const tip=on?'录音中，点击结束并填入输入框':'语音输入：点击开始说话，再点结束；识别文字填入输入框';
+    if(b.title!==tip)b.title=tip;
+  });
+}
+window.__voiceDraft=function(o){
+  if(!o||!o.target)return;
+  window.__draftTarget='';
+  const ta=$(o.target+'Text');
+  if(ta){
+    const cur=ta.value||'';
+    const sep=(cur && !/\s$/.test(cur))?' ':'';
+    ta.value=cur+sep+(o.text||'');
+    ta.dispatchEvent(new Event('input',{bubbles:true}));
+    try{ta.focus();ta.setSelectionRange(ta.value.length,ta.value.length);}catch(e){}
+    if(typeof cSync==='function')cSync(o.target);
+  }
+  syncAgentMics();
+};
+
 const COLOR = {'needs-me':'var(--pending)','review':'var(--ok)','working':'var(--info)'};
 // 会话行删除图标：线性垃圾桶，和待办行 .icobtn、顶栏 .tico 同一笔触
 // （1.8 描边、圆角端点），不额外引入字形/字体依赖。
@@ -2128,7 +2232,7 @@ function applyTheme(t){
     const lum = pcol[0]*0.299 + pcol[1]*0.587 + pcol[2]*0.114;
     s.colorScheme = lum > 140 ? 'light' : 'dark';
   }
-  // 下拉选中/悬停高亮：把主题强调色按透明度合到实色面板上，得到**实色**高亮
+)HTML") + QString::fromUtf8(R"HTML(  // 下拉选中/悬停高亮：把主题强调色按透明度合到实色面板上，得到**实色**高亮
   // （原生 option 在 WebView2 里叠加半透明底不可靠，且要保证文字对比度）。
   const hiSrc = rgbaOf(t.a36 || t.a26 || t.accent);
   if(pcol && hiSrc){
@@ -2160,7 +2264,7 @@ function base(p){const t=(p||'').replace(/[\/\\]+$/,'');
 function where(it){if(!it.session_id) return '未关联会话';
   const b=base(it.project);
   if(b!=='.'&&b!=='..'&&b) return b;
-  // 项目缺失时退会话标题（DSH 投影缓存补的），再退短 id——与 Qt 侧同口径。
+)HTML") + QString::fromUtf8(R"HTML(  // 项目缺失时退会话标题（DSH 投影缓存补的），再退短 id——与 Qt 侧同口径。
   if(it.session_title) return it.session_title;
   return '会话 '+String(it.session_id).slice(0,8);}
 )HTML") + QString::fromUtf8(R"HTML(// 同宿主同项目重名时才补会话身份：优先标题（截 12 字），没标题才退短 id。
@@ -2464,7 +2568,7 @@ function renderSystem(){
     const st=document.createElement('span'); st.textContent=w.state||'';
     const a=document.createElement('span'); a.textContent=w.needs||0;
     const b=document.createElement('span'); b.textContent=w.review||0;
-    const c=document.createElement('span'); c.textContent=w.working||0;
+)HTML") + QString::fromUtf8(R"HTML(    const c=document.createElement('span'); c.textContent=w.working||0;
     const d=document.createElement('span'); d.textContent=w.last||'—';
     row.append(n,st,a,b,c,d); t.append(row);});
 )HTML") + QString::fromUtf8(R"HTML(  renderLan(s.lan||{});
@@ -2811,7 +2915,7 @@ function apOpenConfirm(kind,row){
     label='确认隐藏';
   }else{
     title='恢复默认';
-    const hidden=(APPS&&APPS.hiddenApps)||[];
+)HTML") + QString::fromUtf8(R"HTML(    const hidden=(APPS&&APPS.hiddenApps)||[];
     text='把所有被隐藏的内置应用重新显示到应用页'+
       (hidden.length?'（'+hidden.map(x=>x.name||x.id).join('、')+'）':'')+'？';
 )HTML") + QString::fromUtf8(R"HTML(    label='恢复默认';
@@ -3177,7 +3281,7 @@ function dspSession(agent,row,archived){
   el.append(t);
   if(row.stage){
     const st=document.createElement('span');st.className='st';
-    st.style.color=COLOR[row.stage]||'var(--muted)';
+)HTML") + QString::fromUtf8(R"HTML(    st.style.color=COLOR[row.stage]||'var(--muted)';
     st.textContent=LABEL[row.stage]||'';
     el.append(st);
   }
@@ -3491,7 +3595,7 @@ function renderDispatch(){
     if(live.length)active.push({key,label,items:live,fullProject:g.path});
     if(dead.length)archived.push({key,label,items:dead,fullProject:g.path});
   });
-  // 未分类任务同样按归档拆：活跃单任务留在上面，已归档单任务进已归档区。
+)HTML") + QString::fromUtf8(R"HTML(  // 未分类任务同样按归档拆：活跃单任务留在上面，已归档单任务进已归档区。
   const uncLive=unclassified.filter(r=>!r.archived);
   const uncDead=unclassified.filter(r=>!!r.archived);
   const deletable=dspDeletableRows(agent);
@@ -3799,7 +3903,7 @@ function mpRenderPanel(prefix){
       range.max=String(lv.length);
       range.value=ctx.sel.level?String(lv.indexOf(ctx.sel.level)+1):'0';
       $(prefix+'MpTVal').textContent=ctx.sel.level
-        ?(MP_LVL_LABELS[ctx.sel.level]||ctx.sel.level):'跟随会话';
+)HTML") + QString::fromUtf8(R"HTML(        ?(MP_LVL_LABELS[ctx.sel.level]||ctx.sel.level):'跟随会话';
     }
     // DSH 走「会话级切换」：一个模型选中后多给一颗提交键，点了立刻改会话本身；
 )HTML") + QString::fromUtf8(R"HTML(    // 派发时的那颗「一次性 override」照旧保留（两条语义不混在一个点击上）。
@@ -4071,8 +4175,77 @@ function setSel(el,opts,value,enabled){
 }
 // 短名：独立面板一行要挤三个按钮，长标签会被截成「本地 Q」。
 const BACKENDS=[{id:'hotkey',name:'转发'},
-  {id:'sensevoice',name:'Sense'},{id:'qwen3',name:'Qwen'},
-  {id:'api',name:'云端'}];
+  {id:'sensevoice',name:'SenseVoice'},{id:'qwen3',name:'Qwen3'},
+  {id:'api',name:'云端 ASR'}];
+const LLM_PRESETS=['mimo-v2.6-flash','mimo-v2.6-pro','gpt-4o-mini','deepseek-chat'];
+function syncTalkBtn(rec){
+  const b=$('vTalkBtn'); if(!b) return;
+  const cls='vmic'+(rec?' rec':'');
+  if(b.className!==cls) b.className=cls;
+}
+function closeVoicePops(){
+  const a=$('vAsrPop'), l=$('vLlmPop');
+  if(a)a.hidden=true;
+  if(l)l.hidden=true;
+  const am=$('vAsrMore'), lc=$('vLlmChip');
+  if(am){am.classList.remove('on');am.setAttribute('aria-expanded','false');}
+  if(lc){lc.classList.remove('on');lc.setAttribute('aria-expanded','false');}
+}
+function renderAsrPop(){
+  const pop=$('vAsrPop'); if(!pop) return;
+  const V=LEFT.voice||{}, cur=V.backend||'hotkey';
+  const badge={hotkey:'转发',sensevoice:'本地',qwen3:'本地',api:'云端'};
+  const names={hotkey:'转发快捷键',sensevoice:'本地 SenseVoice',qwen3:'本地 Qwen3-ASR',api:'云端 ASR'};
+  let html='<div class="vsec">语音识别模型</div>';
+  BACKENDS.forEach(o=>{
+    const sel=o.id===cur;
+    html+='<button type="button" class="vitem'+(sel?' sel':'')+'" data-k="'+o.id+'">'
+      +'<span class="vname">'+names[o.id]+'</span><span class="vbadge">'+badge[o.id]+'</span>'
+      +'<span class="vcheck">'+(sel?'✓':'')+'</span></button>';
+  });
+  html+='<div class="vsep"></div><button type="button" class="vitem vcfg" data-act="settings">模型设置…</button>';
+  pop.innerHTML=html;
+}
+function renderLlmPop(){
+  const pop=$('vLlmPop'); if(!pop) return;
+  const W=LEFT.vpage||{}, on=!!W.chatMode, lm=W.llmModel||'mimo-v2.6-flash';
+  let html='<div class="vsec">语言模型与对话</div>';
+  html+='<button type="button" class="vitem'+(!on?' sel':'')+'" data-m="">'
+    +'<span class="vname">关闭对话（只转写粘贴）</span><span class="vcheck">'+(!on?'✓':'')+'</span></button>';
+  html+='<div class="vsep"></div>';
+  const models=LLM_PRESETS.slice();
+  if(lm && !models.includes(lm)) models.unshift(lm);
+  models.forEach(m=>{
+    const sel=on && m===lm;
+    html+='<button type="button" class="vitem'+(sel?' sel':'')+'" data-m="'+m+'">'
+      +'<span class="vname">'+m+'</span><span class="vcheck">'+(sel?'✓':'')+'</span></button>';
+  });
+  html+='<div class="vsep"></div><button type="button" class="vitem vcfg" data-act="settings">对话模型设置…</button>';
+  pop.innerHTML=html;
+}
+function syncVoiceSend(){
+  const s=$('vSend'); if(!s) return;
+  const v=$('vTyped');
+  s.disabled=!((v && v.value || '').trim());
+}
+function syncVoiceChip(){
+  syncVoiceSend();
+  const W=LEFT.vpage||{}, V=LEFT.voice||{};
+  const on=!!W.chatMode, lm=W.llmModel||'mimo-v2.6-flash';
+  const lc=$('vLlmChip');
+  if(lc){
+    const t=on?lm:'关闭对话', txt=lc.querySelector('.ltxt');
+    if(txt && txt.textContent!==t)txt.textContent=t;
+    const wantOff=!on;
+    if(lc.classList.contains('off')!==wantOff)lc.classList.toggle('off',wantOff);
+  }
+)HTML") + QString::fromUtf8(R"HTML(  const bl={hotkey:'转发快捷键',sensevoice:'SenseVoice',qwen3:'Qwen3',api:'云端 ASR'}[V.backend||'hotkey']||'语音识别';
+  const tb=$('vTalkBtn'), am=$('vAsrMore');
+)HTML") + QString::fromUtf8(R"HTML(  if(tb){const tip='语音（当前：'+bl+'）：点击说话，再点结束';if(tb.title!==tip)tb.title=tip;}
+  if(am){const tip='语音模型（当前：'+bl+'，点击更换）';if(am.title!==tip)am.title=tip;}
+  if($('vAsrPop') && !$('vAsrPop').hidden)renderAsrPop();
+  if($('vLlmPop') && !$('vLlmPop').hidden)renderLlmPop();
+}
 // 遥控器实体：键位坐标照 RemotePanel 的排布，灯态走 mode/lit/linked 三层。
 const RPOS={0:[35,10,'○'],122:[35,40,'◎'],116:[35,70,'●'],38:[35,100,'↑'],
   37:[12,130,'←'],13:[35,130,'OK'],39:[58,130,'→'],40:[35,160,'↓'],
@@ -4089,19 +4262,31 @@ function buildRemote(){
     b.textContent=g;
     dev.append(b);});
 }
+const WAVE_MIC='<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="11" rx="3" fill="currentColor" stroke="none"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>';
 function waveBars(el){
-  if(el.children.length) return;
-  for(let i=0;i<40;i++){const b=document.createElement('i');el.append(b);}
+  if(el.dataset.wInit) return;
+  el.dataset.wInit='1'; el.replaceChildren();
+  const ico=document.createElement('span'); ico.className='w-ico'; ico.innerHTML=WAVE_MIC;
+  const txt=document.createElement('span'); txt.className='w-txt';
+  const bars=document.createElement('span'); bars.className='w-bars';
+  for(let i=0;i<32;i++) bars.append(document.createElement('i'));
+  el.append(ico,txt,bars);
 }
 function paintWave(el,level,rec,on){
   waveBars(el);
-  el.className='wave'+(rec?' rec':(on?' on':''));
+  const cls='wave'+(rec?' rec':(on?' on':''));
+  if(el.className!==cls) el.className=cls;
+  const label=rec?'录音中 · 再点结束':(on?'点击说话':'未开启监听');
+  const txtEl=el.querySelector('.w-txt');
+  if(txtEl.textContent!==label) txtEl.textContent=label;
   const t=Date.now()/90;
-  [...el.children].forEach((b,i)=>{
+  const bs=el.querySelectorAll('.w-bars i');
+  const maxH=Math.round((el.clientHeight||46)*0.62);
+  for(let i=0;i<bs.length;i++){
     const idle=4+Math.round(10*Math.abs(Math.sin(i*0.55)));
     const h=rec?Math.max(3,Math.round(3+level*30*
       (0.35+0.65*Math.abs(Math.sin(i*0.5+t))))):idle;
-    b.style.height=h+'px';});
+    bs[i].style.height=Math.min(h,maxH)+'px';}
 }
 let litVk=0, litUntil=0;
 function renderLeft(){
@@ -4110,7 +4295,9 @@ function renderLeft(){
   $('lvoice').hidden=!L.form;
   // 语音卡
   setSel($('vBackend'),BACKENDS,V.backend||'hotkey');
-  setSel($('vBackend2'),BACKENDS,V.backend||'hotkey');
+  syncTalkBtn(!!HEADER.recording);
+  syncVoiceChip();
+  syncAgentMics();
   const st=$('vState');
   st.className='vstate'+(V.kind&&V.kind!=='dim'?' '+V.kind:'');
   st.replaceChildren();
@@ -4118,17 +4305,14 @@ function renderLeft(){
   if(V.transcript){const tr=document.createElement('span');tr.className='tr';
     tr.textContent=V.transcript.length>40?V.transcript.slice(0,40)+'…':V.transcript;
     tr.title=V.transcript;st.append(tr);}
-  $('vTest').disabled=!V.testEnabled;
-  $('vTest2').disabled=!V.testEnabled;
   $('vFoot').textContent=V.foot||'';
-  $('vFoot').hidden=!V.footVisible;
+)HTML") + QString::fromUtf8(R"HTML(  $('vFoot').hidden=!V.footVisible;
   setSel($('pkAgent'),P.agents||[],P.agent||'');
   setSel($('pkMode'),P.modes||[],P.mode||'',P.modeEnabled);
   setSel($('pkAgent2'),(W.picker||{}).agents||[],(W.picker||{}).agent||'');
   setSel($('pkMode2'),(W.picker||{}).modes||[],(W.picker||{}).mode||'',
          (W.picker||{}).modeEnabled);
   paintWave($('vWave'),0,false,!!HEADER.listening);
-  paintWave($('vWave2'),0,false,!!HEADER.listening);
   // 遥控器卡
   $('rBadge').textContent=R.badge||'待机';
   $('rState').textContent=R.state||'';
@@ -4159,12 +4343,8 @@ function renderLeft(){
       r.append(g,a);leg.append(r);});
   }
   // 语音形态
-)HTML") + QString::fromUtf8(R"HTML(  $('vDot2').className='dot'+(HEADER.listening?' on':'');
-  $('readLast').disabled=!W.readLastEnabled;
-  $('vLine').hidden=!W.stateLineVisible;
+)HTML") + QString::fromUtf8(R"HTML(  ['vDot1','vDot2'].forEach(id=>{const d=$(id);if(d)d.className='dot'+(HEADER.listening?' on':'');});
   const hist=W.history||[];
-  $('vHist').hidden=!hist.length;
-  $('vEmpty').hidden=!!hist.length;
   const hs=JSON.stringify(hist);
   if($('vHist').dataset.sig!==hs){
     $('vHist').dataset.sig=hs;
@@ -4178,15 +4358,17 @@ function renderLeft(){
       $('vHist').append(d);});
     $('vHist').scrollTop=keep;
   }
-  $('chatBtn').className='btn'+(W.chatMode?' toggled':'');
+  ['chatBtnCard'].forEach(id=>{const b=$(id);if(b)b.className='btn'+(W.chatMode?' toggled':'');});
 }
 // 20Hz 轻量通道：只动波形和按键灯，不重排页面。
 window.__setLive=function(l){
+  if(l.draft!==undefined)window.__draftTarget=l.draft||'';
+  if(l.draft!==undefined||l.recording!==undefined){syncAgentMics(l.recording);}
   if(l.level!==undefined||l.recording!==undefined){
     const rec=l.recording!==undefined?l.recording:HEADER.recording;
     const lv=l.level||0;
     paintWave($('vWave'),lv,rec,!!HEADER.listening);
-    paintWave($('vWave2'),lv,rec,!!HEADER.listening);
+    syncTalkBtn(rec);
   }
   if(l.lit){litVk=l.lit;litUntil=Date.now()+350;renderLeft();}
 };
@@ -4214,29 +4396,57 @@ $('topbar').addEventListener('dblclick',e=>{
   if(e.target.closest('button,select')) return;
   postObj({cmd:'winMaxToggle'});});
 $('vBackend').onchange=e=>postObj({cmd:'vBackend',key:e.target.value});
-$('vBackend2').onchange=e=>postObj({cmd:'vBackend',key:e.target.value});
-$('vTest').onclick=()=>postObj({cmd:'vTest'});
-$('vTest2').onclick=()=>postObj({cmd:'vTest'});
+$('vAsrMore').onclick=()=>{
+  const pop=$('vAsrPop'), open=pop.hidden;
+  closeVoicePops();
+  if(open){renderAsrPop();pop.hidden=false;$('vAsrMore').classList.add('on');$('vAsrMore').setAttribute('aria-expanded','true');}
+};
+$('vLlmChip').onclick=()=>{
+  const pop=$('vLlmPop'), open=pop.hidden;
+  closeVoicePops();
+  if(open){renderLlmPop();pop.hidden=false;$('vLlmChip').classList.add('on');$('vLlmChip').setAttribute('aria-expanded','true');}
+};
+$('vAsrPop').onclick=e=>{
+  const b=e.target.closest('[data-k],[data-act]'); if(!b)return;
+  closeVoicePops();
+  if(b.dataset.act==='settings')postObj({cmd:'vSettings'});
+  else postObj({cmd:'vBackend',key:b.dataset.k});
+};
+$('vLlmPop').onclick=e=>{
+  const b=e.target.closest('[data-m],[data-act]'); if(!b)return;
+  closeVoicePops();
+  if(b.dataset.act==='settings'){postObj({cmd:'vSettings'});return;}
+  postObj({cmd:'setLlmModel',model:b.dataset.m||''});
+};
+document.addEventListener('pointerdown',e=>{
+  if(!e.target.closest('.vsplit') && !e.target.closest('.lwrap'))closeVoicePops();
+},true);
+document.addEventListener('keydown',e=>{if(e.key==='Escape')closeVoicePops();});
+window.addEventListener('blur',e=>{if(e.target===window)closeVoicePops();});
 $('vSettings').onclick=()=>postObj({cmd:'vSettings'});
 $('vSettings2').onclick=()=>postObj({cmd:'vSettings'});
 $('vMain').onclick=()=>postObj({cmd:'vMain'});
 $('vWave').onclick=()=>postObj({cmd:'vWave'});
-$('vWave2').onclick=()=>postObj({cmd:'vWave'});
+$('vTalkBtn').onclick=()=>postObj({cmd:'vWave'});
+['dchat','chat'].forEach(p=>{
+  const b=$(p+'Mic');
+  if(b)b.onclick=()=>postObj({cmd:'agentMic',target:p});
+});
 $('pkAgent').onchange=e=>postObj({cmd:'pkAgent',id:e.target.value});
 $('pkMode').onchange=e=>postObj({cmd:'pkMode',id:e.target.value});
 $('pkAgent2').onchange=e=>postObj({cmd:'pkAgent',id:e.target.value});
 $('pkMode2').onchange=e=>postObj({cmd:'pkMode',id:e.target.value});
-$('toVoice').onclick=()=>postObj({cmd:'leftForm',voice:true});
 $('toRemote').onclick=()=>postObj({cmd:'leftForm',voice:false});
 $('btSet').onclick=()=>postObj({cmd:'bt'});
-$('readLast').onclick=()=>postObj({cmd:'readLast'});
+$('vToMain').onclick=()=>postObj({cmd:'leftForm',voice:true});
 $('vSend').onclick=()=>{const t=$('vTyped').value;
-  if(t.trim()){postObj({cmd:'vTyped',text:t});$('vTyped').value='';}};
+  if(t.trim()){postObj({cmd:'vTyped',text:t});$('vTyped').value='';syncVoiceSend();}};
+$('vTyped').addEventListener('input',()=>syncVoiceSend());
 $('vTyped').addEventListener('keydown',e=>{
   if(e.key==='Enter'){const t=e.target.value;
-    if(t.trim()){postObj({cmd:'vTyped',text:t});e.target.value='';}}});
-$('chatBtn').onclick=()=>postObj({cmd:'chatToggle',on:!((LEFT.vpage||{}).chatMode)});
-$('ttsBtn').onclick=()=>postObj({cmd:'tts'});
+    if(t.trim()){postObj({cmd:'vTyped',text:t});e.target.value='';syncVoiceSend();}}});
+syncVoiceSend();
+['chatBtnCard'].forEach(id=>{const b=$(id);if(b)b.onclick=()=>postObj({cmd:'chatToggle',on:!((LEFT.vpage||{}).chatMode)});});
 $('evClear').onclick=()=>post('clearLog');
 $('multi').onclick=()=>{multiMode=!multiMode;multiSel.clear();render();};
 $('selAllVis').onclick=()=>{
@@ -4428,10 +4638,10 @@ function attText(p){
  const list=attList(p);
  if(!list.length)return '';
  const head='【附件】'+list.length+' 个文件已保存在本机。请先用 Read 工具逐个读取'
-  +'文件内容再回答；读不到或读取失败就直接说明，不要凭文件名或路径猜测内容。';
+)HTML") + QString::fromUtf8(R"HTML(  +'文件内容再回答；读不到或读取失败就直接说明，不要凭文件名或路径猜测内容。';
  return head+'\n'+list.map(a=>'请查看文件：'+a.path).join('\n');
 }
-// 📎 / 粘贴 回调：native 弹完对话框或写完盘回推。
+)HTML") + QString::fromUtf8(R"HTML(// 📎 / 粘贴 回调：native 弹完对话框或写完盘回推。
 window.__setFiles=function(o){
   if(!o||!o.plane||!ATTS[o.plane])return;
   if(o.error){cNotice(o.plane,'没存下来：'+o.error,'bad');return;}
@@ -4449,10 +4659,10 @@ function fpTime(iso){
  const d=new Date(t),n=new Date();
  const hm=String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
  if(d.toDateString()===n.toDateString())return hm;
- n.setDate(n.getDate()-1);
+)HTML") + QString::fromUtf8(R"HTML( n.setDate(n.getDate()-1);
  if(d.toDateString()===n.toDateString())return '昨天 '+hm;
  return (d.getMonth()+1)+'-'+String(d.getDate()).padStart(2,'0')+' '+hm;
-}
+)HTML") + QString::fromUtf8(R"HTML(}
 function fpMeta(plane){
   if(plane==='dchat'&&DSCHAT)
     return {session:DSCHAT.row.id,project:DSCHAT.row.project||'',
@@ -4787,7 +4997,7 @@ function requestCard(req){
           b.textContent='已提交…';
           postObj({cmd:'answer',id:chatOpenedId,requestId:req.id,outcome:outcome});};
         return b;};
-      row.append(mk('允许','allowed-once',true),mk('拒绝','rejected',false));
+)HTML") + QString::fromUtf8(R"HTML(      row.append(mk('允许','allowed-once',true),mk('拒绝','rejected',false));
       d.append(row);
       // 回执行：提交失败时把原因写在卡上（原来只在页顶飘 notice，长记录里
 )HTML") + QString::fromUtf8(R"HTML(      // 滚出去就看不见，用户 2026-11-16 反馈「点了没反应」）。
@@ -5108,7 +5318,7 @@ function adopt(s){
       chatOpenedId=c.id;selected=c.id;
       chatMsgs=[];chatIds=new Set();chatLoading=false;
       mpReset('chat');cValue('chat','');attClear('chat');
-      CHAT=c;render();mergeChatPage(c,'init');
+)HTML") + QString::fromUtf8(R"HTML(      CHAT=c;render();mergeChatPage(c,'init');
     }else{
       CHAT=c;render();mergeChatPage(c,'append');
     }

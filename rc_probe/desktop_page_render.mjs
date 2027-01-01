@@ -564,7 +564,7 @@ async function runSelectShots(browser, tmp) {
       const oldH = lv.hidden, oldR = lr.hidden;
       const picker = measure(['pkAgent', 'pkMode']);
       lv.hidden = false; lr.hidden = true;
-      const vrow = measure(['vBackend2', 'chatBtn', 'ttsBtn', 'vSettings2']);
+      const vrow = measure(['vTalkBtn', 'vAsrMore', 'vLlmChip']);
       lv.hidden = oldH; lr.hidden = oldR;
       return { workHead, vrow, picker };
     }, measureVisible.toString());
@@ -573,7 +573,7 @@ async function runSelectShots(browser, tmp) {
     for (const [name, arr, what] of [
       ['待办头部', geo.workHead, '排序/Worker 下拉与阶段分段、多选按钮'],
       ['按键映射头部', geo.keyHead, '场景下拉与按钮'],
-      ['语音主界面底行', geo.vrow, '识别下拉与按钮'],
+      ['语音主界面工具行', geo.vrow, '语音按钮与模型选择控件'],
     ]) {
       const hs = arr.map((x) => x.h);
       ok(arr.every((x) => x.h > 0) && Math.max(...hs) - Math.min(...hs) < 0.6,

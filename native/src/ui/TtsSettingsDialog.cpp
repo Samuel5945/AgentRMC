@@ -19,13 +19,19 @@
 #include <QUrl>
 #include <QVBoxLayout>
 
-TtsSettingsDialog::TtsSettingsDialog(ProfileStore *store, QWidget *parent)
+TtsSettingsDialog::TtsSettingsDialog(ProfileStore *store, QWidget *parent, bool embedded)
     : QDialog(parent), store_(store) {
     // 复用语音设置对话框的整套深色样式。
-    setObjectName("voiceDialog");
-    setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint);
-    setAttribute(Qt::WA_TranslucentBackground, false);
-    setFixedWidth(460);
+    const bool emb = embedded;
+    setObjectName(emb ? QStringLiteral("voiceTabPage")
+                      : QStringLiteral("voiceDialog"));
+    if (emb) {
+        setWindowFlags(Qt::Widget);
+    } else {
+        setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint);
+        setAttribute(Qt::WA_TranslucentBackground, false);
+        setFixedWidth(460);
+    }
 
     const QJsonObject voice = store_->voiceConfig();
     const QJsonObject tts = voice.value("tts").toObject();
@@ -34,21 +40,24 @@ TtsSettingsDialog::TtsSettingsDialog(ProfileStore *store, QWidget *parent)
         QCoreApplication::applicationDirPath());
 
     auto *root = new QVBoxLayout(this);
-    root->setContentsMargins(18, 16, 18, 16);
-    root->setSpacing(10);
+    root->setContentsMargins(emb ? 0 : 18, emb ? 0 : 16,
+                             emb ? 0 : 18, emb ? 0 : 16);
+    root->setSpacing(emb ? 8 : 10);
 
-    auto *head = new QHBoxLayout;
-    auto *title = new QLabel(QString::fromUtf8("语音反馈（TTS）"));
-    title->setObjectName("captureTitle");
-    auto *close = new QPushButton(QString::fromUtf8("✕"));
-    close->setObjectName("ghostText");
-    close->setCursor(Qt::PointingHandCursor);
-    close->setFixedWidth(24);
-    connect(close, &QPushButton::clicked, this, &QDialog::reject);
-    head->addWidget(title);
-    head->addStretch(1);
-    head->addWidget(close);
-    root->addLayout(head);
+    if (!emb) {
+        auto *head = new QHBoxLayout;
+        auto *title = new QLabel(QString::fromUtf8("语音反馈（TTS）"));
+        title->setObjectName("captureTitle");
+        auto *close = new QPushButton(QString::fromUtf8("✕"));
+        close->setObjectName("ghostText");
+        close->setCursor(Qt::PointingHandCursor);
+        close->setFixedWidth(24);
+        connect(close, &QPushButton::clicked, this, &QDialog::reject);
+        head->addWidget(title);
+        head->addStretch(1);
+        head->addWidget(close);
+        root->addLayout(head);
+    }
 
     enabled_ = new QCheckBox(QString::fromUtf8("启用桌宠语音反馈"));
     enabled_->setChecked(tts.value("enabled").toBool(true));
@@ -238,25 +247,32 @@ TtsSettingsDialog::TtsSettingsDialog(ProfileStore *store, QWidget *parent)
 
     note_ = new QLabel(QString::fromUtf8(
         "桌宠可见时会念出反馈：切识别方式、复制、打开应用。"
-        "语音面板可「朗读最近」；语音反馈开关就在上面。"));
+        "点「试听」可先听当前页音色，播报开关就在上面。"));
     note_->setObjectName("dialogNote");
     note_->setWordWrap(true);
     root->addWidget(note_);
+    note_->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    note_->setMinimumHeight(note_->fontMetrics().lineSpacing() * 3 + 6);
+    if (emb) {
+        root->addStretch(1);
+    }
 
-    auto *foot = new QHBoxLayout;
-    auto *cancel = new QPushButton(QString::fromUtf8("取消"));
-    cancel->setObjectName("ghostSmall");
-    cancel->setCursor(Qt::PointingHandCursor);
-    connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
-    auto *save = new QPushButton(QString::fromUtf8("保存"));
-    save->setObjectName("primary");
-    save->setCursor(Qt::PointingHandCursor);
-    save->setFixedWidth(86);
-    connect(save, &QPushButton::clicked, this, &TtsSettingsDialog::save);
-    foot->addStretch(1);
-    foot->addWidget(cancel);
-    foot->addWidget(save);
-    root->addLayout(foot);
+    if (!emb) {
+        auto *foot = new QHBoxLayout;
+        auto *cancel = new QPushButton(QString::fromUtf8("取消"));
+        cancel->setObjectName("ghostSmall");
+        cancel->setCursor(Qt::PointingHandCursor);
+        connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
+        auto *save = new QPushButton(QString::fromUtf8("保存"));
+        save->setObjectName("primary");
+        save->setCursor(Qt::PointingHandCursor);
+        save->setFixedWidth(86);
+        connect(save, &QPushButton::clicked, this, &TtsSettingsDialog::save);
+        foot->addStretch(1);
+        foot->addWidget(cancel);
+        foot->addWidget(save);
+        root->addLayout(foot);
+    }
 
     // 试听用独立的客户端，字段没保存也能先验一遍。
     tts_ = new TtsClient(this);
@@ -306,7 +322,7 @@ void TtsSettingsDialog::preview() {
     tts_->speak(QString::fromUtf8("你好，我是你的语音桌宠"));
 }
 
-void TtsSettingsDialog::save() {
+bool TtsSettingsDialog::commitSave() {
     // tts 对象整体读改写：updateVoice 是浅合并，直接塞新对象会把没改的字段冲掉。
     QJsonObject patch = store_->voiceConfig().value("tts").toObject();
     patch["enabled"] = enabled_->isChecked();
@@ -337,9 +353,15 @@ void TtsSettingsDialog::save() {
                                           input_->currentData().toString()}})) {
         note_->setText(QString::fromUtf8("保存失败：无法写入 config.json"));
         note_->setStyleSheet(QStringLiteral("color:%1;").arg(ThemeManager::instance().css(QStringLiteral("danger"))));
-        return;
+        return false;
     }
     tts_->stop();
-    emit saved();
-    accept();
+    return true;
+}
+
+void TtsSettingsDialog::save() {
+    if (commitSave()) {
+        emit saved();
+        accept();
+    }
 }

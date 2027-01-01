@@ -9,8 +9,8 @@ class QPainter;
 void paintWaveBars(QPainter &painter, const QRectF &area, double level,
                    bool active, const QColor &color);
 
-// 语音键：监听关 = 灰底提示先开监听；监听开 = 主题渐变底，点击说话/再点结束；
-// 录音中波形随麦克风电平跳动。自绘不吃 QSS 背景，颜色全走主题令牌。
+// 语音键：左侧麦克风图标 + 状态短文案（未开启监听 / 点击说话 / 录音中 · 再点结束），
+// 右侧声波条随电平跳动；录音绿 / 待命主题色 / 未监听灰，全走主题令牌。
 class WaveformButton final : public QPushButton {
     Q_OBJECT
 

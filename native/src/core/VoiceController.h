@@ -65,6 +65,12 @@ public slots:
     void setListening(bool listening);
     // 桌宠对话模式：转写不再粘贴/启动应用，改发给 chatRequested 喂 LLM。
     void setChatMode(bool on);
+    // 开关切换时的诚实提示：LLM 密钥/模型未配好时明确说不会语音回复。
+    QString chatModeSwitchText(bool on);
+    // 草稿捕获（Agent 会话输入框的麦克风按钮用）：下一次转写结果只发 transcribed
+    // 信号，不执行系统命令/开应用/对话路由/粘贴；进入 deliver 即自动消费。
+    void setDraftCapture(bool on) { draftCapture_ = on; }
+    bool draftCapturePending() const { return draftCapture_; }
 
 signals:
     void stateChanged(const QString &state, const QString &detail);
@@ -129,6 +135,7 @@ private:
     bool transcribing_ = false;
     bool listening_ = false;
     bool chatMode_ = false;
+    bool draftCapture_ = false;
     bool toggleCombo_ = false;
     bool holdCombo_ = false;
     bool micAlwaysOn_ = false;  // true = 监听期间常开（非蓝牙，保 preroll）

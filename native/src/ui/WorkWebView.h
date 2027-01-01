@@ -45,6 +45,8 @@ public:
     // 📎 选文件的结果：{plane:"dchat|chat", files:[{name,path,size}]}，页面
     // 据此生成附件条（本机路径直接引用，不复制）。
     void pushFiles(const QJsonObject &payload);
+    // 草稿捕获转写完成：{target:"dchat|chat", text}，页面追加进对应输入框草稿。
+    void pushVoiceDraft(const QString &target, const QString &text);
     // 桌面聊天页「产物与文件」面板的响应：/m/files 同款 JSON 载荷
     // （{ok,files,artifacts} 或 {error,op}），页面挂 window.__setFilePanel。
     void pushFilePanel(const QString &rawJson);

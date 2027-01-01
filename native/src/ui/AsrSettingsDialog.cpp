@@ -13,32 +13,41 @@
 #include <QUrl>
 #include <QVBoxLayout>
 
-AsrSettingsDialog::AsrSettingsDialog(ProfileStore *store, QWidget *parent)
+AsrSettingsDialog::AsrSettingsDialog(ProfileStore *store, QWidget *parent, bool embedded)
     : QDialog(parent), store_(store) {
-    setObjectName("voiceDialog");  // 复用语音设置对话框的深色样式
-    setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint);
-    setAttribute(Qt::WA_TranslucentBackground, false);
-    setFixedWidth(460);
+    const bool emb = embedded;
+    setObjectName(emb ? QStringLiteral("voiceTabPage")
+                      : QStringLiteral("voiceDialog"));
+    if (emb) {
+        setWindowFlags(Qt::Widget);
+    } else {
+        setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint);
+        setAttribute(Qt::WA_TranslucentBackground, false);
+        setFixedWidth(460);
+    }
 
     const QJsonObject asrApi =
         store_->voiceConfig().value("asr_api").toObject();
 
     auto *root = new QVBoxLayout(this);
-    root->setContentsMargins(18, 16, 18, 16);
-    root->setSpacing(10);
+    root->setContentsMargins(emb ? 0 : 18, emb ? 0 : 16,
+                             emb ? 0 : 18, emb ? 0 : 16);
+    root->setSpacing(emb ? 8 : 10);
 
-    auto *head = new QHBoxLayout;
-    auto *title = new QLabel(QString::fromUtf8("云端 ASR"));
-    title->setObjectName("captureTitle");
-    auto *close = new QPushButton(QString::fromUtf8("✕"));
-    close->setObjectName("ghostText");
-    close->setCursor(Qt::PointingHandCursor);
-    close->setFixedWidth(24);
-    connect(close, &QPushButton::clicked, this, &QDialog::reject);
-    head->addWidget(title);
-    head->addStretch(1);
-    head->addWidget(close);
-    root->addLayout(head);
+    if (!emb) {
+        auto *head = new QHBoxLayout;
+        auto *title = new QLabel(QString::fromUtf8("云端 ASR"));
+        title->setObjectName("captureTitle");
+        auto *close = new QPushButton(QString::fromUtf8("✕"));
+        close->setObjectName("ghostText");
+        close->setCursor(Qt::PointingHandCursor);
+        close->setFixedWidth(24);
+        connect(close, &QPushButton::clicked, this, &QDialog::reject);
+        head->addWidget(title);
+        head->addStretch(1);
+        head->addWidget(close);
+        root->addLayout(head);
+    }
 
     const auto addRow = [root](const QString &labelText, QWidget *field) {
         auto *row = new QHBoxLayout;
@@ -100,6 +109,9 @@ AsrSettingsDialog::AsrSettingsDialog(ProfileStore *store, QWidget *parent)
     model_->addItem(QStringLiteral("whisper-1"));
     model_->addItem(QStringLiteral("gpt-4o-transcribe"));
     model_->setCurrentText(asrApi.value("model").toString());
+    if (model_->currentText().isEmpty()) {
+        model_->setCurrentText(QStringLiteral("mimo-v2.5-asr"));
+    }
     model_->setToolTip(QString::fromUtf8(
         "对应平台的 ASR 模型名，必填\n"
         "MiMo 式：mimo-v2.5-asr\n"
@@ -109,28 +121,36 @@ AsrSettingsDialog::AsrSettingsDialog(ProfileStore *store, QWidget *parent)
 
     note_ = new QLabel(QString::fromUtf8(
         "选到「云端 ASR」后：按住语音键说话，松手上传转写并粘贴，"
-        "「试一句」同样可用。音频会上传到上面填的服务，本机不留存。"));
+        "音频会上传到上面填的服务，本机不留存。"));
     note_->setObjectName("dialogNote");
     note_->setWordWrap(true);
     root->addWidget(note_);
+    note_->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    note_->setMinimumHeight(note_->fontMetrics().lineSpacing() * 3 + 6);
+    if (emb) {
+        note_->hide();
+        root->addStretch(1);
+    }
 
-    auto *foot = new QHBoxLayout;
-    auto *cancel = new QPushButton(QString::fromUtf8("取消"));
-    cancel->setObjectName("ghostSmall");
-    cancel->setCursor(Qt::PointingHandCursor);
-    connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
-    auto *save = new QPushButton(QString::fromUtf8("保存"));
-    save->setObjectName("primary");
-    save->setCursor(Qt::PointingHandCursor);
-    save->setFixedWidth(86);
-    connect(save, &QPushButton::clicked, this, &AsrSettingsDialog::save);
-    foot->addStretch(1);
-    foot->addWidget(cancel);
-    foot->addWidget(save);
-    root->addLayout(foot);
+    if (!emb) {
+        auto *foot = new QHBoxLayout;
+        auto *cancel = new QPushButton(QString::fromUtf8("取消"));
+        cancel->setObjectName("ghostSmall");
+        cancel->setCursor(Qt::PointingHandCursor);
+        connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
+        auto *save = new QPushButton(QString::fromUtf8("保存"));
+        save->setObjectName("primary");
+        save->setCursor(Qt::PointingHandCursor);
+        save->setFixedWidth(86);
+        connect(save, &QPushButton::clicked, this, &AsrSettingsDialog::save);
+        foot->addStretch(1);
+        foot->addWidget(cancel);
+        foot->addWidget(save);
+        root->addLayout(foot);
+    }
 }
 
-void AsrSettingsDialog::save() {
+bool AsrSettingsDialog::commitSave() {
     QJsonObject patch = store_->voiceConfig().value("asr_api").toObject();
     patch["style"] = style_->currentData().toString();
     patch["base_url"] = baseUrl_->text().trimmed();
@@ -139,8 +159,22 @@ void AsrSettingsDialog::save() {
     if (!store_->updateVoice(QJsonObject{{"asr_api", patch}})) {
         note_->setText(QString::fromUtf8("保存失败：无法写入 config.json"));
         note_->setStyleSheet(QStringLiteral("color:%1;").arg(ThemeManager::instance().css(QStringLiteral("danger"))));
-        return;
+        return false;
     }
-    emit saved();
-    accept();
+    return true;
+}
+
+void AsrSettingsDialog::save() {
+    if (commitSave()) {
+        emit saved();
+        accept();
+    }
+}
+
+QString AsrSettingsDialog::modelValue() const {
+    return model_->currentText().trimmed();
+}
+
+QString AsrSettingsDialog::apiKeyValue() const {
+    return apiKey_->text().trimmed();
 }

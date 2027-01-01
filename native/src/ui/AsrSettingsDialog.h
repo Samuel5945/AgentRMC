@@ -13,7 +13,12 @@ class AsrSettingsDialog final : public QDialog {
     Q_OBJECT
 
 public:
-    explicit AsrSettingsDialog(ProfileStore *store, QWidget *parent = nullptr);
+    explicit AsrSettingsDialog(ProfileStore *store, QWidget *parent = nullptr,
+                  bool embedded = false);
+    // 只写入本页配置，不发信号也不关窗：供外层 Tab 统一保存调用。
+    bool commitSave();
+    QString modelValue() const;
+    QString apiKeyValue() const;
 
 signals:
     void saved();

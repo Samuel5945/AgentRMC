@@ -464,6 +464,7 @@ void VoiceController::finishSession() {
     const bool tooShort = !test_ && audioMs < options_.minRecordMs;
     if (pcm.isEmpty() || tooShort) {
         test_ = false;
+        draftCapture_ = false;
         setState(State::Idle, QStringLiteral("采样太短，按住久一点再说"));
         return;
     }
@@ -596,6 +597,19 @@ void VoiceController::runCloudTranscription(const QByteArray &pcm) {
     asr_->transcribe(wav);
 }
 
+QString VoiceController::chatModeSwitchText(bool on) {
+    if (!on) {
+        return QString::fromUtf8("已退出对话模式");
+    }
+    updateOptions();
+    if (!options_.llmApiModel.trimmed().isEmpty() &&
+        !options_.llmApiKey.trimmed().isEmpty()) {
+        return QString::fromUtf8("对话模式开：说话会得到模型的语音回复，不再粘贴");
+    }
+    return QString::fromUtf8(
+        "对话模式已开，但对话模型还没配密钥：到「模型设置 → 对话 LLM」填好 Key 后才会回复");
+}
+
 void VoiceController::setChatMode(bool on) {
     chatMode_ = on;
     if (!on && state_ == State::Idle) {
@@ -608,6 +622,23 @@ void VoiceController::deliver(const QString &text, int costMs,
                               const QString &error) {
     transcribing_ = false;
     updateOptions();
+    const bool wantDraft = draftCapture_;
+    draftCapture_ = false;
+    if (wantDraft) {
+        if (error.isEmpty() && !text.isEmpty()) {
+            lastText_ = text;
+            emit transcribed(text, costMs);
+            setState(State::Idle, QStringLiteral("已填入输入框"));
+        } else {
+            if (!error.isEmpty()) {
+                emit eventReady(QStringLiteral("error"), QStringLiteral("转写失败：") + error);
+            } else {
+                emit eventReady(QStringLiteral("voice"), QStringLiteral("没听清，换安静点的地方再试一次"));
+            }
+            setState(State::Idle, QStringLiteral("就绪"));
+        }
+        return;
+    }
     if (!error.isEmpty()) {
         emit eventReady(QStringLiteral("error"),
                         QStringLiteral("转写失败：") + error);
@@ -847,6 +878,8 @@ void VoiceController::setListening(bool listening) {
     if (!listening) {
         if (state_ == State::Recording) {
             test_ = false;
+            draftCapture_ = false;
+            draftCapture_ = false;
             setState(State::Idle, QStringLiteral("已停止监听"));
         }
         micAlwaysOn_ = false;

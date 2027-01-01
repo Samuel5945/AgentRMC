@@ -3,6 +3,7 @@
 #include "core/ThemeManager.h"
 
 #include <QDateTime>
+#include <QFontMetrics>
 #include <QPainter>
 #include <QtMath>
 
@@ -78,7 +79,6 @@ void WaveformButton::paintEvent(QPaintEvent *event) {
     painter.setRenderHint(QPainter::Antialiasing);
     const QRectF box = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
 
-    // 整条按钮就是波形，无文字；状态全靠颜色：录音绿 / 待命蓝 / 未监听灰。
     QColor bars;
     QColor bg;
     QColor edge;
@@ -98,8 +98,64 @@ void WaveformButton::paintEvent(QPaintEvent *event) {
     painter.setPen(QPen(edge, 1));
     painter.setBrush(bg);
     painter.drawRoundedRect(box, 10, 10);
+
+    const QString fullText = recording_
+                                ? QString::fromUtf8("录音中 · 再点结束")
+                                : (listening_ ? QString::fromUtf8("点击说话")
+                                              : QString::fromUtf8("未开启监听"));
+    const QString shortText = recording_
+                                 ? QString::fromUtf8("录音中")
+                                 : (listening_ ? QString::fromUtf8("说话")
+                                               : QString::fromUtf8("未监听"));
+    QFont f = font();
+    f.setPixelSize(qBound(10, int(box.height() * 0.21), 14));
+    f.setWeight(QFont::DemiBold);
+    const QFontMetrics fm(f);
+
+    const qreal padL = qMax<qreal>(14.0, box.height() * 0.26);
+    const qreal iconH = qBound(15.0, box.height() * 0.38, 24.0);
+    const qreal iconW = iconH * 0.72;
+    const qreal textX = box.left() + padL + iconW + 9.0;
+    const qreal barsRight = box.right() - padL;
+    QString label = box.width() >= 250.0 ? fullText : shortText;
+    qreal textW = fm.horizontalAdvance(label);
+    qreal barsLeft = textX + textW + 14.0;
+    if (barsRight - barsLeft < 48.0 && label != shortText) {
+        label = shortText;
+        textW = fm.horizontalAdvance(label);
+        barsLeft = textX + textW + 10.0;
+    }
+
+    // 麦克风图标：胶囊麦头 + 下半圆托弧（180°→360° 在 Qt Y 向下坐标系走底半圆）+ 立杆底座。
+    const qreal cx = box.left() + padL + iconW / 2.0;
+    const qreal iconTop = box.center().y() - iconH * 0.45;
+    const qreal headW = iconH * 0.44;
+    const qreal headH = iconH * 0.56;
     painter.setPen(Qt::NoPen);
-    paintWaveBars(painter,
-                  box.adjusted(12, box.height() * 0.22, -12, -box.height() * 0.22),
-                  level_, recording_, bars);
+    painter.setBrush(bars);
+    painter.drawRoundedRect(QRectF(cx - headW / 2.0, iconTop, headW, headH),
+                            headW / 2.0, headW / 2.0);
+    painter.setBrush(Qt::NoBrush);
+    painter.setPen(QPen(bars, qMax<qreal>(1.4, iconH * 0.085), Qt::SolidLine,
+                        Qt::RoundCap, Qt::RoundJoin));
+    painter.drawArc(QRectF(cx - iconH * 0.33, iconTop + iconH * 0.14,
+                           iconH * 0.66, iconH * 0.56),
+                    180 * 16, 180 * 16);
+    painter.drawLine(QPointF(cx, iconTop + iconH * 0.70),
+                     QPointF(cx, iconTop + iconH * 0.88));
+    painter.drawLine(QPointF(cx - iconH * 0.22, iconTop + iconH * 0.88),
+                     QPointF(cx + iconH * 0.22, iconTop + iconH * 0.88));
+
+    painter.setFont(f);
+    painter.setPen(token(QStringLiteral("text"), QColor(0xe6, 0xec, 0xf5)));
+    painter.drawText(QRectF(textX, box.top(), textW + 4.0, box.height()),
+                     Qt::AlignLeft | Qt::AlignVCenter, label);
+
+    if (barsRight - barsLeft >= 48.0) {
+        painter.setPen(Qt::NoPen);
+        paintWaveBars(painter,
+                      QRectF(barsLeft, box.top() + box.height() * 0.22,
+                             barsRight - barsLeft, box.height() * 0.56),
+                      level_, recording_, bars);
+    }
 }

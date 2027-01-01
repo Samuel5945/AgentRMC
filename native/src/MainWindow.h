@@ -481,7 +481,6 @@ private:
     QComboBox *voiceBackend_ = nullptr;
     QLabel *voiceState_ = nullptr;
     QLabel *voiceFoot_ = nullptr;
-    QPushButton *voiceTest_ = nullptr;
     // 宿主署名 → 它最近一次报上来的插件版本，也就是此刻真在跑的那一版。
     // 注册表只能说盘上装成哪版：宿主不重启，盘上是新版、内存里还是旧代码。
     QHash<QString, QString> pluginLoaded_;
@@ -494,6 +493,7 @@ private:
     QHash<QString, bool> pluginAwaitingReport_;
     QHash<QString, QString> pluginSeenInstalled_;
     QString lastTranscript_;
+    QString voiceDraftTarget_;
     RemotePanel *remotePanel_ = nullptr;
     Toast *toast_ = nullptr;
     QLabel *remoteBadge_ = nullptr;

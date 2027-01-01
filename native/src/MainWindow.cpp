@@ -935,7 +935,8 @@ MainWindow::MainWindow(bool withTray, const QString &pin, bool autoListen,
             // 波形 20Hz 走轻量通道：整页 refresh 会重建 DOM，扛不住这个频率。
             workWeb_->pushLive(QJsonObject{
                 {QStringLiteral("level"), level},
-                {QStringLiteral("recording"), voiceRecording_}});
+                {QStringLiteral("recording"), voiceRecording_},
+                {QStringLiteral("draft"), voiceDraftTarget_}});
         }
     });
     voiceLevelTimer_->start(50);
@@ -1948,7 +1949,7 @@ QWidget *MainWindow::buildVoiceCard() {
                 if (key == QStringLiteral("api") && !voice_->modelReady()) {
                     toast_->showText(
                         QString::fromUtf8(
-                            "云端 ASR 还没配好：语音设置 → 云端 ASR 填模型和 Key"),
+                            "云端 ASR 还没配好：模型设置 → 识别 ASR 下方填模型和 Key"),
                         3600);
                 }
                 appendEvent(QStringLiteral("status"), QString(),
@@ -1970,13 +1971,6 @@ QWidget *MainWindow::buildVoiceCard() {
 
     auto *tools = new QHBoxLayout;
     tools->setSpacing(6);
-    voiceTest_ = new QPushButton(QString::fromUtf8("试一句"));
-    voiceTest_->setToolTip(QString::fromUtf8(
-        "录 3 秒并转写一次，用来确认本地模型是否正常"));
-    voiceTest_->setObjectName("ghostSmall");
-    voiceTest_->setCursor(Qt::PointingHandCursor);
-    connect(voiceTest_, &QPushButton::clicked, voice_,
-            &VoiceController::startTest);
     auto *settings = new QPushButton(QString::fromUtf8("模型设置"));
     settings->setObjectName("ghostSmall");
     settings->setCursor(Qt::PointingHandCursor);
@@ -1989,7 +1983,6 @@ QWidget *MainWindow::buildVoiceCard() {
         "切到无遥控器的简洁语音界面：波形键一键说话"));
     connect(voicePanel, &QPushButton::clicked, this,
             &MainWindow::showVoicePanel);
-    tools->addWidget(voiceTest_);
     tools->addWidget(settings);
     tools->addWidget(voicePanel);
     tools->addStretch(1);
@@ -7092,7 +7085,7 @@ void MainWindow::handleWebAction(const QJsonObject &action) {
         refreshRemoteCard();
         if (key == QStringLiteral("api") && !voice_->modelReady()) {
             toast_->showText(QString::fromUtf8(
-                "云端 ASR 还没配好：语音设置 → 云端 ASR 填模型和 Key"), 3600);
+                "云端 ASR 还没配好：模型设置 → 识别 ASR 下方填模型和 Key"), 3600);
         }
         appendEvent(QStringLiteral("status"), QString(), QString(),
                     QStringLiteral("语音后端切换为 ") + key, 0);
@@ -7102,7 +7095,26 @@ void MainWindow::handleWebAction(const QJsonObject &action) {
         openVoiceSettings();
     } else if (cmd == QStringLiteral("vMain")) {
         showVoicePanel();
+    } else if (cmd == QStringLiteral("agentMic")) {
+        QString target = action.value(QStringLiteral("target")).toString().trimmed();
+        if (target != QStringLiteral("dchat") && target != QStringLiteral("chat")) {
+            target = QStringLiteral("dchat");
+        }
+        if (!voice_->recording() &&
+            voice_->options().backend == VoiceBackend::Hotkey) {
+            voiceDraftTarget_.clear();
+            voice_->setDraftCapture(false);
+            toast_->showText(QString::fromUtf8(
+                "当前是热键转发模式，不能转写进输入框：先在「模型设置」切到本地或云端识别"),
+                3600);
+        } else {
+            voiceDraftTarget_ = target;
+            voice_->setDraftCapture(true);
+            voice_->mediaToggle();
+        }
     } else if (cmd == QStringLiteral("vWave")) {
+        voiceDraftTarget_.clear();
+        voice_->setDraftCapture(false);
         if (engine_ == nullptr || !engine_->isRunning()) {
             toast_->showText(QString::fromUtf8(
                 "还没开始监听：点右上角「未监听」胶囊开启"));
@@ -7164,13 +7176,31 @@ void MainWindow::handleWebAction(const QJsonObject &action) {
         QApplication::clipboard()->setText(
             action.value(QStringLiteral("text")).toString());
         toast_->showText(QString::fromUtf8("已复制"), 1500);
+    } else if (cmd == QStringLiteral("setLlmModel")) {
+        const QString model =
+            action.value(QStringLiteral("model")).toString().trimmed();
+        if (model.isEmpty()) {
+            store_->setUiBool(QStringLiteral("pet_chat"), false);
+            voice_->setChatMode(false);
+            toast_->showText(voice_->chatModeSwitchText(false), 3000);
+        } else {
+            QJsonObject llmApi = store_->voiceConfig().value("llm_api").toObject();
+            llmApi["model"] = model;
+            store_->updateVoice(QJsonObject{{"llm_api", llmApi}});
+            store_->setUiBool(QStringLiteral("pet_chat"), true);
+            voice_->reload();
+            voice_->setChatMode(true);
+            toast_->showText(voice_->chatModeSwitchText(true), 3600);
+        }
+        refreshVoiceUi();
+        if (workWeb_ != nullptr) {
+            workWeb_->refresh();
+        }
     } else if (cmd == QStringLiteral("chatToggle")) {
         const bool on = action.value(QStringLiteral("on")).toBool();
         store_->setUiBool(QStringLiteral("pet_chat"), on);
         voice_->setChatMode(on);
-        toast_->showText(on ? QString::fromUtf8(
-                                  "对话模式开：说话会得到模型的语音回复，不再粘贴")
-                            : QString::fromUtf8("已退出对话模式"), 3000);
+        toast_->showText(voice_->chatModeSwitchText(on), on ? 3600 : 3000);
     } else if (cmd == QStringLiteral("tts")) {
         auto *dialog = new TtsSettingsDialog(store_.get(), this);
         connect(dialog, &TtsSettingsDialog::saved, this, [this] {
@@ -7688,8 +7718,8 @@ QVector<GuideSection> guideSections() {
           {QString::fromUtf8("窗口"),
            QString::fromUtf8("语音面板、完整界面、隐藏桌宠")},
           {QString::fromUtf8("其它"),
-           QString::fromUtf8("识别方式、对话、主题、交给哪个 Agent、朗读最近，"
-                             "都在语音面板 / 完整界面里操作")}}},
+           QString::fromUtf8("识别方式、对话、模型设置、交给哪个 Agent，"
+                             "都在语音面板里调")}}},
         {QString::fromUtf8("打开应用"),
          {{QString::fromUtf8("怎么说"),
            QString::fromUtf8("按住语音键说「打开剪映」「打开 Qoder」「打开浏览器」，"
@@ -8373,10 +8403,6 @@ void MainWindow::refreshVoiceUi() {
             }
         }
     }
-    if (voiceTest_ != nullptr) {
-        // 只随识别方式变；录音中不再闪烁变灰（那会让人以为按钮被按了）。
-        voiceTest_->setEnabled(options.backend != VoiceBackend::Hotkey);
-    }
     if (workWeb_ != nullptr) {
         workWeb_->refresh();
     }
@@ -8598,16 +8624,20 @@ void MainWindow::openVoiceSettings() {
         appendEvent(QStringLiteral("status"), QString(),
                     QString(), QString::fromUtf8("语音设置已保存"), 0);
         if (toast_ != nullptr) {
-            const bool local =
-                voice_->options().backend != VoiceBackend::Hotkey;
-            toast_->showText(
-                local ? QString::fromUtf8(
-                            "已切到本地识别：语音键按住说话，松手转写并粘贴")
-                      : QString::fromUtf8("已切回转发：语音键转发当前应用自己的语音快捷键"),
-                3200);
+            const VoiceBackend b = voice_->options().backend;
+            QString msg = QString::fromUtf8("语音设置已保存并生效");
+            if (b == VoiceBackend::Hotkey) {
+                msg = QString::fromUtf8(
+                    "已切回转发：语音键转发当前应用自己的语音快捷键");
+            } else if (b == VoiceBackend::CloudAsr) {
+                msg = QString::fromUtf8("已切到云端 ASR：说话在线转写后按设置粘贴或对话");
+            } else {
+                msg = QString::fromUtf8("已切到本地识别：语音键说话，松手转写");
+            }
+            toast_->showText(msg, 3200);
         }
     });
-    // 子对话框保存的 TTS/云端 ASR/桌宠对话配置立即生效，不等外层「保存」。
+    // 兼容信号保留（现各页统一由 saved 一次生效）。
     connect(dialog, &VoiceSettingsDialog::optionsApplied, this, [this] {
         voice_->reload();
         refreshVoiceUi();
@@ -8628,6 +8658,12 @@ void MainWindow::onVoiceState(const QString &state, const QString &detail) {
     }
     refreshVoiceKey();
     if (state == QStringLiteral("idle")) {
+        if (!voice_->draftCapturePending() && !voiceDraftTarget_.isEmpty()) {
+            voiceDraftTarget_.clear();
+            if (workWeb_ != nullptr) {
+                workWeb_->refresh();
+            }
+        }
         const bool warn = detail.contains(QString::fromUtf8("太短")) ||
                           detail.contains(QString::fromUtf8("未"));
         const QString shown =
@@ -8645,13 +8681,20 @@ void MainWindow::onVoiceState(const QString &state, const QString &detail) {
                        ThemeManager::instance().css(QStringLiteral("accent.text")),
                        false);
     }
-    if (voiceTest_ != nullptr) {
-        voiceTest_->setEnabled(voice_->options().backend != VoiceBackend::Hotkey);
-    }
 }
 
 void MainWindow::onVoiceTranscribed(const QString &text, int costMs) {
     lastTranscript_ = text;
+    if (!voiceDraftTarget_.isEmpty()) {
+        const QString target = voiceDraftTarget_;
+        voiceDraftTarget_.clear();
+        if (workWeb_ != nullptr) {
+            workWeb_->pushVoiceDraft(target, text);
+        }
+        if (toast_ != nullptr) {
+            toast_->showText(QString::fromUtf8("已放进输入框，确认后再发送"), 2400);
+        }
+    }
     appendEvent(QStringLiteral("voice"), QString(), QString(),
                 QStringLiteral("✓ %1s · %2")
                     .arg(costMs / 1000.0, 0, 'f', 1)

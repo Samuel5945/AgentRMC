@@ -15,32 +15,41 @@
 #include <QUrl>
 #include <QVBoxLayout>
 
-LlmSettingsDialog::LlmSettingsDialog(ProfileStore *store, QWidget *parent)
+LlmSettingsDialog::LlmSettingsDialog(ProfileStore *store, QWidget *parent, bool embedded)
     : QDialog(parent), store_(store) {
-    setObjectName("voiceDialog");  // 复用语音设置对话框的深色样式
-    setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint);
-    setAttribute(Qt::WA_TranslucentBackground, false);
-    setFixedWidth(460);
+    const bool emb = embedded;
+    setObjectName(emb ? QStringLiteral("voiceTabPage")
+                      : QStringLiteral("voiceDialog"));
+    if (emb) {
+        setWindowFlags(Qt::Widget);
+    } else {
+        setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint);
+        setAttribute(Qt::WA_TranslucentBackground, false);
+        setFixedWidth(460);
+    }
 
     const QJsonObject llmApi =
         store_->voiceConfig().value("llm_api").toObject();
 
     auto *root = new QVBoxLayout(this);
-    root->setContentsMargins(18, 16, 18, 16);
-    root->setSpacing(10);
+    root->setContentsMargins(emb ? 0 : 18, emb ? 0 : 16,
+                             emb ? 0 : 18, emb ? 0 : 16);
+    root->setSpacing(emb ? 8 : 10);
 
-    auto *head = new QHBoxLayout;
-    auto *title = new QLabel(QString::fromUtf8("桌宠对话（LLM）"));
-    title->setObjectName("captureTitle");
-    auto *close = new QPushButton(QString::fromUtf8("✕"));
-    close->setObjectName("ghostText");
-    close->setCursor(Qt::PointingHandCursor);
-    close->setFixedWidth(24);
-    connect(close, &QPushButton::clicked, this, &QDialog::reject);
-    head->addWidget(title);
-    head->addStretch(1);
-    head->addWidget(close);
-    root->addLayout(head);
+    if (!emb) {
+        auto *head = new QHBoxLayout;
+        auto *title = new QLabel(QString::fromUtf8("桌宠对话（LLM）"));
+        title->setObjectName("captureTitle");
+        auto *close = new QPushButton(QString::fromUtf8("✕"));
+        close->setObjectName("ghostText");
+        close->setCursor(Qt::PointingHandCursor);
+        close->setFixedWidth(24);
+        connect(close, &QPushButton::clicked, this, &QDialog::reject);
+        head->addWidget(title);
+        head->addStretch(1);
+        head->addWidget(close);
+        root->addLayout(head);
+    }
 
     const auto addRow = [root](const QString &labelText, QWidget *field) {
         auto *row = new QHBoxLayout;
@@ -108,7 +117,7 @@ LlmSettingsDialog::LlmSettingsDialog(ProfileStore *store, QWidget *parent)
     }
     chatVoice_->setToolTip(QString::fromUtf8(
         "对话模式朗读回复用的音色\n"
-        "留空 = 跟随「语音反馈 → 设置」里的音色\n"
+        "留空 = 跟随「语音播报」页里的音色\n"
         "换 TTS 平台/模型后记得换成它支持的音色名"));
     addRow(QString::fromUtf8("回复音色"), chatVoice_);
 
@@ -128,21 +137,28 @@ LlmSettingsDialog::LlmSettingsDialog(ProfileStore *store, QWidget *parent)
     note_->setObjectName("dialogNote");
     note_->setWordWrap(true);
     root->addWidget(note_);
+    note_->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    note_->setMinimumHeight(note_->fontMetrics().lineSpacing() * 3 + 6);
+    if (emb) {
+        root->addStretch(1);
+    }
 
-    auto *foot = new QHBoxLayout;
-    auto *cancel = new QPushButton(QString::fromUtf8("取消"));
-    cancel->setObjectName("ghostSmall");
-    cancel->setCursor(Qt::PointingHandCursor);
-    connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
-    auto *save = new QPushButton(QString::fromUtf8("保存"));
-    save->setObjectName("primary");
-    save->setCursor(Qt::PointingHandCursor);
-    save->setFixedWidth(86);
-    connect(save, &QPushButton::clicked, this, &LlmSettingsDialog::save);
-    foot->addStretch(1);
-    foot->addWidget(cancel);
-    foot->addWidget(save);
-    root->addLayout(foot);
+    if (!emb) {
+        auto *foot = new QHBoxLayout;
+        auto *cancel = new QPushButton(QString::fromUtf8("取消"));
+        cancel->setObjectName("ghostSmall");
+        cancel->setCursor(Qt::PointingHandCursor);
+        connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
+        auto *save = new QPushButton(QString::fromUtf8("保存"));
+        save->setObjectName("primary");
+        save->setCursor(Qt::PointingHandCursor);
+        save->setFixedWidth(86);
+        connect(save, &QPushButton::clicked, this, &LlmSettingsDialog::save);
+        foot->addStretch(1);
+        foot->addWidget(cancel);
+        foot->addWidget(save);
+        root->addLayout(foot);
+    }
 
     llm_ = new LlmClient(this);
     connect(llm_, &LlmClient::replied, this, [this](const QString &text, qint64) {
@@ -196,7 +212,7 @@ void LlmSettingsDialog::test() {
     llm_->chat(messages);
 }
 
-void LlmSettingsDialog::save() {
+bool LlmSettingsDialog::commitSave() {
     // llm_api 对象整体读改写：updateVoice 是浅合并。
     QJsonObject patch = store_->voiceConfig().value("llm_api").toObject();
     patch["base_url"] = baseUrl_->text().trimmed();
@@ -211,7 +227,7 @@ void LlmSettingsDialog::save() {
     if (!store_->updateVoice(QJsonObject{{"llm_api", patch}})) {
         note_->setText(QString::fromUtf8("保存失败：无法写入 config.json"));
         note_->setStyleSheet(QStringLiteral("color:%1;").arg(ThemeManager::instance().css(QStringLiteral("danger"))));
-        return;
+        return false;
     }
     // 回复音色存在 voice.tts 里（TTS 合成配置一处管），空 = 删掉跟随全局。
     QJsonObject tts = store_->voiceConfig().value("tts").toObject();
@@ -224,8 +240,18 @@ void LlmSettingsDialog::save() {
     if (!store_->updateVoice(QJsonObject{{"tts", tts}})) {
         note_->setText(QString::fromUtf8("保存失败：无法写入 config.json"));
         note_->setStyleSheet(QStringLiteral("color:%1;").arg(ThemeManager::instance().css(QStringLiteral("danger"))));
-        return;
+        return false;
     }
-    emit saved();
-    accept();
+    return true;
+}
+
+void LlmSettingsDialog::save() {
+    if (commitSave()) {
+        emit saved();
+        accept();
+    }
+}
+
+QString LlmSettingsDialog::modelValue() const {
+    return model_->currentText().trimmed();
 }

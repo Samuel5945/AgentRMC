@@ -20,7 +20,6 @@ class DispatchPicker;
 class ProfileStore;
 class Toast;
 class VoiceController;
-class WaveformButton;
 
 // 语音主界面：无遥控器的简洁窗口。大麦克风按钮一键开始/结束，
 // 转写结果大字展示 + 最近历史（点击复制），底部引擎切换与模型设置。
@@ -60,7 +59,7 @@ public:
     void showChatReply(const QString &text);
     // 派活模式被消费（一次性新任务交付后）时由主窗调用，下拉回到默认项。
     void refreshDispatchMode();
-    // 整窗外壳：转写/历史/按钮态序列化；朗读最近走与页眉按钮同一条路。
+    // 整窗外壳：转写/历史/按钮态序列化。
     QJsonObject webState() const;
     void webReadLast();
     void webSelectAgent(const QString &exe);
@@ -75,8 +74,13 @@ private:
     // 不再单独留一个「当前转写」框重复显示同一句话。
     void copyText(const QString &text);
     void refreshHint();
-    void refreshHistoryEmpty();
     void refreshStatusDot();
+    void refreshTalkBtn();
+    void openModelSettings();
+    void selectVoiceBackend(const QString &key);
+    void selectLlmOption(const QString &model);
+    void showAsrMenu();
+    void showLlmMenu();
     void refreshThemePaint();
     void submitTyped();
 
@@ -85,17 +89,14 @@ private:
     Toast *toast_ = nullptr;
 
     QLabel *statusDot_ = nullptr;
-    WaveformButton *mic_ = nullptr;
-    QPushButton *testBtn_ = nullptr;
+    QPushButton *talkBtn_ = nullptr;
+    QPushButton *sendBtn_ = nullptr;
     QLabel *stateLabel_ = nullptr;
-    QLabel *hintLabel_ = nullptr;
-    QLabel *historyEmpty_ = nullptr;
     QListWidget *history_ = nullptr;
-    QComboBox *backend_ = nullptr;
+    QPushButton *asrMenuBtn_ = nullptr;
+    QPushButton *llmChip_ = nullptr;
     DispatchPicker *picker_ = nullptr;
     QLineEdit *typed_ = nullptr;
-    QPushButton *readLast_ = nullptr;
-    QTimer *levelTimer_ = nullptr;
     QString lastText_;
 
     bool listening_ = false;

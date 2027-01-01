@@ -799,6 +799,53 @@ QDialog#voiceDialog QLineEdit:disabled {
     border-color: @w10@;
 }
 
+QDialog#voiceDialog QLabel#captureTitle {
+    color: @text@;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+QDialog#voiceDialog QLabel#sectionLabel {
+    color: @muted@;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+QDialog#voiceDialog QTabWidget::pane {
+    border: none;
+    margin-top: 8px;
+}
+
+QDialog#voiceDialog QTabBar::tab {
+    padding: 6px 13px;
+    font-size: 11px;
+}
+
+QDialog#voiceDialog QWidget#voiceTabPage,
+QDialog#voiceTabPage {
+    background: transparent;
+}
+
+QDialog#voiceDialog QComboBox {
+    color: @text.soft@;
+    background: @w7@;
+    border: 1px solid @w18@;
+    border-radius: 9px;
+    padding-left: 10px;
+    padding-right: 4px;
+    padding-top: 5px;
+    padding-bottom: 5px;
+    min-height: 20px;
+    font-size: 11px;
+}
+
+QDialog#voiceDialog QComboBox:hover,
+QDialog#voiceDialog QComboBox:focus,
+QDialog#voiceDialog QComboBox:on {
+    background: @w10@;
+    border-color: @accent@;
+}
+
 QListWidget#appSourceList {
     background: @w6@;
     border: 1px solid @w14@;
@@ -1124,23 +1171,108 @@ QWidget#voiceHeader {
     border-bottom: 1px solid @w18@;
 }
 
-/* 底部控制区：嵌入态页面本身已是卡片，dock 透明不套娃；
-   独立态铺同款卡片表面（classic 平涂，美术主题透出插画），灰字/控件不直接坐在亮插画上。 */
-QWidget#voiceDock {
+
+/* 语音窗底部统一 28px 行高：下拉、输入框、「对话 / 模型设置」按钮外高严格一致。 */
+QWidget#voiceWindow QComboBox,
+QWidget#voiceWindow QLineEdit,
+QWidget#voiceWindow QPushButton#ghostSmall {
+    min-height: 28px;
+    max-height: 28px;
+    padding-top: 0;
+    padding-bottom: 0;
+}
+QWidget#voiceWindow QComboBox { padding-left: 10px; }
+QWidget#voiceWindow QPushButton#ghostSmall { padding-left: 10px; padding-right: 10px; }
+
+/* 语音输入卡：对齐 Agent 会话 .cbox（w6 底、w14 细边、14px 圆角） */
+QWidget#voiceComposer {
+    background: @w6@;
+    border: 1px solid @w14@;
+    border-radius: 14px;
+}
+
+QWidget#voiceComposer QLineEdit#voiceTyped {
+    background: transparent;
+    border: none;
+    color: @text@;
+    font-size: 12px;
+    padding: 4px 2px 0;
+    min-height: 30px;
+    max-height: 30px;
+}
+
+QWidget#voiceComposer QLineEdit#voiceTyped:focus {
     background: transparent;
     border: none;
 }
 
-QWidget#voiceWindow QWidget#voiceDock {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                                stop:0 @card.bg@, stop:1 @card.bg2@);
-    border: 1px solid @w18@;
-    border-radius: 12px;
+/* 语音分裂组：左麦克风圆钮（录音中危险色高亮），右紧贴小箭头钮 */
+QWidget#voiceComposer QPushButton#voiceTalkBtn {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 15px;
+    padding: 0;
+    min-width: 30px;
+    max-width: 30px;
+    min-height: 30px;
+    max-height: 30px;
 }
+
+QWidget#voiceComposer QPushButton#voiceTalkBtn:hover {
+    background: @w10@;
+}
+
+QWidget#voiceComposer QPushButton#voiceTalkBtn:checked {
+    background: @w10@;
+    border-color: @danger@;
+}
+
+QWidget#voiceComposer QPushButton#voiceSubBtn {
+    background: transparent;
+    border: none;
+    border-radius: 7px;
+    padding: 0;
+    min-width: 20px;
+    max-width: 20px;
+    min-height: 30px;
+    max-height: 30px;
+}
+
+QWidget#voiceComposer QPushButton#voiceSubBtn:hover {
+    background: @w10@;
+}
+
+QWidget#voiceComposer QPushButton#voiceLlmChip {
+    background: transparent;
+    border: none;
+    padding: 0;
+}
+
+/* 圆形纸飞机发送键 */
+QWidget#voiceComposer QPushButton#voiceSend {
+    background: @accent@;
+    border: none;
+    border-radius: 14px;
+    padding: 0;
+    min-width: 28px;
+    max-width: 28px;
+    min-height: 28px;
+    max-height: 28px;
+}
+
+QWidget#voiceComposer QPushButton#voiceSend:hover {
+    background: @accent.hover@;
+}
+
+QWidget#voiceComposer QPushButton#voiceSend:disabled {
+    background: @w10@;
+    border: none;
+}
+
 
 QLabel#voiceStateLine {
     color: @text.soft@;
-    font-size: 13px;
+    font-size: 11px;
 }
 
 QLabel#voiceTranscript {

@@ -26,7 +26,9 @@ QString HostTasks::jobKey(const QJsonObject &payload) {
         return QString();
     }
     QString key = kind;
-    for (const char *field : {"action", "name", "path", "cwd"}) {
+    // sessionId / agentPreset 也进 key：同一个目录在不同会话/预设下技能目录
+    // 可能不同（列表按预设作用域取），不能把后到的请求当重复件并掉。
+    for (const char *field : {"action", "name", "path", "cwd", "agentPreset", "sessionId"}) {
         const QString v =
             payload.value(QString::fromLatin1(field)).toString().trimmed();
         if (!v.isEmpty()) {

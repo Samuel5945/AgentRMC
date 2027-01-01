@@ -135,6 +135,9 @@ int main(int argc, char **argv) {
     }
 
     LanWebServer lan;
+    check(LanWebServer::isAllowedAction("setScheme") &&
+              !LanWebServer::isAllowedAction("sysUpgrade"),
+          "setScheme in mobile action whitelist");
     lan.setThemeRoot(themeRoot);
     // 手机应用页图标：按 id 回 PNG；带冒号的自定义 id 要走 percent 解码。
     lan.setAppIconProvider([](const QString &id) {

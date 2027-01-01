@@ -562,6 +562,7 @@ bool LanWebServer::isAllowedAction(const QString &cmd) {
            cmd == QStringLiteral("dispatchSession") ||
            cmd == QStringLiteral("agentHide") ||
            cmd == QStringLiteral("agentRestore") ||
+           cmd == QStringLiteral("setScheme") ||
            cmd == QStringLiteral("hostTask") ||
            cmd == QStringLiteral("control") ||
            cmd == QStringLiteral("switchModel") ||
@@ -2014,19 +2015,20 @@ QString LanWebServer::mobileHtml() const {
  #pairTech{font-size:11px;color:var(--muted2);word-break:break-all;line-height:1.45}
  /* 应用骨架 */
  #app{flex:1;display:flex;flex-direction:column;min-height:0}
- #top{flex:0 0 auto;display:flex;align-items:center;gap:7px;padding:8px 14px 4px;
-   padding-top:calc(8px + env(safe-area-inset-top))}
- .logo{width:24px;height:24px;border-radius:7px;background:var(--accent);
-   color:var(--on-accent);font-weight:700;font-size:13px;display:flex;
-   align-items:center;justify-content:center;flex:0 0 24px}
- .brand{font-size:15px;font-weight:700}
  .dot{width:8px;height:8px;border-radius:4px;background:var(--faint);flex:0 0 8px}
  .dot.on{background:var(--ok)}
  .dot.bad{background:var(--danger)}
  .spacer{margin-left:auto}
+ .tsw{flex:0 0 auto;width:32px;height:32px;margin:0 -4px 0 0;display:flex;
+   align-items:center;justify-content:center;border:0;border-radius:50%;
+   background:transparent;color:var(--muted);padding:0}
+ .tsw:active{background:var(--w10)}
+ .tsw svg{width:20px;height:20px;display:block}
  #offline{flex:0 0 auto;margin:0 14px 6px;padding:8px 12px;border-radius:10px;
    font-size:13px;color:var(--pending);background:var(--w6);border:1px solid var(--w14)}
- #pages{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
+ /* 手机页去掉 AgentRMC 品牌行后：原来挂在 #top 上的安全区上边距接到内容区。 */
+ #pages{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;
+   padding-top:calc(12px + env(safe-area-inset-top))}
  .page{flex:1;min-height:0;display:flex;flex-direction:column}
  .scroll{flex:1;min-height:0;overflow-y:auto;scrollbar-width:none;
    padding:6px 14px 18px;-webkit-overflow-scrolling:touch}
@@ -2034,9 +2036,12 @@ QString LanWebServer::mobileHtml() const {
 /* 待办列表参考 QQ 消息列表：纯白/实色底 + 左侧圆形程序图标头像 + 右侧两行文字，
    不做边框卡片盒；行间只靠留白分隔，按压/选中才浮出圆角底色。
    分两层：.hint 是手势底下露出来的动作提示，.face 是行面。 */
-body.worktab #top,body.worktab #pwork,body.worktab #tabbar{background:var(--surface)}
+ /* 手机随行的原生顶栏取页面顶部颜色（取样点在 y≈10px）：这段留白必须让
+    elementFromPoint 命中不透明底色，别落到下面的半透明筛选条上——它的
+    rgba(255,255,255,.075) 会被取色脚本忽略 alpha 当白色 → 原生顶栏变白。 */
+ body.worktab #pages,body.worktab #pwork,body.worktab #tabbar{background:var(--surface)}
 /* 美术主题 card.bg 是半透明：行面自身留半透明质感，页头/列表区不再叠一层，避免插画被压黑或出现条纹。 */
-body.art.worktab #top,body.art.worktab #pwork,body.art.worktab #tabbar{background:transparent}
+ body.art.worktab #pages,body.art.worktab #pwork,body.art.worktab #tabbar{background:transparent}
 #pwork #list.scroll{padding:4px 6px 14px}
 .card{position:relative;margin-bottom:2px;border-radius:13px;overflow:hidden;
   background:transparent;touch-action:pan-y;-webkit-user-select:none;user-select:none;
@@ -2481,8 +2486,17 @@ body.dling #toast{bottom:calc(150px + env(safe-area-inset-bottom,0px))}
  .mprow .mpico{flex:0 0 auto;color:var(--muted);display:flex;align-items:center}
   .mprow .mpname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;
     white-space:nowrap}
-  .mprow .mpname .mpdesc{font-size:11px;line-height:1.55;color:var(--muted2);
-    margin-top:2px;white-space:normal;word-break:break-word;font-weight:400}
+   .mprow .mpname .mpdesc{font-size:11px;line-height:1.55;color:var(--muted2);
+     margin-top:2px;white-space:normal;word-break:break-word;font-weight:400}
+  /* / 命令与技能菜单：名称 + 描述压成单行（描述超长省略），别让技能那几百字
+     描述把列表撑成一大屏。 */
+  .mprow.oneline{padding:11px 14px}
+  .mprow.oneline .mpname{display:flex;align-items:baseline;gap:8px;min-width:0}
+  .mprow.oneline .mpname b{flex:0 0 auto}
+  .mprow.oneline .mpname .badge{flex:0 0 auto;margin-left:0}
+  .mprow.oneline .mpname .mpdesc{flex:1 1 auto;min-width:0;font-size:12px;
+    line-height:1.5;color:var(--muted2);margin-top:0;font-weight:400;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;word-break:normal}
  .badge{font-size:11px;color:var(--muted);background:var(--w8);
    border-radius:6px;padding:2px 7px}
  .mprow .check{flex:0 0 auto;color:var(--muted)}
@@ -2984,6 +2998,27 @@ body.dling #toast{bottom:calc(150px + env(safe-area-inset-bottom,0px))}
    justify-content:center;color:var(--accent);opacity:0}
  .msel-item .ick svg{width:16px;height:16px;display:block}
 </style>
+<script>
+/* 首帧主题：applyTheme 每次把当前 CSS 变量快照存进 localStorage；退出重进
+   （WebView 重新载入）时，在 /m/state 回来之前先套上这份快照，别先闪一帧浅色底。
+   （2027-01-01 用户：局域网深浅色退出重进先闪一下浅色） */
+(function(){
+ try{
+  var raw=localStorage.getItem('armc_theme_boot');if(!raw)return;
+  var c=JSON.parse(raw),r=document.documentElement.style,o=c.tokens||{};
+  for(var k in o){if(Object.prototype.hasOwnProperty.call(o,k))r.setProperty(k,o[k]);}
+  if(c.panel)r.setProperty('--panel',c.panel);
+  if(c.hi)r.setProperty('--option-hi',c.hi);
+  if(c.colorScheme)r.setProperty('color-scheme',c.colorScheme);
+  if(c.bg)r.backgroundColor=c.bg;
+  if(c.image){
+   var st=document.createElement('style');
+   st.textContent='body{background-image:linear-gradient('+c.veil+','+c.veil+'),url("'+c.image+'");background-size:cover,cover;background-position:center,center}';
+   document.head.appendChild(st);
+  }
+ }catch(e){}
+})();
+</script>
 </head><body>
 <div id="pair" hidden>
  <div class="pbox">
@@ -2998,11 +3033,6 @@ body.dling #toast{bottom:calc(150px + env(safe-area-inset-bottom,0px))}
  </div>
 </div>
 <div id="app" hidden>
- <div id="top">
-  <span class="logo">A</span><span class="brand">AgentRMC</span>
-  <span class="dot" id="netDot"></span>
-  <span class="spacer"></span>
- </div>
  <div id="offline" hidden>连接不上电脑，正在重试…</div>
  <div id="pages">
   <div id="pwork" class="page">
@@ -3017,6 +3047,7 @@ body.dling #toast{bottom:calc(150px + env(safe-area-inset-bottom,0px))}
    <div id="workHint">
     <span id="workHintText">左滑标为已处理 · 右滑回 Agent · 长按多选</span>
     <button id="multiSw" aria-pressed="false">多选</button>
+    <button class="tsw" id="themeBtn" type="button" aria-label="切换深浅色" title="切换深浅色"></button>
    </div>
    <div id="list" class="scroll"></div>
    <div id="batchBar" hidden>
@@ -3213,6 +3244,13 @@ function chatProjectPath(){
 }
 let chatId='',chatMsgs=[],chatIds=new Set(),chatTotal=0,chatHasMore=false,chatLoading=false,chatAtBottom=true,chatMeta={},chatModel='',chatLive=null;
 let chatKind='work',chatExe='',chatSession='',chatProject='',chatAgentName='',chatCanDispatch=true;
+// 输入框草稿（文本 + 已传附件）：按会话存 localStorage，退出会话/退出页面再回来
+// 不丢，成功发出后才清。附件在电脑上已落盘，草稿只记元数据（图片预览走 /m/file）。
+const CHAT_DRAFT_STORE=String.fromCharCode(97,114,109,99,95,99,104,97,116,95,100,114,97,102,116,115,95,118,49);
+let chatDraftKey='',DRAFT_SUSPEND=0,draftPersistTimer=0,CHAT_DRAFTS={};
+try{const raw=localStorage.getItem(CHAT_DRAFT_STORE);if(raw){
+ const parsed=JSON.parse(raw);if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed))CHAT_DRAFTS=parsed;
+}}catch(_){}
 let CATALOG=null,catalogLoading=false,catalogAt=0,catalogError='',dispatchSig='',selectedExe='';
 let AGENT_EDIT=false,agUndoTimer=null,agUndoFn=null;const AGENT_PENDING=new Set();
 const GROUP_STATE=new Map();  // 项目折叠态：跨轮询/切换 Agent/进出聊天保持
@@ -3301,7 +3339,35 @@ function applyTheme(t){
   b.backgroundImage='linear-gradient('+veil+','+veil+'), url("'+url+'")';
   b.backgroundSize='cover, cover';b.backgroundPosition='center, center';
  }else{b.backgroundImage='none';}
+ // 给重进页面的首帧脚本用：把刚算好的 CSS 变量快照缓存下来。
+ try{
+  const c={tokens:{},panel:panel||'',hi:s.getPropertyValue('--option-hi')||'',
+   colorScheme:s.colorScheme||'',bg:t.bg||t.base||'',veil:t.veil||'transparent',
+   image:t.image?t.image.replace('https://agentrmc.theme/','/m/theme/'):''};
+  Object.keys(TOKENS).forEach(k=>{const v=s.getPropertyValue(k);if(v)c.tokens[k]=v;});
+  localStorage.setItem('armc_theme_boot',JSON.stringify(c));
+ }catch(e){}
+ syncThemeBtn();
 }
+const THEME_SUN_SVG='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/></svg>';
+const THEME_MOON_SVG='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a8.5 8.5 0 1 0 10.7 10.7Z"/></svg>';
+function themeIsLight(){return document.documentElement.style.colorScheme==='light';}
+function syncThemeBtn(){
+ const b=$('themeBtn');if(!b)return;
+ const light=themeIsLight();
+ b.innerHTML=light?THEME_MOON_SVG:THEME_SUN_SVG;
+ b.title=light?'当前浅色 · 点按切换深色':'当前深色 · 点按切换浅色';
+ b.setAttribute('aria-label',b.title);
+}
+$('themeBtn').onclick=async()=>{
+ const b=$('themeBtn');if(b.disabled)return;
+ const to=themeIsLight()?'dark':'light';
+ b.disabled=true;
+ const res=await postResult({cmd:'setScheme',scheme:to});
+ b.disabled=false;
+ if(!res.ok){toast('切换失败：'+((res.data&&res.data.error)||('HTTP '+res.status)),2600);return;}
+ load();  // 立刻重取 /m/state：电脑端 color_scheme 换了，新 theme token 随状态回来
+};
 function autoName(){
  const u=navigator.userAgent;
  if(/Android/i.test(u)) return 'Android 手机';
@@ -3339,7 +3405,7 @@ function ensureDeviceId(){
  return id;
 }
 function setNet(ok){
- $('netDot').className='dot'+(ok?' on':' bad');
+ if($('netDot'))$('netDot').className='dot'+(ok?' on':' bad');  // 品牌行已去掉，兼容旧 DOM
  $('offline').hidden=ok||!STATE;
 }
 // 老内核兜底（2026-11-20 实测）：AbortSignal.timeout 是 Chrome 103+ 的 API，
@@ -3393,8 +3459,10 @@ function startPoll(){
   else if(tab===1&&!catalogLoading&&Date.now()-catalogAt>20000)loadSessions();}},2500);
 }
 document.addEventListener('visibilitychange',()=>{
- if(!document.hidden&&STATE){load();if(chatId)fetchTranscript(0,'append');}
+ if(document.hidden){if(chatDraftKey)draftFlush();}
+ else if(STATE){load();if(chatId)fetchTranscript(0,'append');}
 });
+window.addEventListener('pagehide',()=>{if(chatDraftKey)draftFlush();});
 async function doPair(code){
  $('pairErr').textContent='';pairTech('');$('pairBtn').disabled=true;
  const name=($('pairName').value||'').trim()||autoName();
@@ -4135,6 +4203,7 @@ function attRender(p){
  });
  box.hidden=!attHas(p);
  cSync(p);
+ if(p==='')draftTouch();  // 附件增删也进草稿（重进会话还在）
 }
 function attDrop(p,id){
  const list=attList(p),i=list.findIndex(a=>a.id===id);
@@ -4145,6 +4214,66 @@ function attDrop(p,id){
 function attClear(p){
  attList(p).forEach(a=>{if(a.url)URL.revokeObjectURL(a.url);});
  ATTS[p]=[];attRender(p);
+}
+// ---------- 输入框草稿（文本 + 附件）----------
+// 用户 2027-01-02：退出会话再回来，输入框里写了一半的字和已传附件不能没了。
+// 按会话（sess:<exe>|<id> / work:<待办 id>）存 localStorage；发送成功/命令执行
+// 成功才清。附件本身已在电脑落盘，草稿只记元数据，图片重进时用 /m/file 预览。
+function chatDraftKeyOf(kind,id,meta){
+ if(kind==='session')return 'sess:'+String((meta&&meta.exe)||'')+'|'+String(id||'');
+ return 'work:'+String(id||'');
+}
+function draftSnapshot(){
+ const ta=$('chatText');
+ const atts=attList('').map(a=>({
+  id:a.id||'',name:a.name||'',size:a.size||0,path:a.path||'',
+  text:(a.text&&a.text.length<=20000)?a.text:'',image:!!a.image}));
+ return {text:ta?ta.value:'',atts};
+}
+function draftPrune(){
+ const keys=Object.keys(CHAT_DRAFTS);
+ if(keys.length<=40)return;
+ keys.sort((a,b)=>((CHAT_DRAFTS[a]&&CHAT_DRAFTS[a].savedAt)||0)
+  -((CHAT_DRAFTS[b]&&CHAT_DRAFTS[b].savedAt)||0));
+ while(keys.length>40)delete CHAT_DRAFTS[keys.shift()];
+}
+function draftPersistNow(){
+ try{draftPrune();localStorage.setItem(CHAT_DRAFT_STORE,JSON.stringify(CHAT_DRAFTS));}
+ catch(_){/* 隐私模式/配额满：至少内存里这次会话还留着 */}
+}
+function draftWrite(){
+ if(DRAFT_SUSPEND>0||!chatDraftKey)return;
+ const s=draftSnapshot();
+ if(s.text.trim()||s.atts.length){s.savedAt=Date.now();CHAT_DRAFTS[chatDraftKey]=s;}
+ else delete CHAT_DRAFTS[chatDraftKey];
+}
+function draftTouch(){
+ draftWrite();
+ if(draftPersistTimer)return;
+ draftPersistTimer=setTimeout(()=>{draftPersistTimer=0;draftPersistNow();},200);
+}
+function draftFlush(){
+ draftWrite();
+ if(draftPersistTimer){clearTimeout(draftPersistTimer);draftPersistTimer=0;}
+ draftPersistNow();
+}
+function draftRestore(){
+ if(!chatDraftKey)return;
+ const d=CHAT_DRAFTS[chatDraftKey];
+ if(!d)return;
+ DRAFT_SUSPEND++;
+ try{
+  cValue('',String(d.text||''));
+  const list=attList('');list.length=0;
+  (Array.isArray(d.atts)?d.atts:[]).forEach(a=>{
+   if(!a||!a.path)return;
+   const item={id:a.id||a.path,name:a.name||'附件',size:a.size||0,path:a.path,
+    text:a.text||'',image:!!a.image,url:''};
+   if(item.image){try{item.url=fpUrl(item.name);}catch(_){}}
+   list.push(item);
+  });
+  attRender('');
+ }finally{DRAFT_SUSPEND--;}
 }
 // 附件 → 派发正文：每行一个「请查看文件：<PC 绝对路径>」。agent 读的是路径，
 // 所以正文可以完全由附件构成（只发文件不写字也成立）。
@@ -4315,6 +4444,7 @@ async function attUpload(files){
     : await attPost(url,f,prog);
    attList('').push({id:j.path,name:j.name||f.name,size:f.size,path:j.path,
     text:j.text||'',   // 小文本文件服务端已把内容带回来，派发时直接内联
+    image:/^image\//i.test(f.type),
     url:/^image\//i.test(f.type)?URL.createObjectURL(f):''});
    okN++;
   }catch(e){failN++;cNotice('','上传失败 '+f.name+'：'+(e.message||e),'bad');}
@@ -4742,6 +4872,7 @@ function cGrow(p){
 function cValue(p,v){
  const ta=$(p+'chatText');if(!ta)return;
  ta.value=v;cGrow(p);cSync(p);
+ if(p==='')draftTouch();
 }
 function cSync(p){
 )HTML") + QString::fromUtf8(R"HTML( const ta=$(p+'chatText');if(!ta)return;
@@ -5106,9 +5237,15 @@ function slashMatches(name,desc,q){
 }
 function slashItems(){
  const q=slashQuery();
+ // /goal 与 /plan 是最常用的两个，固定排在命令最前（用户 2027-01-02）；
+ // 其余命令保持宿主给的顺序。
+ const rank=n=>{const s=String(n||'');return s==='goal'?0:(s==='plan'?1:2);};
+ const cmds=(slashCmds||[]).filter(c=>slashMatches(c.name,c.description,q));
+ const pri=cmds.filter(c=>rank(c.name)<2).sort((a,b)=>rank(a.name)-rank(b.name));
+ const rest=cmds.filter(c=>rank(c.name)>=2);
  return {
   q:q,
-  cmds:(slashCmds||[]).filter(c=>slashMatches(c.name,c.description,q)),
+  cmds:pri.concat(rest),
   skills:(slashSkills||[]).filter(s=>s&&s.userInvocable!==false&&slashMatches(s.name,s.description,q)),
  };
 }
@@ -5121,13 +5258,16 @@ function slashEnsure(force){
  if(slashOpen)slashRender();
  const p=Promise.all([
   postResult({cmd:'hostTask',exe:'DeepSeek Harness.exe',kind:'commands',sessionId:chatSid()}),
-  postResult({cmd:'hostTask',exe:'DeepSeek Harness.exe',kind:'skills',cwd:chatProjectPath()})
+  // 带 sessionId：让插件走宿主的会话技能目录（会话 cwd + 预设作用域），
+  // 与 DSH 自己的 `/` 菜单同口径——只传 cwd 会漏掉 .agents/skills 里的技能。
+  postResult({cmd:'hostTask',exe:'DeepSeek Harness.exe',kind:'skills',cwd:chatProjectPath(),sessionId:chatSid()})
  ]).then(([cr,sr])=>{
   if(slashFor!==key)return;
   slashBusy=false;slashLoaded=true;
   if(cr.ok&&cr.data&&cr.data.ok!==false)slashCmds=Array.isArray(cr.data.commands)?cr.data.commands:[];
   else slashErr='列不出斜杠命令（技能仍可用）：'+((cr.data&&cr.data.error)||('HTTP '+cr.status));
-  if(sr.ok&&sr.data&&sr.data.ok!==false)slashSkills=Array.isArray(sr.data.skills)?sr.data.skills:[];
+  if(sr.ok&&sr.data&&sr.data.pending)slashErr='技能清单正在列，稍后再打开';
+  else if(sr.ok&&sr.data&&sr.data.ok!==false)slashSkills=Array.isArray(sr.data.skills)?sr.data.skills:[];
   if(slashOpen)slashRender();
  }).catch(e=>{
   slashBusy=false;slashLoaded=true;slashErr='列不出命令：'+errText(e);
@@ -5152,15 +5292,15 @@ function slashRender(){
  const S=slashItems();
  if(slashErr){const n=document.createElement('div');n.className='shnote';n.textContent=slashErr;list.append(n);}
  const addSec=t=>{const s=document.createElement('div');s.className='fpsec';s.textContent=t;list.append(s);};
- const addRow=(name,desc,tag,isSkill)=>{
-  const b=document.createElement('button');b.className='mprow';
-  const nm=document.createElement('span');nm.className='mpname';
-  const bt=document.createElement('b');bt.textContent='/'+name;bt.style.fontWeight='600';nm.append(bt);
-  if(tag){const s=document.createElement('span');s.className='badge';s.style.marginLeft='6px';s.textContent=tag;nm.append(s);}
-  if(desc){const d=document.createElement('div');d.className='mpdesc';d.textContent=desc;nm.append(d);}
-  const f=document.createElement('span');f.className='fwd';f.textContent=isSkill?'＋':'›';
-  b.append(nm,f);b.onclick=()=>slashPick(name);list.append(b);
- };
+  const addRow=(name,desc,tag,isSkill)=>{
+   const b=document.createElement('button');b.className='mprow oneline';
+   const nm=document.createElement('span');nm.className='mpname';
+   const bt=document.createElement('b');bt.textContent='/'+name;bt.style.fontWeight='600';nm.append(bt);
+   if(tag){const s=document.createElement('span');s.className='badge';s.textContent=tag;nm.append(s);}
+   if(desc){const d=document.createElement('span');d.className='mpdesc';d.textContent=desc;d.title=desc;nm.append(d);}
+   const f=document.createElement('span');f.className='fwd';f.textContent=isSkill?'＋':'›';
+   b.append(nm,f);b.onclick=()=>slashPick(name);list.append(b);
+  };
  if(S.cmds.length){addSec('命令');S.cmds.forEach(c=>addRow(c.name,c.description+(c.hint?' · '+c.hint:''),'',false));}
  if(S.skills.length){addSec('技能');S.skills.forEach(s=>addRow(s.name,s.description||s.whenToUse||'',s.modelInvocable===false?'仅手动':'',true));}
  hint.textContent=slashBusy?'…':String(S.cmds.length+S.skills.length)+' 项';
@@ -5441,12 +5581,16 @@ window.addEventListener('popstate',e=>{
  if(v!==VIEW_CHAT&&chatId)closeChat();
 });
 function startChat(kind,id,meta){
+ if(chatDraftKey)draftFlush();  // 切走前先把上一条会话的输入草稿落盘
  chatKind=kind;chatId=id;chatMsgs=[];chatIds=new Set();chatLoading=false;chatMeta={};chatLive=null;
  mpResetState();slashReset();permReset();atReset();
  chatExe=meta&&meta.exe||'';chatSession=meta&&meta.session||'';
  chatProject=meta&&meta.project||'';chatAgentName=meta&&meta.agentName||'';
  chatCanDispatch=meta&&meta.canDispatch!==false;
- cValue('','');cNotice('','');attClear('');fpClose();
+ chatDraftKey=chatDraftKeyOf(kind,id,meta);
+ DRAFT_SUSPEND++;
+ try{cValue('','');cNotice('','');attClear('');fpClose();}finally{DRAFT_SUSPEND--;}
+ draftRestore();  // 回到这条会话：上次没发出去的文本/附件放回来
  pushChatView();
  render();fetchTranscript(0,'init');
 }
@@ -5457,8 +5601,12 @@ function openSession(agent,row){
   agentName:agent.name,canDispatch:row.can_dispatch!==false});
 }
 function closeChat(){
+ if(chatDraftKey)draftFlush();  // 退出会话：输入框文本与附件留作草稿，回来还在
+ chatDraftKey='';
+ DRAFT_SUSPEND++;
+ try{cValue('','');attClear('');cNotice('','');}finally{DRAFT_SUSPEND--;}
  chatId='';chatMsgs=[];chatIds=new Set();chatModel='';chatLive=null;
- attClear('');fpClose();
+ fpClose();
  chatKind='work';chatExe='';chatSession='';chatProject='';chatAgentName='';
  chatCanDispatch=true;
  slashReset();permReset();atReset();
@@ -5592,7 +5740,7 @@ $('chatText').addEventListener('keydown',e=>{
    }
   }
   e.preventDefault();sendChat();}});
-$('chatText').addEventListener('input',()=>{cSync('');slashOnInput();atOnInput();});
+$('chatText').addEventListener('input',()=>{cSync('');draftTouch();slashOnInput();atOnInput();});
 $('chatNew').onclick=()=>{const l=$('chatList');l.scrollTop=l.scrollHeight;
  chatAtBottom=true;$('chatNew').hidden=true;};
 $('chatList').addEventListener('scroll',()=>{
@@ -6495,7 +6643,7 @@ let ntOpen=false,ntView='form',ntBusy=false;
 let ntCwd='',ntPreset='',ntSkills=[],ntModel=null;
 let ntBrowsePath='',ntBrowseData=null,ntBrowseLoading=false,ntDrives=[];
 let ntBrowseStack=[];  // 浏览过的目录层：[{path,data,loading}]，最后一个是当前
-let ntSkillsData=null,ntSkillsLoading=false,ntSkillsErr='';
+let ntSkillsData=null,ntSkillsLoading=false,ntSkillsErr='',ntSkillsSeq=0;
 let ntMcpLocal={};   // 开关后的本地覆盖（catalog 重推前先反映出来）
 function ntCat(){
  const d=(STATE||{}).dispatch||{};
@@ -6536,7 +6684,7 @@ function ntOpenSheet(){
 )HTML") + QString::fromUtf8(R"HTML(  toast('DSH 插件没推来新建任务目录（确认插件是新版、DSH 开着）');return;
  }
  ntOpen=true;ntView='form';ntBusy=false;
-  ntSkills=[];ntModel=null;ntMcpLocal={};ntSkillsData=null;ntSkillsErr='';ntDraft='';
+  ntSkills=[];ntModel=null;ntMcpLocal={};ntSkillsData=null;ntSkillsErr='';ntSkillsSeq++;ntDraft='';
   ntDrives=(c.drives||[]).filter(Boolean);
   ntBrowseStack=[];ntBrowseData=null;ntBrowseLoading=false;ntBrowsePath='';
  const presets=c.presets||[];
@@ -6653,7 +6801,11 @@ function ntRender(){
    if(p.description){const sub=document.createElement('div');sub.className='sub';sub.textContent=p.description;v.append(sub);}
    const ck=document.createElement('span');ck.className='chk';ck.textContent=p.id===ntPreset?'✓':'';
    r.append(k,v,ck);
-   r.onclick=()=>{ntPreset=p.id;ntView='form';ntRender();};
+   r.onclick=()=>{
+    // 预设不同挂的技能提供者/排布不同：换预设后技能清单与已选技能一起作废。
+    if(ntPreset!==p.id){ntPreset=p.id;ntSkills=[];ntSkillsData=null;ntSkillsErr='';ntSkillsSeq++;}
+    ntView='form';ntRender();
+   };
    body.append(r);
   });
  }else if(view==='model'){
@@ -6731,7 +6883,7 @@ function ntRender(){
   });
   note('MCP 服务器是 DSH 全局配置的；「测试」会连一次并报工具数，「停用/开启」立即生效。');
  }else if(view==='skills'){
-  title.textContent='技能（按目录列；勾选的写进首条消息）';back.hidden=false;
+  title.textContent='技能（按目录与预设列；勾选的写进首条消息）';back.hidden=false;
   if(ntSkillsLoading){
    const d=document.createElement('div');d.className='dload';d.textContent='正在列技能…';body.append(d);
   }else if(ntSkillsErr){
@@ -6756,6 +6908,7 @@ function ntRender(){
     };
     body.append(r);
    });
+   if(list.length)note('列表含用户技能（~/.agents/skills）、当前目录的 .agents/skills / .dsh/skills 与插件/内置技能；勾选的会以 /名字 写进首条消息。');
   }
  }else if(view==='browse'){
   title.textContent='选择目录';back.hidden=false;
@@ -6809,11 +6962,16 @@ function ntMcpProbe(name,btn){
  });
 }
 function ntLoadSkills(){
+ const seq=++ntSkillsSeq;
  ntSkillsLoading=true;ntSkillsErr='';ntSkillsData=null;
- postResult({cmd:'hostTask',exe:'DeepSeek Harness.exe',kind:'skills',cwd:ntCwd})
+ // 带 agentPreset：新建任务还没会话，插件按所选预设的 standing 作用域列技能
+ // （DSH 0.4 的技能提供者挂在预设作用域里，不带 scope 看不到 .agents/skills）。
+ postResult({cmd:'hostTask',exe:'DeepSeek Harness.exe',kind:'skills',cwd:ntCwd,agentPreset:ntPreset||undefined})
  .then(res=>{
+  if(seq!==ntSkillsSeq)return;  // 目录/预设已换：这次回包作废
   ntSkillsLoading=false;
-  if(res.ok&&res.data&&res.data.ok!==false){ntSkillsData=res.data;}
+  if(res.ok&&res.data&&res.data.ok!==false&&!res.data.pending){ntSkillsData=res.data;}
+  else if(res.data&&res.data.pending)ntSkillsErr='正在列技能（上一次还没回），返回后再点一次';
   else ntSkillsErr=(res.data&&res.data.error)||('HTTP '+res.status);
   if(ntOpen&&ntView==='skills')ntRender();
  });
@@ -6889,6 +7047,9 @@ function ntSortEntries(list){
 function ntPickCwd(p){
  const path=String(p||'');
  if(!path)return;
+ // 换目录＝可见/可调用的技能可能变（项目 .agents/skills 跟着目录走）：
+ // 清掉旧清单与已选技能，避免把上一个目录勾的技能带进新任务。
+ if(ntBrowseNorm(ntCwd)!==ntBrowseNorm(path)){ntSkills=[];ntSkillsData=null;ntSkillsErr='';ntSkillsSeq++;}
  ntCwd=path;ntSkillsData=null;ntView='form';ntRender();toast('已选择 '+path);
 }
 function ntRenderBrowse(){

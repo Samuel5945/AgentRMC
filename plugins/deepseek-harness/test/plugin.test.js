@@ -1866,7 +1866,10 @@ function makeTaskServer(taskItems) {
 /** 假宿主服务：sessionController / agentPresets / mcpManager / settings /
  *  skills / directoryPickerController / workspaceRegistry，调用都记账。 */
 function makeTaskServices(options = {}) {
-  const calls = { create: [], followup: [], modelSelect: [], mutate: [], list: [] };
+  const calls = {
+    create: [], followup: [], modelSelect: [], mutate: [], list: [],
+    scope: [], disposed: [],
+  };
   const agents = new Map();
   const settingsNs = options.settingsNs || {
     ns: 'mcp-manager',
@@ -1903,6 +1906,16 @@ function makeTaskServices(options = {}) {
           { id: 'cordis', name: '创造模式', description: 'build', isDefault: false },
         ],
       }),
+      acquireScope: async (id) => {
+        const name = id || '(default)';
+        calls.scope.push(name);
+        return {
+          key: 'scope:' + name,
+          [Symbol.asyncDispose]: async () => {
+            calls.disposed.push(name);
+          },
+        };
+      },
     },
     mcpManager: {
       list: () => [
@@ -1940,6 +1953,17 @@ function makeTaskServices(options = {}) {
             source: 'project-dsh',
           },
         ];
+      },
+    },
+    sessionSkillCatalog: {
+      list: async (request, signal) => {
+        calls.list.push(['sessionSkillCatalog', request, !!(signal && typeof signal.aborted === 'boolean')]);
+        return {
+          skills: [
+            { name: 'export-session', description: '导出会话', modelInvocable: false, path: 'C:/Users/PC/.agents/skills/export-session/SKILL.md' },
+            { name: 'agent-browser', description: '浏览器', modelInvocable: true, path: 'C:/Users/PC/.agents/skills/agent-browser/SKILL.md' },
+          ],
+        };
       },
     },
     directoryPickerController: {
@@ -2318,18 +2342,69 @@ await check('任务通道: 宿主没有 sessionController → ack ok:false 说�
   });
 });
 
-await check('任务通道: skills → 按目录列（modelInvocable 如实带回）', async () => {
+await check('任务通道: skills（无会话）→ 按默认预设作用域列（modelInvocable 如实带回）', async () => {
   const { services, calls } = makeTaskServices();
   await withTaskHost([
     { task_id: 't-5', kind: 'skills', cwd: 'D:/work/demo' },
   ], services, {}, async (seen) => {
     assert.ok(await waitUntil(() => seen.acks.length > 0), 'ack 没到');
-    assert.deepStrictEqual(calls.list, [['skills', { cwd: 'D:/work/demo' }]]);
+    // DSH 0.4 的文件系统技能提供者在预设作用域里：不带 scope 只读到全局层，
+    // ~/.agents/skills 等全被漏掉（2027-01-01 用户报技能目录不对）。
+    assert.deepStrictEqual(calls.scope, ['(default)']);
+    assert.deepStrictEqual(calls.disposed, ['(default)']);
+    assert.deepStrictEqual(calls.list, [['skills', { cwd: 'D:/work/demo', scope: 'scope:(default)' }]]);
     const ack = seen.acks[0];
     assert.strictEqual(ack.ok, true, ack.error);
     assert.strictEqual(ack.skills.length, 2);
     assert.strictEqual(ack.skills[0].name, 'agentrmc-pet');
     assert.strictEqual(ack.skills[1].modelInvocable, false);
+  });
+});
+
+await check('任务通道: skills（新建任务带预设）→ 按所选预设作用域列', async () => {
+  const { services, calls } = makeTaskServices();
+  await withTaskHost([
+    { task_id: 't-5p', kind: 'skills', cwd: 'D:/work/demo', agentPreset: 'cordis' },
+  ], services, {}, async (seen) => {
+    assert.ok(await waitUntil(() => seen.acks.length > 0), 'ack 没到');
+    assert.deepStrictEqual(calls.scope, ['cordis']);
+    assert.deepStrictEqual(calls.disposed, ['cordis']);
+    assert.deepStrictEqual(calls.list, [['skills', { cwd: 'D:/work/demo', scope: 'scope:cordis' }]]);
+    assert.strictEqual(seen.acks[0].ok, true, seen.acks[0].error);
+  });
+});
+
+await check('任务通道: skills（带 sessionId）→ 走会话技能目录（冷/热会话同一口径）', async () => {
+  const { services, calls } = makeTaskServices();
+  await withTaskHost([
+    { task_id: 't-5s', kind: 'skills', cwd: 'D:/work/demo', sessionId: 'session-abc' },
+  ], services, {}, async (seen) => {
+    assert.ok(await waitUntil(() => seen.acks.length > 0), 'ack 没到');
+    assert.deepStrictEqual(calls.scope, [], '有会话时不该自己租预设作用域');
+    assert.deepStrictEqual(calls.list, [['sessionSkillCatalog', { sessionId: 'session-abc' }, true]]);
+    const ack = seen.acks[0];
+    assert.strictEqual(ack.ok, true, ack.error);
+    assert.deepStrictEqual(ack.skills.map((s) => s.name), ['export-session', 'agent-browser']);
+    assert.strictEqual(ack.skills[0].modelInvocable, false);
+    assert.strictEqual(ack.skills[0].userInvocable, true);
+    assert.strictEqual(ack.skills[1].modelInvocable, true);
+  });
+});
+
+await check('任务通道: skills 会话目录失败 → 回退按预设作用域（不退回全局层）', async () => {
+  const { services, calls } = makeTaskServices();
+  services.sessionSkillCatalog = {
+    list: async () => { throw new Error('冷会话读不到'); },
+  };
+  await withTaskHost([
+    { task_id: 't-5f', kind: 'skills', cwd: 'D:/work/demo', sessionId: 'session-gone', agentPreset: 'standard' },
+  ], services, {}, async (seen) => {
+    assert.ok(await waitUntil(() => seen.acks.length > 0), 'ack 没到');
+    assert.deepStrictEqual(calls.scope, ['standard']);
+    const skillCall = calls.list.find((c) => c[0] === 'skills');
+    assert.deepStrictEqual(skillCall, ['skills', { cwd: 'D:/work/demo', scope: 'scope:standard' }]);
+    assert.strictEqual(seen.acks[0].ok, true, seen.acks[0].error);
+    assert.strictEqual(seen.acks[0].skills.length, 2);
   });
 });
 

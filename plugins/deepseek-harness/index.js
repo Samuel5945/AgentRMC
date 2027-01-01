@@ -1925,27 +1925,80 @@ export function apply(ctx, rawConfig) {
     async function runTask(item) {
       const kind = String((item && item.kind) || '');
       if (kind === 'skills') {
+        // 技能目录要按「查看者作用域」取：DSH 0.4 把 skill-filesystem 挂在
+        // 预设作用域里（全局层没有文件系统提供者），skills.list({cwd}) 不带
+        // scope 只读全局层 → ~/.agents/skills、工作区 .agents/skills / .dsh/skills
+        // 全部列不出来（2027-01-01 用户报「技能目录不对，.agents/skills 调用不了」）。
+        const mapRows = (rows) => (Array.isArray(rows) ? rows : [])
+          .filter((s) => s && s.name)
+          .map((s) => ({
+            name: String(s.name),
+            description: String(s.description || ''),
+            whenToUse: String(s.whenToUse || ''),
+            // 缺 invocation（旧形状）就当两种调用方式都行。
+            modelInvocable: !(
+              s.modelInvocable === false ||
+              (s.invocation && s.invocation.modelInvocable === false)
+            ),
+            userInvocable: !(
+              s.userInvocable === false ||
+              (s.invocation && s.invocation.userInvocable === false)
+            ),
+            source: String(s.source || ''),
+          }));
+        const cwd = String(item.cwd || '').trim();
+        const sessionId = String(item.sessionId || '').trim();
+        // 会话语境（手机聊天 `/` 菜单）：走宿主自己的会话技能目录服务，口径与
+        // DSH 自己的 `/` 菜单完全一致（会话 cwd + 预设作用域，冷会话也能读）。
+        if (sessionId) {
+          const catalog = serviceOf('sessionSkillCatalog');
+          if (catalog && typeof catalog.list === 'function') {
+            try {
+              const got = await catalog.list(
+                { sessionId },
+                new AbortController().signal,
+              );
+              return { skills: mapRows(got && got.skills) };
+            } catch (e) {
+              taskWarn('session skill catalog failed; falling back', e);
+            }
+          }
+        }
         const skillsSvc = serviceOf('skills');
         if (!skillsSvc || typeof skillsSvc.list !== 'function') {
           throw new Error('这个 DSH 版本没有 skills.list 服务');
         }
-        const cwd = String(item.cwd || '').trim();
-        const list = await skillsSvc.list(cwd ? { cwd } : {});
-        return {
-          skills: (list || [])
-            .filter((s) => s && s.name)
-            .map((s) => ({
-              name: String(s.name),
-              description: String(s.description || ''),
-              whenToUse: String(s.whenToUse || ''),
-              // 缺 invocation（旧形状）就当两种调用方式都行。
-              modelInvocable: !(
-                s.invocation && s.invocation.modelInvocable === false
-              ),
-              userInvocable: !(s.invocation && s.invocation.userInvocable === false),
-              source: String(s.source || ''),
-            })),
-        };
+        // 没有会话（新建任务面板）或会话目录服务不可用：按所选预设的 standing
+        // 作用域列——与 SessionSkillCatalog 冷会话路径同一做法：
+        // agentPresets.acquireScope(preset) → skills.list({cwd, scope})。
+        // 老版本 DSH 没有 acquireScope 时才退回不带 scope 的老路径。
+        const preset = String(item.agentPreset || '').trim();
+        const presets = serviceOf('agentPresets');
+        let lease = null;
+        if (presets && typeof presets.acquireScope === 'function') {
+          try {
+            lease = await presets.acquireScope(preset || undefined);
+          } catch (e) {
+            taskWarn('skill preset scope unavailable', e);
+          }
+        }
+        try {
+          const lookup = { ...(cwd ? { cwd } : {}) };
+          if (lease && lease.key) lookup.scope = lease.key;
+          const list = await skillsSvc.list(lookup);
+          return { skills: mapRows(list) };
+        } finally {
+          const dispose = lease && typeof lease[Symbol.asyncDispose] === 'function'
+            ? lease[Symbol.asyncDispose]
+            : null;
+          if (dispose) {
+            try {
+              await dispose.call(lease);
+            } catch (e) {
+              taskWarn('skill scope dispose failed', e);
+            }
+          }
+        }
       }
       if (kind === 'mcp') {
         const action = String(item.action || '');

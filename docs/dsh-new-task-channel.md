@@ -14,8 +14,8 @@
   生效、立即生效，不用重启。
 - **技能没有「启停」**：`skills/list {sessionId}` 按会话目录列（项目技能取决于目录），
   用法就是把 `/技能名` 写进消息开头，宿主看到就加载。技能的可见性由文件位置
-  （`~/.dsh/skills`、工作区的 `.dsh/skills`、插件）与 frontmatter 决定，没有运行时
-  开关 RPC。
+  （`~/.dsh/skills`、`~/.agents/skills`、工作区的 `.dsh/skills` 与 `.agents/skills`、
+  插件）与 frontmatter 决定，没有运行时开关 RPC。
 - **预设**是会话级的插件组合（工具、技能加载器、上下文），内置 `standard / ptc /
   minimal / cordis`，不含 MCP 服务器；会话开跑第一轮后锁定（`agent-preset/locked`）。
 
@@ -29,7 +29,7 @@
 | kind | 入参 | 插件调什么 | 结果 |
 |---|---|---|---|
 | `create` | `{cwd\|workspaceId, agentPreset?, text?, model?}` | `sessionController.create()`；有 `model` 先 `agent.model.select()`（**不用** `sessionController.selectModel()`——它会改全局默认模型）；有 `text` 再 `agent.followup()` | `session_id`, `agent_preset`, `cwd`, `warning?` |
-| `skills` | `{cwd?}` | `skills.list({cwd})` | `skills:[{name,description,whenToUse,modelInvocable,userInvocable,source}]` |
+| `skills` | `{cwd?, agentPreset?, sessionId?}` | 有 `sessionId`：`sessionSkillCatalog.list({sessionId}, signal)`；没有会话：`agentPresets.acquireScope(agentPreset)` → `skills.list({cwd, scope})` | `skills:[{name,description,whenToUse,modelInvocable,userInvocable,source}]` |
 | `mcp` | `{action:'enable'\|'disable'\|'probe'\|'restart', name}` | 开关：`settings.mutate('mcp-manager', [{op:'set', path:['servers',name,'enabled'], value}], revision)`；测试/重启：`mcpManager.probe/restart` | `enabled` / `probe` / `restarted` |
 | `browse` | `{path?}` 或 `{action:'mkdir', parent, name}` | 宿主选择器是 browse 后端时走 `directoryPickerController`；桌面端是 native 后端（`list` 报 `directory-picker/unavailable`，2026-12-20 手机截图），插件用 Node `fs` 同进程列目录 / `mkdir` | `listing:{path,home,crumbs,entries,truncated,drives}` / `path` |
 | `commands` | `{sessionId}` | `commands.list(agent)`（DSH 命令注册表，含插件命令） | `commands:[{name,description,hint,attachments}]` |
@@ -41,6 +41,28 @@
 `POST /task/catalog {exe, presets, mcp, workspaces, capabilities}`；原生端存
 `dshTaskCatalog_`，随 `STATE.dispatch.dshTask` 下发给页面；`capabilities` 标出
 这个 DSH 版本支持哪几项，缺服务时分别降级（入口藏掉、逐项报「这个 DSH 版本没有…」）。
+
+### 技能目录的作用域（2027-01-01 用户报「技能目录不对，.agents/skills 调用不了」）
+
+DSH 0.4 的 `dsh-web-app/cordis.patch.yml` 把宿主层的 `skill-filesystem` 与
+`tool-skill` 都 `disabled: true`，改由每个**预设**的作用域挂载 `skill-filesystem`
+（标准预设还带 `customSkillDirs` 指向随包技能）。`ctx.skills.list(options)` 的
+`scope` 省略时**只读全局层**——于是插件原来直接调 `skills.list({cwd})` 只能看到
+宿主插件 `skills.register()` 的运行时技能（`agentrmc-pet` / `agent-cursor` /
+`computer-use` 等），`~/.agents/skills`、项目 `.agents/skills` / `.dsh/skills`
+（文件系统提供者）一个都列不出来。
+
+修法与 DSH 自己的 `/` 菜单（`@deepseek-ai/dsh-api-session-controller` 的
+`SessionSkillCatalog`）同口径：
+
+- 有会话（手机聊天 `/` 菜单，`hostTask` 带 `sessionId`）：走宿主
+  `sessionSkillCatalog.list({sessionId}, signal)`——按会话 cwd + 预设作用域取，
+  冷会话也能读；失败再回退到下一行。
+- 没会话（新建任务面板，带 `cwd` 与所选 `agentPreset`）：`agentPresets.acquireScope(preset)`
+  拿 standing 作用域租约 → `skills.list({cwd, scope: lease.key})` → 立即
+  `Symbol.asyncDispose` 还租约；老版本没有 `acquireScope` 才退回不带 scope。
+- 页面侧：`/` 菜单发 `kind=skills` 时带 `sessionId: chatSid()`；新建任务发
+  `agentPreset: ntPreset`；目录或预设一变就作废技能清单/已选技能，并丢弃在途回包。
 
 ### 边界与安全
 
@@ -147,3 +169,17 @@ composed picker serves "native"`（手机截图实锤）。只有 compose 了 br
   插件先 `workspaceRegistry.create(path)` 再按 workspaceId 建（会话挂到工作区，
   DSH 的按工作区分组列表才看得到）；建完 `sessions.flush` 一次，页面 0.8s/2.5s 补刷
   会话目录，回聊天页时也 `loadSessions(true)`。
+
+### 2027-01-02：`/` 菜单单行 + goal/plan 前置 + 输入框草稿保留
+
+- `/` 菜单每行改成「`/名字` + 描述」单行（`.mprow.oneline`，描述 `nowrap` + 省略号，
+  行高 ≤48px），技能那几百字描述不再把列表撑成多屏；`/goal`、`/plan` 排在命令最前
+  （`slashItems` 客户端排序，其余命令保持宿主给的顺序）。
+- 输入框文本 + 附件按会话存草稿：手机页 `localStorage['armc_chat_drafts_v1']`、桌面外壳
+  `localStorage['drafts_v1']`（不可用时退化为页面内存），key 为 `sess:<exe>|<id>` /
+  `work:<待办 id>` / `dchat:<exe>|<id>`。退出会话、切会话、页面隐藏/卸载时落盘；回到
+  同一条会话自动回填文本与附件；发送成功（普通发送 / `/命令` / 插话）才清，失败保留。
+  桌面端附件是本机路径引用，手机端附件已在电脑落盘、草稿只记元数据（图片重进用
+  `/m/file` 预览）。
+- 回归：`mobile_page_probe.mjs flow` 新增单行菜单、`/goal` `/plan` 最前、退出重进草稿
+  保留与清空断言；`desktop_web_probe.mjs` 新增 dchat 退出重进草稿恢复断言。

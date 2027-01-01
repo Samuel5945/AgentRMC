@@ -1839,6 +1839,28 @@ int main(int argc, char **argv) {
               "host tasks: wait returns ack reply");
     }
 
+    // ---- HostTasks: 同目录不同预设/会话的 skills 不能误并（技能按作用域列） ----
+    {
+        HostTasks q(nullptr, 2000);
+        const QString exe = QStringLiteral("DeepSeek Harness.exe");
+        auto task = [&exe, &q](const char *field, const char *value) {
+            QJsonObject payload{{QStringLiteral("kind"), QStringLiteral("skills")},
+                                {QStringLiteral("cwd"), QStringLiteral("D:/work/demo")}};
+            if (field != nullptr) {
+                payload.insert(QString::fromLatin1(field), QString::fromLatin1(value));
+            }
+            return q.enqueue(exe, payload);
+        };
+        const QString standard = task("agentPreset", "standard");
+        const QString cordis = task("agentPreset", "cordis");
+        const QString sessionA = task("sessionId", "session-a");
+        const QString sessionB = task("sessionId", "session-b");
+        const QString duplicate = task("agentPreset", "standard");
+        check(!standard.isEmpty() && !cordis.isEmpty() && !sessionA.isEmpty() &&
+                  !sessionB.isEmpty() && duplicate.isEmpty(),
+              "host tasks: skills dedupe includes preset and session");
+    }
+
     std::printf(ok ? "ALL PASS transcript (%d checks)\n"
                    : "FAIL transcript (%d checks)\n",
                 checks);

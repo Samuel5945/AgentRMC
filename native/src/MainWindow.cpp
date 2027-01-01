@@ -4577,6 +4577,28 @@ void MainWindow::ensureLanServer() {
             cmd == QStringLiteral("agentRestore")) {
             return dispatchAgentVisibility(action);
         }
+        // 手机页顶栏的深浅色开关：改的是 App 全局 color_scheme（和电脑端
+        // 外观里的浅色/深色/跟随系统同一份设置）。主题一变，ThemeManager 的
+        // themeChanged 会推桌面外壳；手机下一拍 /m/state 拿到新 token。
+        if (cmd == QStringLiteral("setScheme")) {
+            const QString scheme =
+                action.value(QStringLiteral("scheme")).toString().trimmed();
+            if (scheme != QLatin1String("light") &&
+                scheme != QLatin1String("dark") &&
+                scheme != QLatin1String("auto")) {
+                return QJsonObject{{QStringLiteral("ok"), false},
+                                   {QStringLiteral("code"), 400},
+                                   {QStringLiteral("error"),
+                                    QStringLiteral("scheme 只能是 light / dark / auto")}};
+            }
+            ThemeManager::instance().setScheme(scheme);
+            if (workWeb_ != nullptr) {
+                workWeb_->refresh();  // 外壳的 theme token 同步（themeChanged 也推一份）
+            }
+            return QJsonObject{{QStringLiteral("ok"), true},
+                               {QStringLiteral("code"), 200},
+                               {QStringLiteral("scheme"), scheme}};
+        }
         // 任意会话派发：不像待办派发那样有 work id，成功/拒绝要立刻回给手机。
         if (cmd == QStringLiteral("dispatchSession")) {
             const QString why = dispatchToSession(

@@ -304,6 +304,35 @@ const okNotice = await page.textContent('#dchatNotice');
 await page.click('#dchatBack');
 await page.waitForTimeout(100);
 const backToDispatch = await page.locator('#dispatch').evaluate((el) => !el.hidden);
+// 输入框草稿（文本 + 附件）：退出会话再重新进入，文本与附件状态都还在。
+await page.locator('#dspList .dspsess').nth(0).click();
+await page.waitForTimeout(140);
+await page.fill('#dchatText', '桌面退出草稿还在');
+await page.evaluate(() => window.__setFiles({ plane: 'dchat', files: [
+  { name: 'draft.txt', path: 'C:/draft/draft.txt', size: 12 }] }));
+const draftAttached = await page.locator('#dchatAtts .catt').count() === 1;
+await page.click('#dchatBack');
+await page.waitForTimeout(140);
+await page.locator('#dspList .dspsess').nth(0).click();
+await page.waitForTimeout(180);
+const draftRestored = await page.inputValue('#dchatText');
+const draftAtt = await page.locator('#dchatAtts .catt').count();
+const storageAvailable = await page.evaluate(() => {
+  try { localStorage.setItem('__armc_probe__', '1'); localStorage.removeItem('__armc_probe__'); return true; }
+  catch (_) { return false; }
+});
+const draftInStore = await page.evaluate(() => {
+  try {
+    const all = JSON.parse(localStorage.getItem(['drafts', 'v1'].join('_')) || '{}');
+    return Object.values(all).some((d) => (d.text || '').includes('桌面退出草稿还在')
+      && d.atts && d.atts.length === 1 && d.atts[0].path === 'C:/draft/draft.txt');
+  } catch (_) { return false; }
+});
+await page.fill('#dchatText', '');
+await page.locator('#dchatAtts .catt .x').click();
+await page.waitForTimeout(300);
+await page.click('#dchatBack');
+await page.waitForTimeout(140);
 
 // 会话删除（对 Magpie：任意会话可删）：单条入口在所有行 + 批量模式 +
 // 原生确认后的失败/成功结果。批量开关在页头（旧顶栏 #dspClean、后改区头
@@ -360,6 +389,7 @@ console.log('openPost=', JSON.stringify(openPost));
 console.log('sendPost=', JSON.stringify(sendPost), 'draftBeforeResult=', sendDraft);
 console.log('sendEcho=', sendEcho);
 console.log('failedNotice=', failedNotice, 'okNotice=', okNotice, 'backToDispatch=', backToDispatch);
+console.log('draft=', { draftAttached, draftRestored, draftAtt, draftInStore, storageAvailable });
 console.log('errors=', errors.length ? errors : 'none');
 const ok = filterSortOk && dchatVisible && backToDispatch && archivedClosed && activeOpen === 1
   && tabs[0] === '待我处理' && tabs[1] === '派发'
@@ -369,6 +399,8 @@ const ok = filterSortOk && dchatVisible && backToDispatch && archivedClosed && a
   && openPost?.cmd === 'sessionOpen' && sendPost?.cmd === 'dispatchSession'
   && sendDraft === '' && sendEcho.includes('继续优化项目分类')
   && failedNotice.includes('模拟拒绝') && okNotice.trim() === ''
+  && draftAttached && draftRestored === '桌面退出草稿还在' && draftAtt === 1
+  && (!storageAvailable || draftInStore)
   && cleanGroups === 4 && cleanExpanded && selectable === 4 && singleDelete === 4
   && deletePost?.cmd === 'sessionDelete' && deletePost?.items?.length === 1
   && deleteFail.includes('模拟拒绝') && batchStillOn && batchOff

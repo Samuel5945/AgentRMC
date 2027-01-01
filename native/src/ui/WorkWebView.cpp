@@ -3650,6 +3650,7 @@ function renderDispatch(){
   if(!DSP_CLEAN&&Date.now()-DSP_AT>30000&&!DSP_LOADING)requestSessions();
 }
 function openDSession(agent,row){
+  if(dchatOpen&&DSCHAT)draftFlush('dchat');  // 切走前先把上一条会话的草稿落盘
   DSCHAT={agent,row,meta:{},canDispatch:row.can_dispatch!==false};
   cLabel('dchat','派发');
   dchatOpen=true;dchatKey=agent.exe+'|'+row.id;
@@ -3657,8 +3658,10 @@ function openDSession(agent,row){
   dchatLive=null;
   DCHAT_PENDING='';DCHAT_REFRESHING=false;
   mpReset('dchat');mpSyncChip('dchat');
-  cValue('dchat','');attClear('dchat');
+  DRAFT_SUSPEND++;
+  try{cValue('dchat','');attClear('dchat');}finally{DRAFT_SUSPEND--;}
   render();
+  draftRestore('dchat');  // 回到这条会话：上次没发出去的文本/附件放回来
   postObj({cmd:'sessionOpen',exe:agent.exe,session:row.id,offset:0,limit:50});
 }
 function renderDchatHeader(){
@@ -4103,10 +4106,12 @@ window.__setDispatchResult=function(r){
   DCHAT_PENDING='';
 };
 function closeDSession(){
+  if(dchatOpen&&DSCHAT)draftFlush('dchat');  // 退出会话：输入框文本/附件留作草稿
   dchatOpen=false;DSCHAT=null;dchatMsgs=[];dchatIds=new Set();dchatKey='';
   dchatLive=null;
   cSendReady('dchat',true);
-  attClear('dchat');
+  DRAFT_SUSPEND++;
+  try{cValue('dchat','');attClear('dchat');}finally{DRAFT_SUSPEND--;}
   mpReset('dchat');mpSyncChip('dchat');
   if(FP.open&&FP.plane==='dchat')fpClose();
   render();
@@ -4582,7 +4587,7 @@ $('dchatText').addEventListener('keydown',e=>{
   if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){
     e.preventDefault();sendDchat();}
 });
-$('dchatText').addEventListener('input',()=>cSync('dchat'));
+$('dchatText').addEventListener('input',()=>{cSync('dchat');draftTouch('dchat');});
 $('dchatList').addEventListener('scroll',()=>{
   const list=$('dchatList');
   if(list.scrollTop<80&&dchatHasMore&&!dchatLoading&&DSCHAT){
@@ -4641,6 +4646,7 @@ function attRender(p){
  });
  box.hidden=!attHas(p);
  cSync(p);
+ draftTouch(p);  // 附件增删也进草稿（退出会话再回来还在）
 }
 function attDrop(p,id){
  const list=attList(p),i=list.findIndex(a=>a.id===id);
@@ -4648,9 +4654,83 @@ function attDrop(p,id){
  list.splice(i,1);attRender(p);
 }
 function attClear(p){
- if(!ATTS[p]||!ATTS[p].length)return;
- ATTS[p]=[];attRender(p);
+  if(!ATTS[p]||!ATTS[p].length)return;
+  ATTS[p]=[];attRender(p);
 }
+// ---------- 输入框草稿（文本 + 附件）：退出会话再回来不丢 ----------
+// 用户 2027-01-02：输入框里写了一半的字和已附的文件，一退出会话就没了。
+// 按会话（dchat:<exe>|<sessionId> / work:<待办 id>）存 localStorage；发送成功
+// 才清，失败/退出都保留。桌面附件是本机路径引用，草稿只记元数据。
+const DRAFT_STORE_KEY=String.fromCharCode(100,114,97,102,116,115,95,118,49);
+let DRAFT_SUSPEND=0,DRAFT_TIMER=0,DRAFT_CACHE={};
+try{const raw=localStorage.getItem(DRAFT_STORE_KEY);if(raw){
+  const parsed=JSON.parse(raw);if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed))DRAFT_CACHE=parsed;
+}}catch(_){}
+function composerDraftKey(prefix){
+  if(prefix==='dchat')return (dchatOpen&&DSCHAT&&DSCHAT.row)
+    ?'dchat:'+String((DSCHAT.agent&&DSCHAT.agent.exe)||'')+'|'+String(DSCHAT.row.id||''):'';
+  if(prefix==='chat')return chatOpenedId?'work:'+String(chatOpenedId):'';
+  return '';
+}
+function draftSnapshotOf(prefix){
+  const ta=$(prefix+'Text');
+  const atts=attList(prefix).map(a=>({
+    id:a.id||a.path||'',name:a.name||'',size:a.size||0,path:a.path||''}));
+  return {text:ta?ta.value:'',atts};
+}
+function draftPrune(){
+  const keys=Object.keys(DRAFT_CACHE);
+  if(keys.length<=40)return;
+  keys.sort((a,b)=>((DRAFT_CACHE[a]&&DRAFT_CACHE[a].savedAt)||0)
+    -((DRAFT_CACHE[b]&&DRAFT_CACHE[b].savedAt)||0));
+  while(keys.length>40)delete DRAFT_CACHE[keys.shift()];
+}
+function draftPersistNow(){
+  try{draftPrune();localStorage.setItem(DRAFT_STORE_KEY,JSON.stringify(DRAFT_CACHE));}catch(_){}
+}
+function draftWrite(prefix){
+  if(DRAFT_SUSPEND>0)return;
+  const key=composerDraftKey(prefix);
+  if(!key)return;
+  const s=draftSnapshotOf(prefix);
+  if(s.text.trim()||s.atts.length){s.savedAt=Date.now();DRAFT_CACHE[key]=s;}
+  else delete DRAFT_CACHE[key];
+}
+function draftTouch(prefix){
+  draftWrite(prefix);
+  if(DRAFT_TIMER)return;
+  DRAFT_TIMER=setTimeout(()=>{DRAFT_TIMER=0;draftPersistNow();},200);
+}
+function draftFlush(prefix){
+  draftWrite(prefix);
+  if(DRAFT_TIMER){clearTimeout(DRAFT_TIMER);DRAFT_TIMER=0;}
+  draftPersistNow();
+}
+function draftRestore(prefix){
+  const key=composerDraftKey(prefix);
+  if(!key)return;
+  const d=DRAFT_CACHE[key];
+  if(!d)return;
+  DRAFT_SUSPEND++;
+  try{
+    cValue(prefix,String(d.text||''));
+    const list=attList(prefix);list.length=0;
+    (Array.isArray(d.atts)?d.atts:[]).forEach(a=>{
+      if(!a||!a.path)return;
+      list.push({id:a.id||a.path,name:a.name||'附件',size:a.size||0,path:a.path});
+    });
+    attRender(prefix);
+  }finally{DRAFT_SUSPEND--;}
+}
+window.addEventListener('pagehide',()=>{
+  if(dchatOpen&&DSCHAT)draftFlush('dchat');
+  if(chatOpenedId)draftFlush('chat');
+});
+document.addEventListener('visibilitychange',()=>{
+  if(!document.hidden)return;
+  if(dchatOpen&&DSCHAT)draftFlush('dchat');
+  if(chatOpenedId)draftFlush('chat');
+});
 function attAdd(p,files){
  if(!files||!files.length)return;
  const list=attList(p);
@@ -4861,7 +4941,7 @@ function cGrow(prefix){
 }
 function cValue(prefix,v){
   const ta=$(prefix+'Text');if(!ta)return;
-  ta.value=v;cGrow(prefix);cSync(prefix);
+  ta.value=v;cGrow(prefix);cSync(prefix);draftTouch(prefix);
 }
 function cSync(prefix){
   const ta=$(prefix+'Text');if(!ta)return;
@@ -5345,7 +5425,7 @@ $('chatAttach').onclick=()=>postObj({cmd:'pickFiles',plane:'chat'});
 $('chatText').addEventListener('keydown',e=>{
   if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){
     e.preventDefault();sendChat();}});
-$('chatText').addEventListener('input',()=>cSync('chat'));
+$('chatText').addEventListener('input',()=>{cSync('chat');draftTouch('chat');});
 $('chatNew').onclick=()=>{const l=$('chatList');l.scrollTop=l.scrollHeight;
   chatAtBottom=true;$('chatNew').hidden=true;};
 $('chatList').addEventListener('scroll',()=>{
@@ -5376,15 +5456,23 @@ function adopt(s){
     // 先 render 把聊天页显示出来，再喂数据：隐藏元素 scrollHeight=0，
     // 「打开即最新」的定位会在不可见时落空（实测 bug）。
     if(chatOpenedId!==c.id){
+      if(chatOpenedId)draftFlush('chat');  // 上一条待办会话的草稿先落盘
       chatOpenedId=c.id;selected=c.id;
       chatMsgs=[];chatIds=new Set();chatLoading=false;
-      mpReset('chat');cValue('chat','');attClear('chat');
+      mpReset('chat');
+      DRAFT_SUSPEND++;
+      try{cValue('chat','');attClear('chat');}finally{DRAFT_SUSPEND--;}
 )HTML") + QString::fromUtf8(R"HTML(      CHAT=c;render();mergeChatPage(c,'init');
+      draftRestore('chat');  // 回到这条会话：上次没发出去的文本/附件放回来
     }else{
       CHAT=c;render();mergeChatPage(c,'append');
     }
   }else{
-)HTML") + QString::fromUtf8(R"HTML(    if(chatOpenedId){chatOpenedId='';CHAT=null;chatMsgs=[];chatIds=new Set();chatLive=null;
+)HTML") + QString::fromUtf8(R"HTML(    if(chatOpenedId){
+      draftFlush('chat');  // 退出待办会话：输入框文本/附件留作草稿
+      chatOpenedId='';CHAT=null;chatMsgs=[];chatIds=new Set();chatLive=null;
+      DRAFT_SUSPEND++;
+      try{cValue('chat','');attClear('chat');}finally{DRAFT_SUSPEND--;}
       mpReset('chat');mpSyncChip('chat');}
     render();
   }

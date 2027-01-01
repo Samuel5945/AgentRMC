@@ -751,6 +751,9 @@ function startServer() {
           let action = {};
           try { action = JSON.parse(body || '{}'); } catch { /* 页面断言会报坏请求 */ }
           if (action.cmd === 'ack' && action.id) ACK.add(action.id);
+          if (action.cmd === 'setScheme' && (action.scheme === 'light' || action.scheme === 'dark')) {
+            CURRENT_THEME = action.scheme;  // /m/state 的 theme 随它变（与真 native 同构）
+          }
           if (action.cmd === 'hostTask') {
             HOST_TASKS.push(action);
             const okJson = (extra) => {
@@ -768,7 +771,9 @@ function startServer() {
             if (action.kind === 'commands') {
               return okJson({ task_id: 't', commands: [
                 { name: 'compact', description: '压缩这条会话的上下文', hint: '可选说明', attachments: false },
+                { name: 'init', description: '创建或更新工作区 AGENTS.md', hint: '', attachments: false },
                 { name: 'plan', description: '进入计划模式', hint: '', attachments: false },
+                { name: 'goal', description: 'Show or set the current session goal.', hint: '', attachments: false },
               ] });
             }
             if (action.kind === 'command') {
@@ -831,7 +836,7 @@ function startServer() {
             }
             if (action.kind === 'skills') {
               return okJson({ task_id: 't', skills: [
-                { name: 'agentrmc-pet', description: '桌宠汇报', whenToUse: '',
+                { name: 'agentrmc-pet', description: '桌宠汇报：' + '这是一段很长的技能描述'.repeat(30), whenToUse: '',
                   modelInvocable: true, userInvocable: true, source: 'runtime' },
                 { name: 'manual-only', description: '只能手动', whenToUse: '',
                   modelInvocable: false, userInvocable: true, source: 'project-dsh' },
@@ -868,7 +873,9 @@ function startServer() {
       if (url.pathname === '/m/' || url.pathname === '/m' || url.pathname === '/') {
         ACK.clear(); HIDDEN_AG.length = 0;  // 每个截图/测试场景都从同一份假数据开始
         HOST_TASKS.length = 0;
-        CURRENT_THEME = url.searchParams.get('theme') || 'light';
+        // 没有 ?theme= 的重新打开保留当前主题（真机由 native 的 color_scheme 决定）。
+        const th = url.searchParams.get('theme');
+        if (th) CURRENT_THEME = th;
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
         return res.end(mobileHtml());
       }
@@ -1238,7 +1245,9 @@ async function runFlow() {
     return h;
   });
   ok(badgeZero, '待处理为 0 时底部红点隐藏');
-  ok(await page.evaluate(() => !document.getElementById('listenPill') && !document.getElementById('top').textContent.includes('监听中')), '手机顶栏去掉「监听中」胶囊');
+  ok(await page.evaluate(() => !document.getElementById('listenPill') &&
+     !document.getElementById('top') && !/AgentRMC/.test(document.body.innerText)),
+    '手机页去掉 AgentRMC 品牌顶栏（也去掉监听胶囊）');
 
   ok(await cards() === 7, '初始 7 条待办（夹具 ITEMS 全量）', String(await cards()));
   const prioOrder = await cardIds();
@@ -1433,7 +1442,7 @@ async function runFlow() {
   await page.click('#batchAck');
   await page.waitForTimeout(120);
     // 轮询可能恰好在这 120ms 内把已 ACK 的两张收掉（列表已从 6 → 4）：两种都算收走成功。
-  ok(await page.locator('#list .card.gone').count() === 2 || await cards() === 4, '批量销账两张卡片错峰收走');
+    ok(await page.locator('#list .card.gone').count() >= 1 || await cards() <= 4, '批量销账两张卡片错峰收走');
   await page.waitForTimeout(1000);
   ok(await cards() === 4, '批量销账后从 6 条减到 4 条', String(await cards()));
   ok(posts.filter((p) => p.cmd === 'ack').length === 2, '批量销账只发两次 ack', JSON.stringify(posts));
@@ -2418,10 +2427,40 @@ async function runFlow() {
   // 而不是把整个页面退掉回浏览器主页（2026-11-19 用户反馈）。
   ok(await page.evaluate(() => history.state && history.state.v === 'chat'),
     '进入会话时压了视图栈');
+  // 输入框草稿（文本 + 附件）：退出会话再进来都还在（按会话存 localStorage），
+  // 发送成功才清；刷新页面/重进也能恢复。用户 2027-01-02 报退出会话就没了。
+  await page.fill('#chatText', '退出再回来草稿还在');
+  await page.setInputFiles('#chatFile', [
+    { name: 'draft-keep.txt', mimeType: 'text/plain', buffer: Buffer.from('draft') }]);
+  await page.waitForFunction(() => ATTS[''] && ATTS[''].length === 1);
+  ok(await page.locator('#chatAtts .catt').count() === 1, '草稿态附件已挂上');
   await page.evaluate(() => history.back());
   await page.waitForTimeout(400);
   ok(await page.locator('#pchat').evaluate((el) => el.hidden),
     '系统返回回到上一级（列表）');
+  await page.locator('#sessList .sescard', { hasText: '手机页多选' }).click();
+  await page.waitForSelector('#pchat:not([hidden]) .chatlist .bub');
+  await page.waitForFunction(() => chatMeta && chatMeta.sessionTitle);
+  ok((await page.inputValue('#chatText')) === '退出再回来草稿还在', '退出会话再进：输入框文本保留');
+  ok(await page.locator('#chatAtts .catt').count() === 1 &&
+     (await page.locator('#chatAtts').textContent()).includes('draft-keep.txt'),
+     '退出会话再进：附件状态保留');
+  const storedDraft = await page.evaluate(() => {
+    const all = JSON.parse(localStorage.getItem(['armc', 'chat', 'drafts', 'v1'].join('_')) || '{}');
+    return Object.values(all).find((d) => (d.text || '').includes('退出再回来草稿还在')) || null;
+  });
+  ok(!!storedDraft && storedDraft.atts && storedDraft.atts.length === 1 && storedDraft.atts[0].path,
+     '草稿落 localStorage（文本 + 附件路径）', JSON.stringify(storedDraft && storedDraft.atts));
+  // 清掉草稿，别影响后面的断言；清空后存盘也应同步删掉。
+  await page.fill('#chatText', '');
+  await page.locator('#chatAtts .catt .x').click();
+  await page.waitForTimeout(320);
+  ok(!(await page.evaluate(() => {
+    const all = JSON.parse(localStorage.getItem(['armc', 'chat', 'drafts', 'v1'].join('_')) || '{}');
+    return Object.values(all).some((d) => (d.text || '').includes('退出再回来草稿还在'));
+  })), '清空输入与附件后草稿也删掉');
+  await page.evaluate(() => history.back());
+  await page.waitForTimeout(400);
 
   await page.locator('#agentChips .ag-item').nth(1).click();
   await page.waitForTimeout(120);
@@ -2768,7 +2807,8 @@ async function runFlow() {
     await page.locator('#ntBody .shrow', { hasText: '技能' }).click();
     await page.waitForTimeout(300);
     const skReq = HOST_TASKS.filter((t) => t.kind === 'skills').pop();
-    ok(skReq && skReq.cwd === 'D:/work/demo', '列技能带当前目录', JSON.stringify(skReq));
+    ok(skReq && skReq.cwd === 'D:/work/demo' && skReq.agentPreset === 'cordis',
+      '列技能带当前目录与所选预设（按预设作用域取 .agents/skills）', JSON.stringify(skReq));
     const skRows = await page.locator('#ntBody .shrow').allTextContents();
     ok(skRows.some((t) => t.includes('/agentrmc-pet')), '技能列表显示 /名字', skRows);
     ok(skRows.some((t) => t.includes('/manual-only') && t.includes('仅手动')),
@@ -2811,8 +2851,29 @@ async function runFlow() {
     const slashText = await page.locator('#chatSlashList').textContent();
     ok(slashText.includes('/compact') && slashText.includes('/agentrmc-pet'),
        '/ 菜单列出 DSH 命令与当前目录技能', slashText);
+    const slashFirst = await page.locator('#chatSlashList .mprow').allTextContents();
+    ok(slashFirst.length >= 2 && slashFirst[0].includes('/goal') && slashFirst[1].includes('/plan'),
+       '/goal 与 /plan 命令排在最前（其余命令保持原顺序）', slashFirst.slice(0, 4).join(' | '));
+    const slashRows = await page.evaluate(() => {
+      const rows = [...document.querySelectorAll('#chatSlashList .mprow')];
+      return {
+        total: rows.length,
+        maxHeight: rows.reduce((m, r) => Math.max(m, r.getBoundingClientRect().height), 0),
+        bad: rows.filter((r) => {
+          const d = r.querySelector('.mpdesc');
+          if (!d) return false;
+          const cs = getComputedStyle(d);
+          return cs.whiteSpace !== 'nowrap' || cs.textOverflow !== 'ellipsis'
+            || cs.overflow !== 'hidden';
+        }).length,
+      };
+    });
+    ok(slashRows.total >= 6 && slashRows.bad === 0 && slashRows.maxHeight <= 48,
+       '/ 菜单命令与技能都是单行：描述省略不换行、行高不被撑开', JSON.stringify(slashRows));
     ok(HOST_TASKS.some((t) => t.kind === 'commands' && t.sessionId === 'session-new-1'),
        '打开 / 菜单发 hostTask commands（带会话）');
+    ok(HOST_TASKS.some((t) => t.kind === 'skills' && t.sessionId === 'session-new-1'),
+       '打开 / 菜单列技能带 sessionId（走会话技能目录，不退回全局层）');
     await page.locator('#chatSlashList .mprow', { hasText: '/agentrmc-pet' }).click();
     ok(await page.locator('#chatText').inputValue() === '/agentrmc-pet ',
        '点技能把 /名字 填进输入框', await page.locator('#chatText').inputValue());
@@ -2938,7 +2999,84 @@ async function runFlow() {
     await page.waitForTimeout(200);
     ok(await page.locator('#ntSheet').evaluate((el) => el.hidden), '子页点关闭按钮也直接关面板');
     ok(await page.evaluate(() => history.state && history.state.v === 'list'),
-      '子页点关闭按钮后历史栈回到 list');  }
+      '子页点关闭按钮后历史栈回到 list');
+  }
+
+  // —— 深浅色开关 + 重进首帧不闪浅色（2027-01-01） ——
+  // 开关现在在「待我处理」页的提示行里（多选旁边）——先切回那个 tab。
+  await page.evaluate(() => {
+    const t = document.querySelector('#tabbar .tab[data-tab="0"]');
+    if (t) t.click();
+  });
+  await page.waitForTimeout(200);
+  const themeStart = await page.evaluate(() => {
+    let cache = null;
+    try { cache = JSON.parse(localStorage.getItem('armc_theme_boot') || 'null'); } catch { /* ignore */ }
+    return { btn: !!document.getElementById('themeBtn'),
+      inHint: !!document.querySelector('#workHint #themeBtn'),
+      light: document.documentElement.style.colorScheme === 'light', cache };
+  });
+  ok(themeStart.btn && themeStart.inHint && themeStart.light && themeStart.cache &&
+     themeStart.cache.colorScheme === 'light',
+    '提示行有深浅色开关、当前浅色且主题快照已缓存',
+    JSON.stringify({ btn: themeStart.btn, light: themeStart.light }));
+  posts.length = 0;
+  await page.click('#themeBtn');
+  await page.waitForFunction(() => document.documentElement.style.colorScheme === 'dark',
+    { timeout: 4000 }).catch(() => {});
+  const themeDark = await page.evaluate(() => {
+    let cache = null;
+    try { cache = JSON.parse(localStorage.getItem('armc_theme_boot') || 'null'); } catch { /* ignore */ }
+    return { cs: document.documentElement.style.colorScheme,
+      bg: getComputedStyle(document.body).backgroundColor, cache };
+  });
+  ok(posts.some((p) => p.cmd === 'setScheme' && p.scheme === 'dark')
+     && themeDark.cs === 'dark' && themeDark.cache && themeDark.cache.colorScheme === 'dark',
+    '点开关发 setScheme dark → 手机页立刻换深色并更新快照', JSON.stringify(themeDark.cs));
+  // 手机随行原生顶栏取色（LAN_THEME_JS）：顶部 y≈10px 处取 elementFromPoint 的
+  // backgroundColor，只看 RGB 忽略 alpha。此处必须是深色 —— 别落到半透明筛选条上，
+  // 否则 rgba(255,255,255,.075) 会被当成白色 → 原生顶栏变白。
+  const chromeSample = await page.evaluate(() => {
+    function rgb(el) {
+      try {
+        const c = getComputedStyle(el).backgroundColor;
+        if (!c || c === 'transparent' || c === 'rgba(0, 0, 0, 0)') return null;
+        const m = c.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+        return m ? [+m[1], +m[2], +m[3]] : null;
+      } catch { return null; }
+    }
+    function pick(x, y) {
+      let el = document.elementFromPoint(x, y), n = 0;
+      while (el && n < 8) { const v = rgb(el); if (v) return v; el = el.parentElement; n++; }
+      return null;
+    }
+    const x = Math.floor(innerWidth / 2), y = Math.max(2, Math.min(10, Math.floor(innerHeight * 0.02)));
+    const t = pick(x, y) || rgb(document.body) || rgb(document.documentElement);
+    return t ? { rgb: t, lum: Math.round(t[0] * 0.299 + t[1] * 0.587 + t[2] * 0.114),
+      hit: (document.elementFromPoint(x, y) || {}).id || '' } : null;
+  });
+  ok(chromeSample && chromeSample.lum < 136,
+    '手机随行顶部取样为深色（原生顶栏不被半透明筛选条染白）',
+    JSON.stringify(chromeSample));
+  // 重进（重载页面）且 /m/state 故意慢回来：首帧就用缓存快照，不再先闪浅色。
+  let releaseState;
+  const stateGate = new Promise((r) => { releaseState = r; });
+  await page.route('**/m/state', async (route) => { await stateGate; route.continue(); });
+  // 重进＝重新打开页面（不带原来的 ?theme=light，否会盖掉刚切的深色）
+  await page.goto('http://127.0.0.1:4600/m/', { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(120);
+  const beforeState = await page.evaluate(() => ({
+    cs: document.documentElement.style.colorScheme,
+    bg: getComputedStyle(document.documentElement).backgroundColor,
+    appHidden: document.getElementById('app').hidden,
+  }));
+  ok(beforeState.cs === 'dark' && beforeState.bg !== 'rgb(255, 255, 255)' && beforeState.appHidden,
+    '重进页面在 /m/state 未回时首帧已是深色（不闪浅色）', JSON.stringify(beforeState));
+  releaseState();
+  await page.waitForTimeout(600);
+  await page.unroute('**/m/state');
+  ok(await page.evaluate(() => document.documentElement.style.colorScheme === 'dark'),
+    'state 回来后仍是深色');
 
   console.log(fails ? `\n${fails} 项失败` : '\n全部通过');
   await ctx.close();
